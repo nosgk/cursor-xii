@@ -17,10 +17,15 @@ To do
 2. Catch the yarn
 3. Nap again`;
 
+const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
+
 interface VirtualFile {
   id: string;
   name: string;
   kind: 'txt' | 'zip' | 'alias';
+  /** Normalized [0..1] desktop coordinates so resizing never misplaces icons. */
+  nx: number;
+  ny: number;
   x: number;
   y: number;
   tagColor: string | null;
@@ -31,11 +36,9 @@ interface VirtualFile {
   el?: HTMLElement;
 }
 
-export interface FileDragEvent {
-  dragging: boolean;
-  x: number;
-  y: number;
-}
+export type FileInteractionEvent =
+  | { kind: 'click'; side: 'left' | 'right'; x: number; y: number }
+  | { kind: 'drag-start' | 'drag-move' | 'drag-end'; x: number; y: number; isTouch: boolean };
 
 function makeFileIconSvg(kind: VirtualFile['kind']): string {
   if (kind === 'zip') {
@@ -63,50 +66,94 @@ export class DesktopFileLayer {
   private container: HTMLElement;
   private files: VirtualFile[] = [];
   private activeMenu: HTMLElement | null = null;
+  private activeMenuFileId: string | null = null;
   private restoreBtn: HTMLButtonElement | null = null;
   private zTop = 31;
   private nextId = 2;
-  private lastTap = { id: '', time: 0 };
 
-  constructor(private onDragState: (ev: FileDragEvent) => void) {
+  constructor(private onInteraction: (ev: FileInteractionEvent) => void) {
     this.container = document.getElementById('desktop-files') as HTMLElement;
     const nowStr = new Date().toLocaleDateString('en-US', {
       month: 'short',
       day: 'numeric',
       year: 'numeric',
     });
-    const initX = Math.max(24, window.innerWidth - 108);
-    this.files.push({
+
+    const initial: VirtualFile = {
       id: 'meow-1',
       name: 'meow.txt',
       kind: 'txt',
-      x: initX,
-      y: 12,
+      nx: 1,
+      ny: 0,
+      x: 0,
+      y: 0,
       tagColor: null,
       selected: false,
       trashed: false,
       content: MEOW_TXT_CONTENT,
       createdAt: nowStr,
-    });
-
+    };
+    this.files.push(initial);
+    this.layoutFiles();
     this.renderFiles();
 
     window.addEventListener('resize', () => {
+      this.layoutFiles();
       for (const f of this.files) {
-        f.x = Math.min(f.x, Math.max(12, window.innerWidth - 96));
-        if (f.el) f.el.style.left = `${f.x}px`;
+        if (f.el) {
+          f.el.style.left = `${f.x}px`;
+          f.el.style.top = `${f.y}px`;
+        }
       }
     });
 
     document.addEventListener('pointerdown', (e) => {
       const target = e.target as HTMLElement;
-      if (this.activeMenu && !this.activeMenu.contains(target)) {
+      if (this.activeMenu && !this.activeMenu.contains(target) && !target.closest('.file')) {
         this.closeMenu();
       }
       if (!target.closest('.file') && !target.closest('.mm')) {
         this.clearSelection();
       }
     });
+  }
+
+  /** Whether a mouse point currently hovers an open Finder menu (.mm) for 0.58x cat shrink. */
+  isOverMenu(x: number, y: number): boolean {
+    if (!this.activeMenu) return false;
+    const r = this.activeMenu.getBoundingClientRect();
+    return x >= r.left - 4 && x <= r.right + 4 && y >= r.top - 4 && y <= r.bottom + 4;
+  }
+
+  private getUsableRect(): { minX: number; maxX: number; minY: number; maxY: number } {
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const topMargin = 8;
+    const rightMargin = W <= 520 ? 10 : 18;
+    const bottomInset = W <= 1080 ? 290 : 230;
+    const minX = 12;
+    const maxX = Math.max(minX, W - 86 - rightMargin);
+    const minY = topMargin;
+    const maxY = Math.max(minY + 12, H - bottomInset - 92);
+    return { minX, maxX, minY, maxY };
+  }
+
+  private layoutFiles(): void {
+    const r = this.getUsableRect();
+    const spanX = Math.max(1, r.maxX - r.minX);
+    const spanY = Math.max(1, r.maxY - r.minY);
+    for (const f of this.files) {
+      f.x = Math.round(r.minX + clamp(f.nx, 0, 1) * spanX);
+      f.y = Math.round(r.minY + clamp(f.ny, 0, 1) * spanY);
+    }
+  }
+
+  private updateNormalized(file: VirtualFile): void {
+    const r = this.getUsableRect();
+    const spanX = Math.max(1, r.maxX - r.minX);
+    const spanY = Math.max(1, r.maxY - r.minY);
+    file.nx = clamp((file.x - r.minX) / spanX, 0, 1);
+    file.ny = clamp((file.y - r.minY) / spanY, 0, 1);
   }
 
   private renderFiles(): void {
@@ -137,67 +184,68 @@ export class DesktopFileLayer {
 
     this.updateFileVisual(file, el);
 
-    // Drag, select, touch long-press menu & touch double-tap open
+    // 220ms hold / 4px mouse (9px touch) drag promotion matching cat-cursor-xi:
+    // - Short click/tap -> cat swats the file + opens Finder context menu
+    // - Hold >= 220ms or move > threshold -> cat grips & drags file (.drag opacity 0.8)
     el.addEventListener('pointerdown', (e) => {
       if (e.pointerType !== 'touch' && e.button !== 0) return;
       if ((e.target as HTMLElement).tagName === 'INPUT') return;
       e.stopPropagation();
+
+      const wasOpenForThis = this.activeMenu !== null && this.activeMenuFileId === file.id;
+      this.closeMenu();
       this.selectFile(file.id);
 
       const pointerId = e.pointerId;
       const isTouch = e.pointerType === 'touch';
+      const moveSlop = isTouch ? 9 : 4;
       const startX = e.clientX;
       const startY = e.clientY;
       const origX = file.x;
       const origY = file.y;
+      let dragging = false;
       let moved = false;
-      let longPressed = false;
-      let longTimer: number | null = null;
 
       try {
         el.setPointerCapture(pointerId);
       } catch {
-        // Ignore capture failures on synthetic events
+        // Ignore on synthetic events
       }
 
-      if (isTouch) {
-        longTimer = window.setTimeout(() => {
-          if (!moved) {
-            longPressed = true;
-            this.openContextMenu(file, startX, startY);
-          }
-        }, 500);
-      }
+      const startDrag = (cx: number, cy: number) => {
+        if (dragging) return;
+        dragging = true;
+        el.classList.add('drag');
+        this.onInteraction({ kind: 'drag-start', x: cx, y: cy, isTouch });
+      };
+
+      const holdTimer = window.setTimeout(() => {
+        startDrag(startX, startY);
+      }, 220);
 
       const onMove = (me: PointerEvent) => {
         if (me.pointerId !== pointerId) return;
         const dx = me.clientX - startX;
         const dy = me.clientY - startY;
-        if (!moved && Math.hypot(dx, dy) > (isTouch ? 8 : 4)) {
+        if (!moved && Math.hypot(dx, dy) > moveSlop) {
           moved = true;
-          if (longTimer !== null) {
-            window.clearTimeout(longTimer);
-            longTimer = null;
-          }
-          this.closeMenu();
-          this.onDragState({ dragging: true, x: me.clientX, y: me.clientY });
+          window.clearTimeout(holdTimer);
+          startDrag(me.clientX, me.clientY);
         }
-        if (moved) {
-          const maxY = Math.max(40, window.innerHeight - (window.innerWidth <= 1080 ? 280 : 220));
-          file.x = Math.max(8, Math.min(window.innerWidth - 96, origX + dx));
-          file.y = Math.max(4, Math.min(maxY, origY + dy));
+        if (dragging) {
+          const r = this.getUsableRect();
+          file.x = clamp(origX + dx, r.minX, r.maxX);
+          file.y = clamp(origY + dy, r.minY, r.maxY);
+          this.updateNormalized(file);
           el.style.left = `${file.x}px`;
           el.style.top = `${file.y}px`;
-          this.onDragState({ dragging: true, x: me.clientX, y: me.clientY });
+          this.onInteraction({ kind: 'drag-move', x: me.clientX, y: me.clientY, isTouch });
         }
       };
 
       const finish = (ue: PointerEvent) => {
         if (ue.pointerId !== pointerId) return;
-        if (longTimer !== null) {
-          window.clearTimeout(longTimer);
-          longTimer = null;
-        }
+        window.clearTimeout(holdTimer);
         el.removeEventListener('pointermove', onMove);
         el.removeEventListener('pointerup', finish);
         el.removeEventListener('pointercancel', finish);
@@ -206,15 +254,16 @@ export class DesktopFileLayer {
         } catch {
           // Ignore
         }
-        if (moved) {
-          this.onDragState({ dragging: false, x: ue.clientX, y: ue.clientY });
-        } else if (isTouch && !longPressed) {
-          const now = performance.now();
-          if (this.lastTap.id === file.id && now - this.lastTap.time < 340) {
-            this.lastTap = { id: '', time: 0 };
-            this.openFileWindow(file);
-          } else {
-            this.lastTap = { id: file.id, time: now };
+
+        if (dragging) {
+          el.classList.remove('drag');
+          this.onInteraction({ kind: 'drag-end', x: ue.clientX, y: ue.clientY, isTouch });
+        } else {
+          // Crisp click / tap -> cat runs over and swats meow.txt + opens Finder menu
+          this.onInteraction({ kind: 'click', side: 'left', x: ue.clientX, y: ue.clientY });
+          if (!wasOpenForThis) {
+            const rect = el.getBoundingClientRect();
+            this.openContextMenu(file, rect.left - 8, rect.bottom + 6);
           }
         }
       };
@@ -226,6 +275,7 @@ export class DesktopFileLayer {
 
     el.addEventListener('dblclick', (e) => {
       e.stopPropagation();
+      this.closeMenu();
       this.openFileWindow(file);
     });
 
@@ -233,6 +283,7 @@ export class DesktopFileLayer {
       e.preventDefault();
       e.stopPropagation();
       this.selectFile(file.id);
+      this.onInteraction({ kind: 'click', side: 'right', x: e.clientX, y: e.clientY });
       this.openContextMenu(file, e.clientX, e.clientY);
     });
 
@@ -275,6 +326,7 @@ export class DesktopFileLayer {
     if (this.activeMenu) {
       this.activeMenu.remove();
       this.activeMenu = null;
+      this.activeMenuFileId = null;
     }
   }
 
@@ -290,6 +342,7 @@ export class DesktopFileLayer {
       btn.innerHTML = `<span>${label}</span>${suffix ? `<span style="opacity:.5">${suffix}</span>` : ''}`;
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
+        this.onInteraction({ kind: 'click', side: 'left', x: e.clientX, y: e.clientY });
         this.closeMenu();
         onClick();
       });
@@ -330,6 +383,7 @@ export class DesktopFileLayer {
       dot.setAttribute('aria-label', `${t.name} tag`);
       dot.addEventListener('click', (e) => {
         e.stopPropagation();
+        this.onInteraction({ kind: 'click', side: 'left', x: e.clientX, y: e.clientY });
         file.tagColor = file.tagColor === t.hex ? null : t.hex;
         this.updateFileVisual(file);
         this.closeMenu();
@@ -345,6 +399,7 @@ export class DesktopFileLayer {
     menu.style.left = `${Math.max(8, left)}px`;
     menu.style.top = `${Math.max(8, top)}px`;
     this.activeMenu = menu;
+    this.activeMenuFileId = file.id;
   }
 
   private trashFile(file: VirtualFile): void {
@@ -370,6 +425,7 @@ export class DesktopFileLayer {
         for (const f of this.files) f.trashed = false;
         btn.remove();
         this.restoreBtn = null;
+        this.layoutFiles();
         this.renderFiles();
       });
       this.container.appendChild(btn);
@@ -425,18 +481,24 @@ export class DesktopFileLayer {
   }
 
   private spawnDerivedFile(source: VirtualFile, name: string, kind: VirtualFile['kind']): void {
+    const r = this.getUsableRect();
+    const nxPx = clamp(source.x - 96, r.minX, r.maxX);
+    const nyPx = clamp(source.y + 10, r.minY, r.maxY);
     const nf: VirtualFile = {
       id: `meow-${this.nextId++}`,
       name,
       kind,
-      x: Math.max(12, source.x - 96),
-      y: source.y + 12,
+      nx: 0,
+      ny: 0,
+      x: nxPx,
+      y: nyPx,
       tagColor: source.tagColor,
       selected: true,
       trashed: false,
       content: source.content,
       createdAt: source.createdAt,
     };
+    this.updateNormalized(nf);
     this.files.push(nf);
     const el = this.createFileElement(nf);
     nf.el = el;
@@ -466,8 +528,9 @@ export class DesktopFileLayer {
       <div class="mw-body">${bodyHtml}</div>
     `;
 
-    win.querySelector('.mw-dot.close')?.addEventListener('click', (e) => {
+    win.querySelector<HTMLButtonElement>('.mw-dot.close')?.addEventListener('click', (e: MouseEvent) => {
       e.stopPropagation();
+      this.onInteraction({ kind: 'click', side: 'left', x: e.clientX, y: e.clientY });
       win.remove();
     });
     win.addEventListener('pointerdown', (e) => {
@@ -480,6 +543,7 @@ export class DesktopFileLayer {
       if ((e.target as HTMLElement).closest('button')) return;
       e.stopPropagation();
       const pointerId = e.pointerId;
+      const isTouch = e.pointerType === 'touch';
       const sx = e.clientX;
       const sy = e.clientY;
       const rect = win.getBoundingClientRect();
@@ -490,13 +554,13 @@ export class DesktopFileLayer {
       } catch {
         // Ignore
       }
-      this.onDragState({ dragging: true, x: sx, y: sy });
+      this.onInteraction({ kind: 'drag-start', x: sx, y: sy, isTouch });
 
       const onMove = (me: PointerEvent) => {
         if (me.pointerId !== pointerId) return;
         win.style.left = `${Math.max(8, Math.min(window.innerWidth - rect.width - 8, ox + me.clientX - sx))}px`;
         win.style.top = `${Math.max(66, Math.min(window.innerHeight - 160, oy + me.clientY - sy))}px`;
-        this.onDragState({ dragging: true, x: me.clientX, y: me.clientY });
+        this.onInteraction({ kind: 'drag-move', x: me.clientX, y: me.clientY, isTouch });
       };
       const onUp = (ue: PointerEvent) => {
         if (ue.pointerId !== pointerId) return;
@@ -508,7 +572,7 @@ export class DesktopFileLayer {
         } catch {
           // Ignore
         }
-        this.onDragState({ dragging: false, x: ue.clientX, y: ue.clientY });
+        this.onInteraction({ kind: 'drag-end', x: ue.clientX, y: ue.clientY, isTouch });
       };
       bar.addEventListener('pointermove', onMove);
       bar.addEventListener('pointerup', onUp);

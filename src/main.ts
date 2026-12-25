@@ -6,10 +6,10 @@ import {
   COAT_ORDER,
   controllerStateToAction,
   getActiveCoatKey,
-  getCoatMeta,
   type CatFrame,
 } from './engine/catRuntime';
 import { PetAudio } from './engine/audio';
+import { RippleSystem } from './engine/ripples';
 import { YarnBall } from './engine/yarn';
 import { HeaderController } from './ui/header';
 import { DesktopFileLayer } from './ui/desktopFile';
@@ -28,14 +28,19 @@ import {
 type AppView = 'play' | 'sheet' | 'desktop' | 'square';
 
 const TAU = Math.PI * 2;
+const SE = Math.sin(CatRig.ELEVATION);
+const CE = Math.cos(CatRig.ELEVATION);
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
 let config: PetConfig = loadLocalConfig();
 let currentView: AppView = 'play';
+const reducedMotionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+const isReducedMotion = () => reducedMotionQuery?.matches ?? false;
 
 const catCanvas = document.getElementById('cat') as HTMLCanvasElement;
 const overCanvas = document.getElementById('over') as HTMLCanvasElement;
 const audio = new PetAudio();
+const ripples = new RippleSystem();
 
 const navPills = document.querySelectorAll<HTMLAnchorElement>('#main-nav .nav-pill');
 const viewEls: Record<AppView, HTMLElement> = {
@@ -45,14 +50,19 @@ const viewEls: Record<AppView, HTMLElement> = {
   square: document.getElementById('view-square') as HTMLElement,
 };
 
-function getLiveScale(): number {
+function getBaseLiveScale(): number {
   const base =
     currentView === 'sheet'
       ? 0.66
       : window.innerWidth <= 520
-        ? 0.88
-        : 0.94;
+        ? 0.90
+        : 0.98;
   return base * clamp(config.scale, 0.5, 2.0);
+}
+
+function getYarnScale(): number {
+  const base = window.innerWidth < 560 ? 1.15 : 1.16;
+  return base * clamp(config.scale, 0.7, 1.5);
 }
 
 const initX = window.innerWidth * 0.48;
@@ -61,47 +71,77 @@ const initY = window.innerHeight * 0.42;
 const catCtrl = CatController.create({
   x: initX,
   y: initY,
-  scale: getLiveScale(),
+  scale: getBaseLiveScale(),
   width: window.innerWidth,
   height: window.innerHeight,
-  reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false,
+  reducedMotion: isReducedMotion(),
 });
 
 const yarn = new YarnBall(
   Math.max(72, window.innerWidth * 0.28),
-  Math.max(150, window.innerHeight * 0.54)
+  Math.max(180, window.innerHeight * 0.56),
+  getYarnScale()
 );
 
 // Interactive & Locking State
 let loadLocked = false;
 let dragDemoLocked = false;
 let dragDemoPhase: 'approach' | 'drag' = 'approach';
-let dragDemoAngle = 0.6;
-let dragDemoTarget = { x: yarn.x, y: yarn.y };
+let dragDemoT = 0;
+let dragDemoOrigin = { x: yarn.x, y: yarn.floorY };
+let dragDemoDir = 1;
 let fileDragging = false;
-let yarnPointerId: number | null = null;
+let isTouchPointer = false;
+let menuShrinkBlend = 0;
+let yarnCarryTime = 0;
+let yarnUnderCatLock = false;
 let lastVolumeMeowAt = 0;
+
+// Pending click-vs-drag yarn gesture (220ms hold or >4px mouse / >9px touch promotes to drag;
+// quick release fires left-paw swat + kicks the yarn ball!)
+interface PendingYarnPointer {
+  pointerId: number;
+  isTouch: boolean;
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+  promoted: boolean;
+  holdTimer: number;
+}
+let pendingYarn: PendingYarnPointer | null = null;
 
 // Prevent mouse hover noise after clicking Rest/dock buttons from immediately cancelling the action
 let suppressStageHoverAnchor: { x: number; y: number } | null = null;
 let lastPointerClient = { x: initX, y: initY };
+let lastCatFrame: CatFrame | null = null;
+let prevCatFloor = { x: initX, z: initY / SE };
 
-// Wire CatController events to PetAudio
-catCtrl.on('hit', ({ side }) => {
+// Wire CatController events to PetAudio, Click Ripples, and Yarn Ball Batting!
+catCtrl.on('hit', ({ side, x, y }) => {
   if (config.paused) return;
-  audio.playPawTap(side === 'both');
+  audio.paw(side);
+
+  if (currentView === 'play') {
+    const scale = getBaseLiveScale();
+    if (!isReducedMotion()) {
+      ripples.spawn(x, y, scale * (1 - 0.42 * menuShrinkBlend), side);
+    }
+    const catYaw = lastCatFrame ? lastCatFrame.pose.root.yaw : catCtrl._.yaw;
+    if (!yarn.dragging && !dragDemoLocked) {
+      yarn.applyPawHit(x, y, catYaw, side, scale);
+    }
+  }
 });
 
 catCtrl.on('meow', ({ loud }) => {
   if (config.paused) return;
-  audio.playMeow(loud, getCoatMeta(config.species).voicePitch);
+  audio.meow(loud, getActiveCoatKey(config));
 });
 
 catCtrl.on('state', ({ state, prev }) => {
   if (config.paused) return;
-  if (state === 'purr360' && prev !== 'purr360') audio.playPurr();
-  else if (state === 'spinFall' && prev !== 'spinFall') audio.playDizzy();
-  else if (state === 'roll' && prev !== 'roll') audio.playRoll();
+  audio.onStateChange(state, prev);
 });
 
 function syncAudioSettings(): void {
@@ -122,19 +162,33 @@ function applyCustomColorPatch(patch: Partial<PetConfig['customColors']>): void 
   onConfigUpdated(true);
 }
 
+function grabYarnWithCat(): void {
+  const scale = getBaseLiveScale();
+  catCtrl.grab({
+    height: (yarn.radius * 1.45) / Math.max(0.4, scale),
+    dy: yarn.radius * CE,
+  });
+  yarnCarryTime = 0;
+  yarnUnderCatLock = true;
+}
+
 function stopDragDemo(dropGrip = true): void {
   if (!dragDemoLocked) return;
   dragDemoLocked = false;
+  dragDemoPhase = 'approach';
+  dragDemoT = 0;
   if (dropGrip && !yarn.dragging && !fileDragging) {
     catCtrl.drop();
+    yarn.endDrag(true);
   }
 }
 
 function startDragDemo(): void {
   dragDemoLocked = true;
   dragDemoPhase = 'approach';
-  dragDemoTarget = { x: yarn.x, y: yarn.y };
-  catCtrl.pointerMove(yarn.x, yarn.y + yarn.radius * 0.78, performance.now());
+  dragDemoT = 0;
+  yarn.endDrag(true);
+  catCtrl.pointerMove(yarn.screenX, yarn.screenY, performance.now());
 }
 
 function handleDockAction(action: ActionId): void {
@@ -157,7 +211,6 @@ function handleDockAction(action: ActionId): void {
     return;
   }
 
-  // Any other explicit dock action exits Drag yarn lock
   stopDragDemo(true);
 
   switch (action) {
@@ -179,8 +232,7 @@ function handleDockAction(action: ActionId): void {
       break;
     case 'volume': {
       playView.showVolumeBar(3400);
-      const loud = config.soundEnabled ? config.volume : 0;
-      catCtrl.meow(loud);
+      catCtrl.meow(1);
       break;
     }
     case 'gentle':
@@ -200,22 +252,34 @@ function handleDockAction(action: ActionId): void {
 
 const header = new HeaderController({
   onSelectSpecies: (species: SpeciesId) => {
+    audio.swapCoat();
     applyConfigPatch({ species });
-    catCtrl.meow(config.soundEnabled ? Math.max(0.35, config.volume) : 0);
   },
   onToggleSound: () => {
     applyConfigPatch({ soundEnabled: !config.soundEnabled });
   },
 });
 
-new DesktopFileLayer((ev) => {
+const desktopFiles = new DesktopFileLayer((ev) => {
   const now = performance.now();
-  if (ev.dragging) {
+  if (ev.kind === 'click') {
+    stopDragDemo(true);
+    suppressStageHoverAnchor = null;
+    catCtrl.press(ev.side, ev.x, ev.y, now);
+    return;
+  }
+
+  const lift = ev.isTouch ? TOUCH_LIFT : 0;
+  const cy = Math.max(70, ev.y - lift);
+  if (ev.kind === 'drag-start') {
     stopDragDemo(false);
+    suppressStageHoverAnchor = null;
     fileDragging = true;
-    catCtrl.pointerMove(ev.x, ev.y, now);
-    catCtrl.grab({ height: 4, dy: 24 });
-  } else {
+    catCtrl.pointerMove(ev.x, cy, now);
+    catCtrl.grab({ height: 2, dy: 0 });
+  } else if (ev.kind === 'drag-move') {
+    catCtrl.pointerMove(ev.x, cy, now);
+  } else if (ev.kind === 'drag-end') {
     fileDragging = false;
     if (!yarn.dragging && !dragDemoLocked) {
       catCtrl.drop();
@@ -229,16 +293,30 @@ const playView = new PlayView({
   },
   onVolumeChange: ({ volume, clientX, clientY, dragging }) => {
     stopDragDemo(true);
-    applyConfigPatch({ volume, soundEnabled: volume > 0.01 });
+    const prevVol = config.volume;
+    applyConfigPatch({ volume });
     const now = performance.now();
-    // Bring the cat smoothly beside the vertical slider thumb
     const catTargetX = clamp(clientX + 94, 110, Math.max(120, window.innerWidth - 52));
     const catTargetY = clamp(clientY, 108, Math.max(120, window.innerHeight - 160));
     catCtrl.pointerMove(catTargetX, catTargetY, now);
 
-    if (!dragging || now - lastVolumeMeowAt > 140 || volume <= 0.02 || volume >= 0.98) {
+    // Turning volume UP triggers loud MEOW! (meow1-4); turning DOWN or 0 triggers soft MEOW (mew1-2)
+    const loud =
+      volume <= 0.02
+        ? 0
+        : volume >= 0.98
+          ? 1
+          : volume > prevVol
+            ? 1
+            : volume < prevVol
+              ? 0
+              : volume > 0.5
+                ? 1
+                : 0;
+    const pctChanged = Math.round(volume * 100) !== Math.round(prevVol * 100);
+    if (!dragging || (pctChanged && now - lastVolumeMeowAt > 120)) {
       lastVolumeMeowAt = now;
-      catCtrl.meow(volume);
+      catCtrl.meow(loud);
     }
   },
 });
@@ -273,7 +351,8 @@ const squareView = new SquareView({
 
 function onConfigUpdated(syncNative: boolean): void {
   syncAudioSettings();
-  catCtrl.setScale(getLiveScale());
+  yarn.setVisualScale(getYarnScale());
+  catCtrl.setScale(getBaseLiveScale() * (1 - 0.42 * menuShrinkBlend));
   header.sync(config);
   playView.syncVolume(config);
   sheetView.markDirty();
@@ -310,10 +389,11 @@ function syncRoute(): void {
   document.documentElement.classList.toggle('live', isLiveCursor && !config.paused);
   document.documentElement.classList.toggle('play', currentView === 'play');
   document.documentElement.classList.toggle('post', currentView === 'square');
-  catCtrl.setScale(getLiveScale());
+  catCtrl.setScale(getBaseLiveScale());
 
   if (currentView !== 'play') {
     stopDragDemo(true);
+    ripples.clear();
     playView.hideVolumeBar();
   }
 
@@ -328,7 +408,6 @@ function syncRoute(): void {
 
 window.addEventListener('hashchange', syncRoute);
 
-// Canvas sizing & viewport bounds
 function resizeCanvases(): void {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const w = Math.round(window.innerWidth * dpr);
@@ -340,7 +419,8 @@ function resizeCanvases(): void {
     }
   }
   catCtrl.setBounds(window.innerWidth, window.innerHeight);
-  catCtrl.setScale(getLiveScale());
+  yarn.setVisualScale(getYarnScale());
+  catCtrl.setScale(getBaseLiveScale() * (1 - 0.42 * menuShrinkBlend));
   yarn.repositionIfNeeded(window.innerWidth, window.innerHeight);
 }
 
@@ -348,10 +428,6 @@ window.addEventListener('resize', resizeCanvases);
 resizeCanvases();
 
 // ==================== UNIFIED MOUSE + TOUCH GESTURE ENGINE ====================
-// Mirrors CatController.attach() exact touch semantics (44px touchLift, 480ms long-press,
-// 2-finger tap/swipe scroll, 3-finger both-paws, coalesced shake events) while cleanly
-// isolating UI controls (#topbar, #moves, #vol, .file, .mm, .mw) and Yarn Ball dragging.
-
 const TOUCH_LIFT = 44;
 const TOUCH_SLOP = 10;
 const LONG_PRESS_MS = 480;
@@ -399,12 +475,38 @@ function triggerRightPaw(x: number, y: number, t: number): void {
   catCtrl.press('right', x, y, t);
 }
 
+function promotePendingYarnToDrag(p: PendingYarnPointer, t: number): void {
+  if (p.promoted) return;
+  p.promoted = true;
+  window.clearTimeout(p.holdTimer);
+  stopDragDemo(false);
+  suppressStageHoverAnchor = null;
+  const lift = p.isTouch ? TOUCH_LIFT : 0;
+  const cy = Math.max(70, p.curY - lift);
+  yarn.startDrag(p.curX, cy);
+  catCtrl.pointerMove(p.curX, cy, t);
+  grabYarnWithCat();
+}
+
+function cancelPendingYarn(): void {
+  if (!pendingYarn) return;
+  window.clearTimeout(pendingYarn.holdTimer);
+  if (pendingYarn.promoted) {
+    yarn.endDrag(false);
+    if (!dragDemoLocked && !fileDragging) {
+      catCtrl.drop();
+    }
+  }
+  pendingYarn = null;
+}
+
 function clearTouchState(): void {
   activeTouches.clear();
   primaryTouch = null;
   pairGesture = null;
   window.clearTimeout(longPressTimer);
   longPressTimer = 0;
+  cancelPendingYarn();
 }
 
 window.addEventListener(
@@ -412,10 +514,34 @@ window.addEventListener(
   (e) => {
     const t = eventTime(e);
 
-    // 1. Active manual Yarn Ball drag (mouse or touch)
-    if (yarn.dragging && (yarnPointerId === null || e.pointerId === yarnPointerId)) {
-      yarn.moveDrag(e.clientX, e.clientY, window.innerWidth, window.innerHeight);
-      catCtrl.pointerMove(yarn.x, yarn.y + yarn.radius * 0.78, t);
+    // Track pointer mode (switching dock hints on real touch vs mouse)
+    const isTouch = e.pointerType === 'touch';
+    if (isTouch !== isTouchPointer) {
+      isTouchPointer = isTouch;
+      playView.setTouchMode(isTouch);
+    }
+
+    // Drop synthetic (0,0) mouse moves emitted on non-hover mobile devices
+    if (!isTouch && e.clientX === 0 && e.clientY === 0 && window.matchMedia?.('(any-hover: none)').matches) {
+      return;
+    }
+
+    // 1. Pending / Active manual Yarn Ball click-or-drag
+    if (pendingYarn && e.pointerId === pendingYarn.pointerId) {
+      pendingYarn.curX = e.clientX;
+      pendingYarn.curY = e.clientY;
+      const slop = pendingYarn.isTouch ? 9 : 4;
+      if (
+        !pendingYarn.promoted &&
+        Math.hypot(e.clientX - pendingYarn.startX, e.clientY - pendingYarn.startY) > slop
+      ) {
+        promotePendingYarnToDrag(pendingYarn, t);
+      }
+      if (pendingYarn.promoted) {
+        const lift = pendingYarn.isTouch ? TOUCH_LIFT : 0;
+        const cy = Math.max(70, e.clientY - lift);
+        catCtrl.pointerMove(e.clientX, cy, t);
+      }
       return;
     }
 
@@ -423,7 +549,7 @@ window.addEventListener(
     if (currentView === 'desktop') return;
 
     // 2. Touch gestures on Play stage
-    if (e.pointerType === 'touch') {
+    if (isTouch) {
       if (currentView !== 'play') return;
       const p = activeTouches.get(e.pointerId);
       if (!p) return;
@@ -462,10 +588,8 @@ window.addEventListener(
     // 3. Mouse / Pen pointer tracking
     lastPointerClient = { x: e.clientX, y: e.clientY };
 
-    // While Drag yarn demo is locked, passive mouse hover does NOT break the lock!
     if (dragDemoLocked) return;
 
-    // After clicking Rest / Shake / Load on dock, require genuine movement before waking/cancelling
     if (suppressStageHoverAnchor) {
       const movedFromAnchor = Math.hypot(
         e.clientX - suppressStageHoverAnchor.x,
@@ -486,28 +610,55 @@ window.addEventListener(
 
 window.addEventListener('pointerdown', (e) => {
   const t = eventTime(e);
-  if (currentView === 'desktop') return;
+  const isTouch = e.pointerType === 'touch';
+  if (isTouch !== isTouchPointer) {
+    isTouchPointer = isTouch;
+    playView.setTouchMode(isTouch);
+  }
 
-  // Never trigger stage clicks/swats when interacting with header, dock, volume bar, or desktop files
+  if (currentView === 'desktop') return;
   if (isInteractiveUiTarget(e.target)) return;
 
-  const isTouch = e.pointerType === 'touch';
+  // Check Yarn Ball hit on Play view:
+  // - Left click / Touch tap starts 220ms/4px(9px touch) click-vs-drag detector so
+  //   quick click swats & kicks the ball while hold/drag grips & pulls it!
+  // - Right click / Middle click directly swats & bats the ball!
+  if (currentView === 'play' && yarn.hitTest(e.clientX, e.clientY, isTouch ? 'touch' : 'mouse')) {
+    stopDragDemo(true);
+    suppressStageHoverAnchor = null;
 
-  // Check manual Yarn Ball grab on Play view
-  if (currentView === 'play' && (isTouch || e.button === 0)) {
-    if (yarn.hitTest(e.clientX, e.clientY, isTouch)) {
-      stopDragDemo(false);
-      suppressStageHoverAnchor = null;
-      yarnPointerId = e.pointerId;
-      yarn.startDrag(e.clientX, e.clientY);
-      const liveScale = getLiveScale();
-      catCtrl.pointerMove(yarn.x, yarn.y + yarn.radius * 0.78, t);
-      catCtrl.grab({ height: 22 / liveScale, dy: yarn.radius * 0.78 });
+    if (!isTouch && (e.button === 2 || (e.button === 0 && e.ctrlKey))) {
+      triggerRightPaw(yarn.screenX, yarn.floorY, t);
+      return;
+    }
+    if (!isTouch && e.button === 1) {
+      e.preventDefault();
+      catCtrl.press('both', yarn.screenX, yarn.floorY, t);
+      return;
+    }
+    if (isTouch || e.button === 0) {
+      cancelPendingYarn();
+      const pending: PendingYarnPointer = {
+        pointerId: e.pointerId,
+        isTouch,
+        startX: e.clientX,
+        startY: e.clientY,
+        curX: e.clientX,
+        curY: e.clientY,
+        promoted: false,
+        holdTimer: 0,
+      };
+      pending.holdTimer = window.setTimeout(() => {
+        if (pendingYarn === pending) {
+          promotePendingYarnToDrag(pending, performance.now());
+        }
+      }, 220);
+      pendingYarn = pending;
       return;
     }
   }
 
-  // On Play stage, tapping empty space unlocks Drag yarn demo & Rest hover suppression
+  // Tapping empty Play stage exits Drag yarn lock & Rest hover suppression
   if (currentView === 'play') {
     stopDragDemo(true);
     suppressStageHoverAnchor = null;
@@ -526,7 +677,6 @@ window.addEventListener('pointerdown', (e) => {
     return;
   }
 
-  // Touch gesture state machine on Play view (1-finger tap/drag/long-press, 2-finger right/scroll, 3-finger both)
   if (currentView !== 'play') return;
 
   const p: TouchTrack = {
@@ -570,11 +720,19 @@ window.addEventListener('pointerdown', (e) => {
 window.addEventListener('pointerup', (e) => {
   const t = eventTime(e);
 
-  if (yarn.dragging && (yarnPointerId === null || e.pointerId === yarnPointerId)) {
-    yarn.endDrag();
-    yarnPointerId = null;
-    if (!dragDemoLocked && !fileDragging) {
-      catCtrl.drop();
+  // Resolve pending Yarn Ball click-vs-drag
+  if (pendingYarn && e.pointerId === pendingYarn.pointerId) {
+    const p = pendingYarn;
+    window.clearTimeout(p.holdTimer);
+    pendingYarn = null;
+    if (p.promoted) {
+      yarn.endDrag(false);
+      if (!dragDemoLocked && !fileDragging) {
+        catCtrl.drop();
+      }
+    } else {
+      // Crisp click / tap on the yarn ball -> cat runs over, swats with ripple & bats yarn flying!
+      catCtrl.press('left', yarn.screenX, yarn.floorY, t);
     }
     return;
   }
@@ -608,10 +766,8 @@ window.addEventListener('pointerup', (e) => {
 });
 
 window.addEventListener('pointercancel', (e) => {
-  if (yarn.dragging && (yarnPointerId === null || e.pointerId === yarnPointerId)) {
-    yarn.endDrag();
-    yarnPointerId = null;
-    if (!dragDemoLocked && !fileDragging) catCtrl.drop();
+  if (pendingYarn && e.pointerId === pendingYarn.pointerId) {
+    cancelPendingYarn();
   }
   if (activeTouches.delete(e.pointerId)) {
     clearTouchState();
@@ -704,48 +860,59 @@ function updateDragYarnDemo(dt: number, now: number, prevFrame: CatFrame | null)
 
   const W = window.innerWidth;
   const H = window.innerHeight;
-  const liveScale = getLiveScale();
-  const minX = Math.min(W * 0.22, 86);
-  const maxX = Math.max(minX + 60, W - minX);
-  const minY = 128;
-  const bottomDock = W <= 1080 ? 238 : 168;
-  const maxY = Math.max(minY + 60, H - bottomDock);
+  const topSafe = (W <= 520 ? 68 : 82) + yarn.radius * 2.2;
+  const bottomSafe = H - (W <= 1080 ? 236 : 162);
 
-  const yarnFloorY = yarn.y + yarn.radius * 0.78;
+  dragDemoT += dt;
 
   if (dragDemoPhase === 'approach') {
-    catCtrl.pointerMove(yarn.x, yarnFloorY, now);
-    const dist = prevFrame
-      ? Math.hypot(prevFrame.x - yarn.x, prevFrame.y - yarnFloorY)
-      : 999;
-    if (dist < 105 * liveScale || (prevFrame && prevFrame.away < 28)) {
+    catCtrl.pointerMove(yarn.screenX, yarn.screenY, now);
+    if ((prevFrame && prevFrame.away <= 40) || dragDemoT >= 2.5) {
       dragDemoPhase = 'drag';
-      dragDemoTarget = { x: yarn.x, y: yarnFloorY };
-      catCtrl.grab({ height: 22 / liveScale, dy: yarn.radius * 0.78 });
+      dragDemoT = 0;
+      dragDemoOrigin = {
+        x: clamp(yarn.x, 56, Math.max(60, W - 56)),
+        y: clamp(yarn.screenY, topSafe + 24, Math.max(topSafe + 40, bottomSafe - 24)),
+      };
+      dragDemoDir = dragDemoOrigin.x < W * 0.5 ? 1 : -1;
+      grabYarnWithCat();
     }
     return;
   }
 
-  // Smooth autonomous wandering loop while holding the yarn ball
-  dragDemoAngle += dt * 0.62;
-  const cx = (minX + maxX) * 0.5;
-  const cy = (minY + maxY) * 0.5;
-  const rx = Math.max(36, (maxX - minX) * 0.42);
-  const ry = Math.max(36, (maxY - minY) * 0.38);
+  // Exact smooth figure-arc choreography from cat-cursor-xi, looping seamlessly while locked
+  const arcDuration = 2.9;
+  const pauseBeforeArc = 0.35;
+  const cycleDuration = pauseBeforeArc + arcDuration + 0.35;
+  if (dragDemoT >= cycleDuration) {
+    dragDemoT = 0;
+    dragDemoOrigin = {
+      x: clamp(yarn.x, 56, Math.max(60, W - 56)),
+      y: clamp(yarn.screenY, topSafe + 24, Math.max(topSafe + 40, bottomSafe - 24)),
+    };
+    dragDemoDir = dragDemoOrigin.x < W * 0.5 ? 1 : -1;
+  }
 
-  const goalX = cx + Math.sin(dragDemoAngle) * rx;
-  const goalY = cy + Math.sin(dragDemoAngle * 1.45 + 0.6) * ry;
-  const follow = 1 - Math.exp(-dt * 2.1);
-  dragDemoTarget.x += (goalX - dragDemoTarget.x) * follow;
-  dragDemoTarget.y += (goalY - dragDemoTarget.y) * follow;
+  const e = clamp((dragDemoT - pauseBeforeArc) / arcDuration, 0, 1);
+  const s = e * e * (3 - 2 * e) * TAU;
+  const spanW = Math.min(300, W * 0.44);
+  const spanH = Math.min(110, Math.max(46, (dragDemoOrigin.y - topSafe) * 0.55));
+  const tx = clamp(
+    dragDemoOrigin.x + dragDemoDir * spanW * ((1 - Math.cos(s)) * 0.5),
+    48,
+    Math.max(52, W - 48)
+  );
+  const ty = clamp(
+    dragDemoOrigin.y - spanH * ((1 - Math.cos(s)) * 0.5) - spanH * 0.35 * Math.sin(s),
+    topSafe,
+    Math.max(topSafe + 20, bottomSafe)
+  );
 
-  catCtrl.pointerMove(dragDemoTarget.x, dragDemoTarget.y, now);
+  catCtrl.pointerMove(tx, ty, now);
   if (!prevFrame?.grip?.on) {
-    catCtrl.grab({ height: 22 / liveScale, dy: yarn.radius * 0.78 });
+    grabYarnWithCat();
   }
 }
-
-let lastCatFrame: CatFrame | null = null;
 
 function tick(now: number): void {
   const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000));
@@ -755,26 +922,87 @@ function tick(now: number): void {
   const catCtx = catCanvas.getContext('2d');
   const overCtx = overCanvas.getContext('2d');
 
+  // Smoothly shrink cat to 0.58x when mouse hovers an open Finder menu (.mm)
+  const overMenu =
+    currentView === 'play' &&
+    !isTouchPointer &&
+    desktopFiles.isOverMenu(lastPointerClient.x, lastPointerClient.y);
+  menuShrinkBlend += ((overMenu ? 1 : 0) - menuShrinkBlend) * (1 - Math.exp(-dt / 0.07));
+  if (menuShrinkBlend < 0.002) menuShrinkBlend = 0;
+
   if (!config.paused) {
+    catCtrl.setScale(getBaseLiveScale() * (1 - 0.42 * menuShrinkBlend));
     updateDragYarnDemo(dt, now, lastCatFrame);
     lastCatFrame = catCtrl.update(dt, now);
+    ripples.update(dt);
 
-    // Couple YarnBall directly to the cat's physical gripping paws during autonomous Drag yarn demo
-    if (
-      currentView === 'play' &&
-      dragDemoLocked &&
-      dragDemoPhase === 'drag' &&
-      lastCatFrame.grip &&
-      lastCatFrame.grip.g > 0.08
-    ) {
-      yarn.followGrip(
-        lastCatFrame.grip.x,
-        lastCatFrame.grip.y - yarn.radius * 0.78,
-        Math.min(1, lastCatFrame.grip.g * 0.72 + 0.22),
-        window.innerWidth,
-        window.innerHeight
-      );
+    const activeAudioState =
+      currentView === 'play' || currentView === 'sheet' || currentView === 'square'
+        ? lastCatFrame.state
+        : '';
+    audio.frame(activeAudioState, getActiveCoatKey(config));
+
+    if (currentView === 'play' && lastCatFrame) {
+      const curCatZ = lastCatFrame.y / SE;
+      const catVx = (lastCatFrame.x - prevCatFloor.x) / dt;
+      const catVz = (curCatZ - prevCatFloor.z) / dt;
+      prevCatFloor = { x: lastCatFrame.x, z: curCatZ };
+
+      const carryingYarn =
+        yarn.dragging || (dragDemoLocked && dragDemoPhase === 'drag');
+
+      if (carryingYarn) {
+        yarnCarryTime += dt;
+        const r = yarn.radius;
+        const yaw = lastCatFrame.pose.root.yaw;
+        const hsX = lastCatFrame.hotspot.x;
+        const hsFloorY = lastCatFrame.hotspot.y + r * CE;
+
+        let targetFloorX = hsX;
+        let targetFloorY = hsFloorY;
+        if (lastCatFrame.grip && lastCatFrame.grip.g > 0.01) {
+          const g = lastCatFrame.grip.g;
+          const gripFloorX = lastCatFrame.grip.x + Math.sin(yaw) * r * 0.85;
+          const gripFloorY = lastCatFrame.grip.y + Math.cos(yaw) * r * 0.85 * SE;
+          targetFloorX = hsX + (gripFloorX - hsX) * g;
+          targetFloorY = hsFloorY + (gripFloorY - hsFloorY) * g;
+        }
+        const blendAlpha = Math.max(1 - Math.exp(-dt / 0.035), Math.min(1, yarnCarryTime / 0.3));
+        yarn.carry(targetFloorX, targetFloorY, dt, blendAlpha, window.innerWidth, window.innerHeight);
+        yarnUnderCatLock = true;
+      } else {
+        yarn.update(dt, window.innerWidth, window.innerHeight, false);
+
+        // Cat chest collision nudges/pushes the yarn ball when walking or running into it!
+        const aimingAtYarn = yarn.hitTest(
+          lastCatFrame.hotspot.x,
+          lastCatFrame.hotspot.y,
+          'aim'
+        );
+        if (!aimingAtYarn && !fileDragging && !playView.isVolumeDragging) {
+          yarn.collideWithCat(
+            lastCatFrame.x,
+            lastCatFrame.y,
+            lastCatFrame.pose.root.yaw,
+            catVx,
+            catVz,
+            lastCatFrame.scale,
+            window.innerWidth,
+            window.innerHeight
+          );
+        }
+
+        // Release under-cat lock once yarn separates cleanly past cat's front reach
+        if (yarnUnderCatLock) {
+          const sep = Math.hypot(yarn.x - lastCatFrame.x, yarn.floorY - lastCatFrame.y);
+          if (sep > 30 * lastCatFrame.scale + yarn.radius) {
+            yarnUnderCatLock = false;
+          }
+        }
+      }
     }
+  } else {
+    audio.frame('', getActiveCoatKey(config));
   }
 
   if (catCtx && overCtx) {
@@ -789,13 +1017,9 @@ function tick(now: number): void {
       lastCatFrame !== null &&
       (currentView === 'play' || currentView === 'sheet' || currentView === 'square');
 
+    // Floor click ripples render on #cat underneath cat & yarn
     if (isPlay) {
-      yarn.update(
-        dt,
-        window.innerWidth,
-        window.innerHeight,
-        dragDemoLocked && dragDemoPhase === 'drag'
-      );
+      ripples.render(catCtx);
     }
 
     if (showLivePet && lastCatFrame) {
@@ -807,7 +1031,7 @@ function tick(now: number): void {
         window.innerHeight - 10,
       ];
 
-      // Subtle feathered target dot only when pointer leads ahead of the cat
+      // Subtle feathered hotspot dot only when pointer leads ahead of the cat
       if (
         config.showHotspotDot &&
         lastCatFrame.away > 18 &&
@@ -846,10 +1070,8 @@ function tick(now: number): void {
       };
 
       if (isPlay) {
-        const grippingYarn =
-          yarn.dragging || dragDemoLocked || Boolean(lastCatFrame.grip && lastCatFrame.grip.g > 0.05);
-        const catBehindYarn = !grippingYarn && lastCatFrame.y < yarn.y + yarn.radius * 0.78;
-        if (catBehindYarn) {
+        const yarnInFront = !yarnUnderCatLock && yarn.floorY > lastCatFrame.y;
+        if (yarnInFront) {
           drawCat(overCtx);
           yarn.render(overCtx);
         } else {

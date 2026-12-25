@@ -5,7 +5,6 @@ import {
   CatPose,
   CatRig,
   getActiveCoatKey,
-  getCoatMeta,
   type CatControllerInstance,
   type CatFrame,
   type CatPoseData,
@@ -69,17 +68,15 @@ function createOverlayController(x: number, y: number, heading?: number): CatCon
 
   ctrl.on('hit', ({ side }) => {
     if (config.paused) return;
-    audio.playPawTap(side === 'both');
+    audio.paw(side);
   });
   ctrl.on('meow', ({ loud }) => {
     if (config.paused) return;
-    audio.playMeow(loud, getCoatMeta(config.species).voicePitch);
+    audio.meow(loud, getActiveCoatKey(config));
   });
   ctrl.on('state', ({ state, prev }) => {
     if (config.paused) return;
-    if (state === 'purr360' && prev !== 'purr360') audio.playPurr();
-    else if (state === 'spinFall' && prev !== 'spinFall') audio.playDizzy();
-    else if (state === 'roll' && prev !== 'roll') audio.playRoll();
+    audio.onStateChange(state, prev);
   });
 
   return ctrl;
@@ -213,6 +210,7 @@ void (async () => {
   cat.setScale(getOverlayScale());
 
   await subscribeNativeConfig((nextCfg) => {
+    if (nextCfg.species !== config.species) audio.swapCoat();
     config = nextCfg;
     syncAudio();
     cat.setScale(getOverlayScale());
@@ -265,6 +263,7 @@ function tick(now: number): void {
       cat.pointerMove(followX, followY, now);
 
       const frame = (lastFrame = cat.update(dt, now));
+      audio.frame(frame.state, getActiveCoatKey(config));
 
       // Pointer clearance gap collapses smoothly to 0 during paw swats so paws land on the exact click
       const targetGap = clamp(config.pointerGap || 0, 0, 60);
@@ -344,6 +343,8 @@ function tick(now: number): void {
         fx: true,
         view: [8, 8, window.innerWidth - 8, window.innerHeight - 8],
       });
+    } else {
+      audio.frame('', getActiveCoatKey(config));
     }
   }
 

@@ -1,279 +1,584 @@
+import { CatRig } from './catRuntime';
+
 const TAU = Math.PI * 2;
+const SE = Math.sin(CatRig.ELEVATION); // sin(22°) ≈ 0.3746
+const CE = Math.cos(CatRig.ELEVATION); // cos(22°) ≈ 0.9272
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
-interface StringNode {
+interface TailNode {
   x: number;
-  y: number;
-  ox: number;
-  oy: number;
+  z: number;
 }
 
+interface StrandRing {
+  ax: number;
+  ay: number;
+  az: number;
+  offset: number; // latitude offset along normal (-0.75..0.75)
+}
+
+// 3D thread bundles wrapped cleanly around the sphere in multiple great/small-circle planes
+const STRAND_RINGS: StrandRing[] = (() => {
+  const axes: [number, number, number][] = [
+    [0.25, 0.85, 0.46],
+    [-0.82, 0.32, 0.48],
+    [0.62, -0.45, 0.64],
+    [0.12, 0.44, -0.89],
+  ];
+  const out: StrandRing[] = [];
+  for (const [ax, ay, az] of axes) {
+    const l = Math.hypot(ax, ay, az) || 1;
+    for (const off of [-0.52, -0.18, 0.18, 0.52]) {
+      out.push({ ax: ax / l, ay: ay / l, az: az / l, offset: off });
+    }
+  }
+  return out;
+})();
+
+export interface YarnBounds {
+  left: number;
+  right: number;
+  topFloorZ: number;
+  bottomFloorZ: number;
+}
+
+/**
+ * True 3D isometric yarn ball matching cat-cursor-xi.vercel.app:
+ * - Lives on isometric floor coordinates (x, y >= 0 bounce height, z floor depth)
+ * - 3x3 3D rotation matrix for realistic rolling thread bundles in every direction
+ * - 15-vertex floor-resting tail string with natural sinusoidal curl
+ * - Ballistic gravity, bounce, rolling friction, wall restitution, paw-kick impulse,
+ *   walk/run chest collision pushing, and smooth paw-grip carrying.
+ */
 export class YarnBall {
+  /** Floor X coordinate (CSS px). */
   x: number;
-  y: number;
+  /** Vertical bounce height above floor (>= 0). */
+  y = 0;
+  /** Floor depth Z coordinate (screen floor Y = z * sin(22°)). */
+  z: number;
+
   vx = 0;
   vy = 0;
-  radius = 20; // ~40px diameter matching original cat-cursor-xi yarn ball
-  rotation = 0;
-  dragging = false;
-  private dragOffX = 0;
-  private dragOffY = 0;
-  private tail: StringNode[] = [];
-  private readonly segLen = 6.2;
+  vz = 0;
 
-  constructor(x = 350, y = 415) {
-    this.x = x;
-    this.y = y;
+  /** Visual radius in CSS px (`17 * yarnScale`, ~20px at 1280x720). */
+  radius = 20;
+  dragging = false;
+
+  /** 3x3 column/row orthonormal rotation matrix for 3D ball rolling. */
+  private mat = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  private tail: TailNode[] = [];
+  private dragOffX = 0;
+  private dragOffZ = 0;
+
+  constructor(screenX = 350, screenFloorY = 420, scale = 1.15) {
+    this.radius = 17 * scale;
+    this.x = screenX;
+    this.z = screenFloorY / SE;
     this.resetTail();
   }
 
-  private bottomInset(boundsW: number): number {
-    return boundsW <= 1080 ? 228 : 156;
+  /** Screen-space center of the yarn ball sphere. */
+  get screenX(): number {
+    return this.x;
   }
 
-  private restingTarget(i: number): { x: number; y: number } {
-    const u = i / 9;
+  get screenY(): number {
+    return this.z * SE - (this.y + this.radius) * CE;
+  }
+
+  /** Screen-space floor contact point directly underneath the ball. */
+  get floorY(): number {
+    return this.z * SE;
+  }
+
+  /** Horizontal speed on the floor plane. */
+  get speed(): number {
+    return Math.hypot(this.vx, this.vz);
+  }
+
+  setVisualScale(scale: number): void {
+    this.radius = clamp(17 * scale, 13, 28);
+  }
+
+  private getBounds(width: number, height: number): YarnBounds {
+    const r = this.radius;
+    const topPx = (width <= 520 ? 64 : 76) + r * 2.1;
+    const bottomInset = width <= 1080 ? 222 : 148;
+    const bottomPx = Math.max(topPx + 60, height - bottomInset);
     return {
-      x: this.x + this.radius * 0.48 + i * this.segLen * 0.92,
-      y: this.y + this.radius * 0.88 - Math.sin(u * Math.PI * 1.95) * 4.5 + u * 2.5,
+      left: r + 14,
+      right: Math.max(r + 30, width - r - 14),
+      topFloorZ: topPx / SE,
+      bottomFloorZ: bottomPx / SE,
     };
   }
 
   resetTail(): void {
+    const r = this.radius;
     this.tail = [];
-    for (let i = 0; i < 10; i++) {
-      const t = this.restingTarget(i);
-      this.tail.push({ x: t.x, y: t.y, ox: t.x, oy: t.y });
+    for (let u = 0; u < 15; u++) {
+      this.tail.push({
+        x: this.x + r * 0.2 + u * r * 0.2,
+        z: this.z + r * 0.5 + Math.sin(u * 0.62) * r * 0.42,
+      });
     }
   }
 
   repositionIfNeeded(width: number, height: number): void {
-    const margin = 44;
-    const minY = 92;
-    const maxY = Math.max(minY + 40, height - this.bottomInset(width));
-    if (this.x < margin || this.x > width - margin || this.y < minY || this.y > maxY) {
-      this.x = clamp(width * 0.28, margin, Math.max(margin, width - margin));
-      this.y = clamp(height * 0.54, minY, maxY);
+    const b = this.getBounds(width, height);
+    if (this.x < b.left || this.x > b.right || this.z < b.topFloorZ || this.z > b.bottomFloorZ) {
+      this.x = clamp(width * 0.28, b.left, b.right);
+      this.z = clamp((height * 0.56) / SE, b.topFloorZ, b.bottomFloorZ);
+      this.y = 0;
+      this.vx = 0;
+      this.vy = 0;
+      this.vz = 0;
       this.resetTail();
     }
   }
 
-  hitTest(px: number, py: number, isTouch = false): boolean {
-    const pad = isTouch ? 24 : 14;
-    return Math.hypot(px - this.x, py - this.y) <= this.radius + pad;
+  /**
+   * Exact hit-testing matching cat-cursor-xi:
+   * - `mode === 'aim'`: generous `r + 34` aim zone (prevents accidental body bump when aiming to click)
+   * - Moving yarn (`speed > 25`): wide catch zone `r + 130`
+   * - Normal: `r + 14` (mouse) / `r + 20` (touch), OR within `12px` of any tail vertex.
+   */
+  hitTest(px: number, py: number, mode: 'mouse' | 'touch' | 'aim' = 'mouse'): boolean {
+    const cx = this.screenX;
+    const cy = this.screenY;
+    const dist = Math.hypot(px - cx, py - cy);
+    if (mode === 'aim') return dist < this.radius + 34;
+    if (this.speed > 25 && dist < this.radius + 130) return true;
+    const pad = mode === 'touch' ? 20 : 14;
+    if (dist < this.radius + pad) return true;
+    for (const node of this.tail) {
+      if (Math.hypot(px - node.x, py - (node.z * SE - 1.5)) <= 12) return true;
+    }
+    return false;
+  }
+
+  /** Apply an impulse push/kick in floor coordinates + upward hop velocity. */
+  push(dvx: number, dvz: number, dvy = 0): void {
+    this.vx += dvx;
+    this.vz += dvz;
+    if (dvy > 0) this.vy = Math.max(this.vy, dvy);
+    const sp = Math.hypot(this.vx, this.vz);
+    if (sp > 1500) {
+      const k = 1500 / sp;
+      this.vx *= k;
+      this.vz *= k;
+    }
+  }
+
+  /**
+   * Bat / kick the yarn ball when the cat's paw strikes near it (`controller.on('hit')`).
+   * Matches exact cat-cursor-xi impulse math (`Q = (760 + 160*scale) * (both ? 1.4 : 1)`, `vy = 210`).
+   */
+  applyPawHit(
+    hitX: number,
+    hitY: number,
+    catYaw: number,
+    side: 'left' | 'right' | 'both',
+    catScale: number
+  ): boolean {
+    const hitZ = hitY / SE;
+    const dx = this.x - hitX;
+    const dz = this.z - hitZ;
+    const dist = Math.hypot(dx, dz);
+    if (dist > this.radius + 26 * catScale) return false;
+
+    const sideOff = side === 'both' ? 0 : side === 'left' ? -0.22 : 0.22;
+    const ang = catYaw + sideOff;
+    let dirX = Math.sin(ang);
+    let dirZ = Math.cos(ang);
+    if (dist > 4) {
+      dirX += (dx / dist) * 0.45;
+      dirZ += (dz / dist) * 0.45;
+    }
+    const len = Math.hypot(dirX, dirZ) || 1;
+    dirX /= len;
+    dirZ /= len;
+
+    this.vx *= 0.2;
+    this.vz *= 0.2;
+    const q = (760 + 160 * catScale) * (side === 'both' ? 1.4 : 1);
+    this.push(dirX * q, dirZ * q, 210);
+    return true;
+  }
+
+  /**
+   * Collide and nudge/push the yarn ball when the cat walks or runs into it.
+   */
+  collideWithCat(
+    catX: number,
+    catFloorY: number,
+    catYaw: number,
+    catVx: number,
+    catVz: number,
+    catScale: number,
+    boundsW: number,
+    boundsH: number
+  ): boolean {
+    if (this.y > this.radius * 1.5) return false;
+    const chestX = catX + Math.sin(catYaw) * 6 * catScale;
+    const chestZ = catFloorY / SE + Math.cos(catYaw) * 6 * catScale;
+    const dx = this.x - chestX;
+    const dz = this.z - chestZ;
+    const minDist = 13 * catScale + this.radius;
+    const dist = Math.hypot(dx, dz);
+    if (dist >= minDist || dist < 1e-4) return false;
+
+    const nx = dx / dist;
+    const nz = dz / dist;
+    const overlap = minDist - dist;
+    const ox = this.x;
+    const oz = this.z;
+
+    const b = this.getBounds(boundsW, boundsH);
+    this.x = clamp(this.x + nx * overlap, b.left, b.right);
+    this.z = clamp(this.z + nz * overlap, b.topFloorZ, b.bottomFloorZ);
+    this.rollBy(this.x - ox, this.z - oz);
+
+    // Closing relative speed along normal
+    const relSpeed = (catVx - this.vx) * nx + (catVz - this.vz) * nz;
+    if (relSpeed > 0) {
+      this.push(nx * relSpeed * 1.12, nz * relSpeed * 1.12, relSpeed > 500 ? 90 : 0);
+    }
+    this.updateTail();
+    return true;
   }
 
   startDrag(px: number, py: number): void {
     this.dragging = true;
     this.dragOffX = this.x - px;
-    this.dragOffY = this.y - py;
+    this.dragOffZ = this.z - (py + this.radius * CE) / SE;
     this.vx = 0;
     this.vy = 0;
-  }
-
-  moveDrag(px: number, py: number, boundsW: number, boundsH: number): void {
-    if (!this.dragging) return;
-    const minY = 88;
-    const maxY = Math.max(minY + 40, boundsH - this.bottomInset(boundsW));
-    const nx = clamp(px + this.dragOffX, 34, Math.max(34, boundsW - 34));
-    const ny = clamp(py + this.dragOffY, minY, maxY);
-    this.vx = (nx - this.x) * 0.45;
-    this.vy = (ny - this.y) * 0.45;
-    this.rotation += (nx - this.x) * 0.042;
-    this.x = nx;
-    this.y = ny;
-  }
-
-  endDrag(): void {
-    this.dragging = false;
+    this.vz = 0;
+    this.y = 0;
   }
 
   /**
-   * Moves the yarn ball directly underneath the cat's gripping front paws
-   * during autonomous "Drag yarn" choreography or physical paw grip.
+   * Smoothly carries the yarn ball while gripped by the cat's front paws
+   * (used for both manual drag and autonomous `Drag yarn` demo).
    */
-  followGrip(targetX: number, targetY: number, strength: number, boundsW: number, boundsH: number): void {
-    const minY = 88;
-    const maxY = Math.max(minY + 40, boundsH - this.bottomInset(boundsW));
-    const cx = clamp(targetX, 34, Math.max(34, boundsW - 34));
-    const cy = clamp(targetY, minY, maxY);
-    const k = clamp(strength, 0.15, 1);
-    const nx = this.x + (cx - this.x) * k;
-    const ny = this.y + (cy - this.y) * k;
-    const dx = nx - this.x;
-    const dy = ny - this.y;
-    this.vx = dx * 0.35;
-    this.vy = dy * 0.35;
-    this.rotation += (dx + dy * 0.25) * 0.045;
-    this.x = nx;
-    this.y = ny;
+  carry(
+    targetFloorX: number,
+    targetFloorY: number,
+    dt: number,
+    blendAlpha: number,
+    boundsW: number,
+    boundsH: number
+  ): void {
+    const safeDt = Math.max(0.001, Math.min(0.05, dt));
+    const b = this.getBounds(boundsW, boundsH);
+    const tx = clamp(targetFloorX, b.left, b.right);
+    const tz = clamp(targetFloorY / SE, b.topFloorZ, b.bottomFloorZ);
+    const k = clamp(blendAlpha, 0.08, 1);
+    const ox = this.x;
+    const oz = this.z;
+    this.x += (tx - this.x) * k;
+    this.z += (tz - this.z) * k;
+    this.y *= Math.exp(-safeDt / 0.04);
+    this.vy = 0;
+
+    const dx = this.x - ox;
+    const dz = this.z - oz;
+    // Estimate instantaneous carry velocity so releasing lets the user fling the yarn
+    const instVx = dx / safeDt;
+    const instVz = dz / safeDt;
+    const velSmooth = 1 - Math.exp(-safeDt / 0.04);
+    this.vx += (instVx - this.vx) * velSmooth;
+    this.vz += (instVz - this.vz) * velSmooth;
+    this.rollBy(dx, dz);
+    this.updateTail();
   }
 
-  update(dt: number, boundsW: number, boundsH: number, externallyHeld = false): void {
-    const safeDt = clamp(dt, 0, 0.05);
-    const minY = 88;
-    const maxY = Math.max(minY + 40, boundsH - this.bottomInset(boundsW));
+  moveDrag(px: number, py: number, dt: number, boundsW: number, boundsH: number): void {
+    if (!this.dragging) return;
+    const targetX = px + this.dragOffX;
+    const targetFloorY = (py + this.radius * CE) + this.dragOffZ * SE - this.radius * CE;
+    this.carry(targetX, targetFloorY, dt, 0.85, boundsW, boundsH);
+  }
 
-    if (!this.dragging && !externallyHeld) {
-      this.x += this.vx * safeDt * 60;
-      this.y += this.vy * safeDt * 60;
-      this.vx *= 0.88;
-      this.vy *= 0.88;
-      this.rotation += this.vx * 0.028;
-
-      if (this.x < 34) {
-        this.x = 34;
-        this.vx = Math.abs(this.vx) * 0.5;
-      } else if (this.x > boundsW - 34) {
-        this.x = Math.max(34, boundsW - 34);
-        this.vx = -Math.abs(this.vx) * 0.5;
-      }
-      if (this.y < minY) {
-        this.y = minY;
-        this.vy = Math.abs(this.vy) * 0.5;
-      } else if (this.y > maxY) {
-        this.y = maxY;
-        this.vy = -Math.abs(this.vy) * 0.5;
-      }
+  endDrag(zeroVelocity = false): void {
+    this.dragging = false;
+    if (zeroVelocity) {
+      this.vx = 0;
+      this.vz = 0;
+      this.vy = 0;
+      return;
     }
+    const sp = Math.hypot(this.vx, this.vz);
+    if (sp < 60) {
+      this.vx = 0;
+      this.vz = 0;
+    } else if (sp > 1100) {
+      const k = 1100 / sp;
+      this.vx *= k;
+      this.vz *= k;
+    }
+  }
 
-    if (this.tail.length > 0) {
-      this.tail[0].x = this.x + this.radius * 0.35;
-      this.tail[0].y = this.y + this.radius * 0.82;
-      const settled = !this.dragging && !externallyHeld && Math.hypot(this.vx, this.vy) < 0.35;
+  /** Rotate 3x3 orientation matrix around horizontal floor axis perpendicular to displacement `(dx, dz)`. */
+  private rollBy(dx: number, dz: number): void {
+    const dist = Math.hypot(dx, dz);
+    if (dist < 1e-4) return;
+    const angle = dist / Math.max(6, this.radius);
+    // Rolling along +x rotates around +z; rolling along +z rotates around -x
+    const ux = -dz / dist;
+    const uy = 0;
+    const uz = dx / dist;
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    const t = 1 - c;
 
-      for (let i = 1; i < this.tail.length; i++) {
-        const n = this.tail[i];
-        const dx = (n.x - n.ox) * 0.8;
-        const dy = (n.y - n.oy) * 0.8;
-        n.ox = n.x;
-        n.oy = n.y;
-        n.x += dx;
-        n.y += dy + (settled ? 0 : 0.14);
+    // Rodrigues rotation matrix R
+    const r00 = t * ux * ux + c;
+    const r01 = t * ux * uy - s * uz;
+    const r02 = t * ux * uz + s * uy;
+    const r10 = t * ux * uy + s * uz;
+    const r11 = t * uy * uy + c;
+    const r12 = t * uy * uz - s * ux;
+    const r20 = t * ux * uz - s * uy;
+    const r21 = t * uy * uz + s * ux;
+    const r22 = t * uz * uz + c;
 
-        if (settled) {
-          const rest = this.restingTarget(i);
-          n.x += (rest.x - n.x) * 0.06;
-          n.y += (rest.y - n.y) * 0.06;
-        }
+    const m = this.mat;
+    const next = [
+      r00 * m[0] + r01 * m[3] + r02 * m[6],
+      r00 * m[1] + r01 * m[4] + r02 * m[7],
+      r00 * m[2] + r01 * m[5] + r02 * m[8],
+      r10 * m[0] + r11 * m[3] + r12 * m[6],
+      r10 * m[1] + r11 * m[4] + r12 * m[7],
+      r10 * m[2] + r11 * m[5] + r12 * m[8],
+      r20 * m[0] + r21 * m[3] + r22 * m[6],
+      r20 * m[1] + r21 * m[4] + r22 * m[7],
+      r20 * m[2] + r21 * m[5] + r22 * m[8],
+    ];
+    this.mat = next;
+  }
+
+  private updateTail(): void {
+    if (this.tail.length === 0) return;
+    const r = this.radius;
+    let px = this.x;
+    let pz = this.z;
+
+    for (let u = 0; u < this.tail.length; u++) {
+      const node = this.tail[u];
+      const segLen = u === 0 ? r * 0.55 : r * 0.24;
+      const dx = node.x - px;
+      const dz = node.z - pz;
+      const dist = Math.hypot(dx, dz);
+      if (dist > segLen && dist > 1e-4) {
+        const ux = dx / dist;
+        const uz = dz / dist;
+        const stretch = Math.min(dist - segLen, segLen);
+        const curl = stretch * 0.5 * Math.sin(u * 0.75);
+        node.x = px + ux * segLen - uz * curl;
+        node.z = pz + uz * segLen + ux * curl;
       }
+      px = node.x;
+      pz = node.z;
+    }
+  }
 
-      for (let iter = 0; iter < 5; iter++) {
-        this.tail[0].x = this.x + this.radius * 0.35;
-        this.tail[0].y = this.y + this.radius * 0.82;
-        for (let i = 1; i < this.tail.length; i++) {
-          const a = this.tail[i - 1];
-          const b = this.tail[i];
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const d = Math.hypot(dx, dy) || 0.001;
-          const diff = (d - this.segLen) / d;
-          if (i === 1) {
-            b.x -= dx * diff;
-            b.y -= dy * diff;
+  update(dt: number, boundsW: number, boundsH: number, externallyCarried = false): void {
+    const safeDt = clamp(dt, 0, 0.05);
+    const b = this.getBounds(boundsW, boundsH);
+
+    if (!this.dragging && !externallyCarried) {
+      // Gravity & floor bounce
+      if (this.y > 0 || this.vy !== 0) {
+        this.vy -= 1500 * safeDt;
+        this.y += this.vy * safeDt;
+        if (this.y <= 0) {
+          this.y = 0;
+          if (this.vy < -90) {
+            this.vy = -this.vy * 0.42;
           } else {
-            a.x += dx * diff * 0.35;
-            a.y += dy * diff * 0.35;
-            b.x -= dx * diff * 0.65;
-            b.y -= dy * diff * 0.65;
+            this.vy = 0;
           }
         }
       }
+
+      // Exponential + linear rolling friction on the floor
+      const sp = Math.hypot(this.vx, this.vz);
+      if (sp > 1e-3) {
+        const nextSp = Math.max(0, sp * Math.exp(-1.05 * safeDt) - 46 * safeDt);
+        const k = nextSp / sp;
+        this.vx *= k;
+        this.vz *= k;
+      } else {
+        this.vx = 0;
+        this.vz = 0;
+      }
+
+      const ox = this.x;
+      const oz = this.z;
+      this.x += this.vx * safeDt;
+      this.z += this.vz * safeDt;
+
+      // Wall bounce with 0.72 restitution
+      if (this.x < b.left) {
+        this.x = b.left;
+        this.vx = Math.abs(this.vx) * 0.72;
+      } else if (this.x > b.right) {
+        this.x = b.right;
+        this.vx = -Math.abs(this.vx) * 0.72;
+      }
+      if (this.z < b.topFloorZ) {
+        this.z = b.topFloorZ;
+        this.vz = Math.abs(this.vz) * 0.72;
+      } else if (this.z > b.bottomFloorZ) {
+        this.z = b.bottomFloorZ;
+        this.vz = -Math.abs(this.vz) * 0.72;
+      }
+
+      this.rollBy(this.x - ox, this.z - oz);
+      this.updateTail();
     }
+  }
+
+  private traceTail(ctx: CanvasRenderingContext2D): void {
+    if (this.tail.length === 0) return;
+    ctx.beginPath();
+    const startX = this.x;
+    const startY = this.z * SE - 2;
+    ctx.moveTo(startX, startY);
+    for (let i = 0; i < this.tail.length - 1; i++) {
+      const cur = this.tail[i];
+      const nxt = this.tail[i + 1];
+      const cx = cur.x;
+      const cy = cur.z * SE - 1.5;
+      const mx = (cur.x + nxt.x) * 0.5;
+      const my = ((cur.z + nxt.z) * 0.5) * SE - 1.5;
+      ctx.quadraticCurveTo(cx, cy, mx, my);
+    }
+    const last = this.tail[this.tail.length - 1];
+    ctx.lineTo(last.x, last.z * SE - 1.5);
   }
 
   render(ctx: CanvasRenderingContext2D): void {
     const r = this.radius;
+    const cx = this.screenX;
+    const cy = this.screenY;
 
-    // Soft feathered ground shadow matching CatRig floor shadow
+    // 1. 6-layer concentric soft isometric floor shadow (shifts subtly with bounce height y)
     ctx.save();
-    const grad = ctx.createRadialGradient(
-      this.x + 2,
-      this.y + r * 0.85,
-      2,
-      this.x + 2,
-      this.y + r * 0.85,
-      r * 1.25
-    );
-    grad.addColorStop(0, 'rgba(0, 0, 0, 0.15)');
-    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.ellipse(this.x + 2, this.y + r * 0.85, r * 1.25, r * 0.38, 0, 0, TAU);
-    ctx.fill();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.03)';
+    const sx = this.x + r * 0.5 + this.y * 0.34;
+    const sy = this.z * SE + r * 0.1 + this.y * 0.08;
+    const airScale = Math.max(0.55, 1 - this.y * 0.004);
+    for (let k = 0; k < 6; k++) {
+      const rx = r * (1.22 - 0.12 * k) * airScale;
+      const ry = rx * SE;
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, rx, ry, 0, 0, TAU);
+      ctx.fill();
+    }
     ctx.restore();
 
-    // Pass 1: Continuous off-white sticker outline (#F6F6F3 matching CatRig)
+    // 2. Unified #F6F6F3 sticker outline for floor tail + ball
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = '#F6F6F3';
-    ctx.lineWidth = 8.4;
+    ctx.lineWidth = r * 0.135 + 5;
     this.traceTail(ctx);
     ctx.stroke();
 
     ctx.fillStyle = '#F6F6F3';
     ctx.beginPath();
-    ctx.arc(this.x, this.y, r + 3.4, 0, TAU);
+    ctx.arc(cx, cy, r + 3.4, 0, TAU);
     ctx.fill();
     ctx.restore();
 
-    // Pass 2: Wavy ochre-gold yarn tail
+    // 3. Floor-resting gold yarn tail
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = '#d8a326';
-    ctx.lineWidth = 3.0;
+    ctx.strokeStyle = '#E9B53A';
+    ctx.lineWidth = Math.max(2.2, r * 0.135);
     this.traceTail(ctx);
     ctx.stroke();
     ctx.restore();
 
-    // Pass 3: Yarn sphere + rich curved thread bundles
+    // 4. Yarn sphere + clipped 3D back-face-culled strand arcs
     ctx.save();
-    ctx.translate(this.x, this.y);
-    ctx.rotate(this.rotation);
-
-    ctx.fillStyle = '#d49f23';
+    ctx.fillStyle = '#E9B53A';
     ctx.beginPath();
-    ctx.arc(0, 0, r, 0, TAU);
+    ctx.arc(cx, cy, r, 0, TAU);
     ctx.fill();
 
     ctx.beginPath();
-    ctx.arc(0, 0, r, 0, TAU);
+    ctx.arc(cx, cy, r, 0, TAU);
     ctx.clip();
 
-    ctx.strokeStyle = '#9c6a10';
-    ctx.lineWidth = 1.65;
-    for (let i = -3; i <= 3; i++) {
+    const m = this.mat;
+    ctx.strokeStyle = '#B98717';
+    ctx.lineWidth = Math.max(1.3, r * 0.085);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const steps = 22;
+    for (const ring of STRAND_RINGS) {
+      // Transform ring normal into world space via 3x3 mat
+      const nx = m[0] * ring.ax + m[1] * ring.ay + m[2] * ring.az;
+      const ny = m[3] * ring.ax + m[4] * ring.ay + m[5] * ring.az;
+      const nz = m[6] * ring.ax + m[7] * ring.ay + m[8] * ring.az;
+
+      // Orthonormal basis (u, v) perpendicular to normal n
+      const refX = Math.abs(ny) < 0.9 ? 0 : 1;
+      const refY = Math.abs(ny) < 0.9 ? 1 : 0;
+      let ux = refY * nz;
+      let uy = -refX * nz;
+      let uz = refX * ny - refY * nx;
+      const ul = Math.hypot(ux, uy, uz) || 1;
+      ux /= ul;
+      uy /= ul;
+      uz /= ul;
+      const vx = ny * uz - nz * uy;
+      const vy = nz * ux - nx * uz;
+      const vz = nx * uy - ny * ux;
+
+      const ringR = Math.sqrt(Math.max(0.05, 1 - ring.offset * ring.offset));
+      const offX = nx * ring.offset;
+      const offY = ny * ring.offset;
+      const offZ = nz * ring.offset;
+
+      let drawing = false;
       ctx.beginPath();
-      ctx.arc(i * 5.2 - 11, -7, r * 1.18, 0.18, 2.25);
-      ctx.stroke();
+      for (let i = 0; i <= steps; i++) {
+        const a = (i / steps) * TAU;
+        const ca = Math.cos(a) * ringR;
+        const sa = Math.sin(a) * ringR;
+        const px3 = offX + ux * ca + vx * sa;
+        const py3 = offY + uy * ca + vy * sa;
+        const pz3 = offZ + uz * ca + vz * sa;
+        // Isometric camera look direction is (0, SE, CE)
+        const facing = py3 * SE + pz3 * CE;
+        if (facing > -0.05) {
+          const sx2 = cx + px3 * r;
+          const sy2 = cy + (pz3 * SE - py3 * CE) * r;
+          if (!drawing) {
+            ctx.moveTo(sx2, sy2);
+            drawing = true;
+          } else {
+            ctx.lineTo(sx2, sy2);
+          }
+        } else if (drawing) {
+          ctx.stroke();
+          ctx.beginPath();
+          drawing = false;
+        }
+      }
+      if (drawing) ctx.stroke();
     }
-    ctx.strokeStyle = '#b47d16';
-    for (let i = -2; i <= 3; i++) {
-      ctx.beginPath();
-      ctx.arc(13, i * 5.2 + 5, r * 1.06, Math.PI * 0.62, Math.PI * 1.56);
-      ctx.stroke();
-    }
-    ctx.strokeStyle = 'rgba(255, 241, 198, 0.52)';
-    ctx.lineWidth = 2.0;
-    ctx.beginPath();
-    ctx.arc(-3.5, -3.5, r * 0.72, Math.PI * 1.08, Math.PI * 1.55);
-    ctx.stroke();
 
     ctx.restore();
-  }
-
-  private traceTail(ctx: CanvasRenderingContext2D): void {
-    if (this.tail.length < 2) return;
-    ctx.beginPath();
-    ctx.moveTo(this.tail[0].x, this.tail[0].y);
-    for (let i = 1; i < this.tail.length - 1; i++) {
-      const xc = (this.tail[i].x + this.tail[i + 1].x) * 0.5;
-      const yc = (this.tail[i].y + this.tail[i + 1].y) * 0.5;
-      ctx.quadraticCurveTo(this.tail[i].x, this.tail[i].y, xc, yc);
-    }
-    const last = this.tail[this.tail.length - 1];
-    ctx.lineTo(last.x, last.y);
   }
 }

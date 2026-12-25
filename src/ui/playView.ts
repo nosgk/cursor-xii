@@ -11,6 +11,7 @@ const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 export interface DockActionDef {
   id: ActionId;
   label: string;
+  touchLabel?: string;
   clip: CatClipName;
   yaw: number;
   iconPhase: number;
@@ -20,13 +21,13 @@ export interface DockActionDef {
 }
 
 export const DOCK_ACTIONS: DockActionDef[] = [
-  { id: 'move', label: 'Move', clip: 'walk', yaw: -0.62, iconPhase: 0.36, scaleRatio: 0.0064, yRatio: 0.80 },
-  { id: 'left', label: 'Left click', clip: 'pawLeft', yaw: -0.58, iconPhase: 0.24, scaleRatio: 0.0063, yRatio: 0.81 },
-  { id: 'right', label: 'Right click', clip: 'pawRight', yaw: -0.58, iconPhase: 0.24, scaleRatio: 0.0063, yRatio: 0.81 },
-  { id: 'both', label: 'Middle click', clip: 'pawBoth', yaw: -0.26, iconPhase: 0.27, scaleRatio: 0.0060, yRatio: 0.82 },
+  { id: 'move', label: 'Move', touchLabel: 'Walk', clip: 'walk', yaw: -0.62, iconPhase: 0.36, scaleRatio: 0.0064, yRatio: 0.80 },
+  { id: 'left', label: 'Left click', touchLabel: 'Tap', clip: 'pawLeft', yaw: -0.58, iconPhase: 0.24, scaleRatio: 0.0063, yRatio: 0.81 },
+  { id: 'right', label: 'Right click', touchLabel: 'Long press', clip: 'pawRight', yaw: -0.58, iconPhase: 0.24, scaleRatio: 0.0063, yRatio: 0.81 },
+  { id: 'both', label: 'Middle click', touchLabel: 'Three fingers', clip: 'pawBoth', yaw: -0.26, iconPhase: 0.27, scaleRatio: 0.0060, yRatio: 0.82 },
   { id: 'drag', label: 'Drag yarn', clip: 'stretch', yaw: -0.78, iconPhase: 0.35, scaleRatio: 0.0062, yRatio: 0.80 },
   { id: 'load', label: 'Load', clip: 'loading', yaw: -0.22, iconPhase: 0.14, scaleRatio: 0.0062, yRatio: 0.81, shortcut: 'L' },
-  { id: 'scroll', label: 'Scroll', clip: 'roll', yaw: -0.42, iconPhase: 0.90, scaleRatio: 0.0065, yRatio: 0.80 },
+  { id: 'scroll', label: 'Scroll', touchLabel: 'Two fingers', clip: 'roll', yaw: -0.42, iconPhase: 0.90, scaleRatio: 0.0065, yRatio: 0.80 },
   { id: 'volume', label: 'Volume', clip: 'meow', yaw: -0.58, iconPhase: 0.42, scaleRatio: 0.0058, yRatio: 0.87 },
   { id: 'gentle', label: 'Shake gently', clip: 'purr360', yaw: -0.32, iconPhase: 0.30, scaleRatio: 0.0062, yRatio: 0.80 },
   { id: 'hard', label: 'Shake hard', clip: 'spinFall', yaw: -0.62, iconPhase: 0.72, scaleRatio: 0.0060, yRatio: 0.81 },
@@ -58,10 +59,12 @@ export class PlayView {
   private volFill: HTMLElement;
   private volIcon: HTMLElement;
   private buttons = new Map<ActionId, HTMLButtonElement>();
+  private labels = new Map<ActionId, HTMLSpanElement>();
   private canvases = new Map<ActionId, HTMLCanvasElement>();
   private volHideTimer: number | null = null;
   private volDragging = false;
   private hoveredAction: ActionId | null = null;
+  private touchMode = false;
   private previewTime = 0;
   private animAccum = 0;
   private lastStaticKey = '';
@@ -86,6 +89,17 @@ export class PlayView {
 
   get isVolumeDragging(): boolean {
     return this.volDragging;
+  }
+
+  setTouchMode(isTouch: boolean): void {
+    if (this.touchMode === isTouch) return;
+    this.touchMode = isTouch;
+    for (const act of DOCK_ACTIONS) {
+      const span = this.labels.get(act.id);
+      if (span) {
+        span.textContent = isTouch && act.touchLabel ? act.touchLabel : act.label;
+      }
+    }
   }
 
   private buildDock(): void {
@@ -132,6 +146,7 @@ export class PlayView {
       });
 
       this.buttons.set(act.id, btn);
+      this.labels.set(act.id, label);
       this.canvases.set(act.id, cv);
       this.movesEl.appendChild(btn);
     }
@@ -239,10 +254,10 @@ export class PlayView {
   }
 
   syncVolume(cfg: PetConfig): void {
-    const effective = cfg.soundEnabled ? cfg.volume : 0;
-    this.volFill.style.transform = `scaleY(${clamp(effective, 0, 1)})`;
-    this.volPill.classList.toggle('muted', !cfg.soundEnabled || cfg.volume <= 0.01);
-    this.volPill.setAttribute('aria-valuenow', String(Math.round(effective * 100)));
+    const level = clamp(cfg.volume, 0, 1);
+    this.volFill.style.transform = `scaleY(${level})`;
+    this.volPill.classList.toggle('muted', level <= 0.01);
+    this.volPill.setAttribute('aria-valuenow', String(Math.round(level * 100)));
   }
 
   private renderDockIcon(
@@ -251,7 +266,7 @@ export class PlayView {
     coatKey: string,
     phase: number,
     isActive: boolean,
-    effectiveVol: number
+    volLevel: number
   ): void {
     const ctx = cv.getContext('2d');
     if (!ctx) return;
@@ -262,11 +277,11 @@ export class PlayView {
     pose.root.yaw += act.yaw;
 
     if (act.id === 'volume') {
-      if (effectiveVol <= 0.01) {
+      if (volLevel <= 0.01) {
         pose.fx.meow = 0;
         pose.fx.loud = 0;
       } else {
-        pose.fx.loud = effectiveVol;
+        pose.fx.loud = volLevel > 0.5 ? 1 : 0;
       }
     }
 
@@ -290,8 +305,8 @@ export class PlayView {
     this.syncVolume(cfg);
 
     const coatKey = getActiveCoatKey(cfg);
-    const effectiveVol = cfg.soundEnabled ? cfg.volume : 0;
-    const volBucket = effectiveVol <= 0.01 ? '0' : effectiveVol > 0.5 ? '2' : '1';
+    const volLevel = clamp(cfg.volume, 0, 1);
+    const volBucket = volLevel <= 0.01 ? '0' : volLevel > 0.5 ? '2' : '1';
     const staticKey = `${coatKey}:${volBucket}:${cfg.customColors.enabled ? cfg.customColors.primary + cfg.customColors.secondary + cfg.customColors.eye : ''}`;
 
     const fullRedraw = staticKey !== this.lastStaticKey;
@@ -327,7 +342,7 @@ export class PlayView {
         const phase = isAnimating
           ? ((this.previewTime / Math.max(0.45, clipDef.duration)) % 1 + 1) % 1
           : act.iconPhase;
-        this.renderDockIcon(act, cv, coatKey, phase, isActive, effectiveVol);
+        this.renderDockIcon(act, cv, coatKey, phase, isActive, volLevel);
       }
     }
 
