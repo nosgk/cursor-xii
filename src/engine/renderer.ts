@@ -351,10 +351,16 @@ export function renderPet(ctx: CanvasRenderingContext2D, opts: RenderOptions): v
     });
   }
 
-  // Unified dorsal/flank tabby stripes over full torso (never covered by adjacent spine segments!)
+  // Unified dorsal/flank tabby stripes over full torso (above all spine segments, behind head!)
   if (sp.pattern === 'tabby') {
+    const torsoMaxDepth = Math.max(
+      spineP[0].depth,
+      spineP[1].depth,
+      spineP[2].depth,
+      spineP[3].depth
+    );
     primitives.push({
-      depth: torsoMidDepth + 0.035,
+      depth: Math.min(torsoMaxDepth + 0.02, headP.depth + 0.03),
       drawOutline: () => {},
       drawFill: (c) => {
         const p0 = spineP[0];
