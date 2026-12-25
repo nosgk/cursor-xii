@@ -2,6 +2,7 @@ import { defineConfig } from 'vite';
 import { resolve } from 'path';
 
 export default defineConfig({
+  base: process.env.VITE_BASE_PATH ?? './',
   clearScreen: false,
   server: {
     port: 1420,

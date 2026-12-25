@@ -2,6 +2,9 @@
 
 一个面向 **Windows 11** 平台、基于 **Tauri v2（Rust Win32 原生引擎 + TypeScript 3D 投影骨骼 Canvas 渲染引擎）** 净室 1:1 复刻的桌面鼠标宠物与骨骼精灵表应用。
 
+- **在线试玩（GitHub Pages）**：https://nosgk.github.io/cursor-xii/
+- **Windows 11 客户端下载（Releases）**：https://github.com/nosgk/cursor-xii/releases
+
 ---
 
 ## 核心特性

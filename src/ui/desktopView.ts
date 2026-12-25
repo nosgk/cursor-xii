@@ -51,6 +51,11 @@ export class DesktopView {
           <div class="desk-actions">
             <button type="button" class="primary-pill amber" id="desk-btn-meow">Say ${sp.speechWord}</button>
             <button type="button" class="primary-pill" id="desk-btn-pause">${cfg.paused ? 'Resume pet' : 'Pause pet'}</button>
+            ${
+              native
+                ? ''
+                : `<a class="primary-pill" href="https://github.com/nosgk/cursor-xii/releases" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;text-decoration:none">Download for Windows 11</a>`
+            }
           </div>
         </div>
 
