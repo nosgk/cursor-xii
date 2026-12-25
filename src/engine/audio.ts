@@ -1,5 +1,4 @@
-import type { SpeciesProfile } from './species';
-import { clamp } from './math3d';
+const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
 export class PetAudio {
   private ctx: AudioContext | null = null;
@@ -36,109 +35,62 @@ export class PetAudio {
   }
 
   private canPlay(minGapMs = 60): boolean {
-    const now = performance.now();
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (now - this.lastSoundAt < minGapMs) return false;
     this.lastSoundAt = now;
     return true;
   }
 
-  playVoice(sp: SpeciesProfile): void {
+  playMeow(loud = 1, pitch = 1): void {
     const ctx = this.ensureContext();
-    if (!ctx || !this.canPlay(180)) return;
+    if (!ctx || !this.canPlay(150)) return;
     const t = ctx.currentTime;
     const gain = ctx.createGain();
-    const masterVol = this.volume * 0.24;
+    const intensity = clamp(0.28 + 0.72 * loud, 0.15, 1);
+    const masterVol = this.volume * 0.25 * intensity;
+    const p = pitch * (0.94 + 0.14 * loud);
+    const dur = 0.34 + 0.28 * loud;
 
-    if (sp.voiceKind === 'cat') {
-      const p = sp.voicePitch;
-      const osc = ctx.createOscillator();
-      const osc2 = ctx.createOscillator();
-      const filter = ctx.createBiquadFilter();
+    const osc = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
 
-      osc.type = 'sawtooth';
-      osc2.type = 'triangle';
-      osc.frequency.setValueAtTime(520 * p, t);
-      osc.frequency.exponentialRampToValueAtTime(790 * p, t + 0.14);
-      osc.frequency.exponentialRampToValueAtTime(680 * p, t + 0.34);
-      osc.frequency.exponentialRampToValueAtTime(430 * p, t + 0.56);
+    osc.type = 'sawtooth';
+    osc2.type = 'triangle';
+    osc.frequency.setValueAtTime(510 * p, t);
+    osc.frequency.exponentialRampToValueAtTime((720 + 140 * loud) * p, t + dur * 0.26);
+    osc.frequency.exponentialRampToValueAtTime(640 * p, t + dur * 0.62);
+    osc.frequency.exponentialRampToValueAtTime(420 * p, t + dur);
 
-      osc2.frequency.setValueAtTime(1040 * p, t);
-      osc2.frequency.exponentialRampToValueAtTime(1580 * p, t + 0.14);
-      osc2.frequency.exponentialRampToValueAtTime(860 * p, t + 0.56);
+    osc2.frequency.setValueAtTime(1020 * p, t);
+    osc2.frequency.exponentialRampToValueAtTime((1440 + 280 * loud) * p, t + dur * 0.26);
+    osc2.frequency.exponentialRampToValueAtTime(840 * p, t + dur);
 
-      filter.type = 'bandpass';
-      filter.Q.value = 3.2;
-      filter.frequency.setValueAtTime(1050 * p, t);
-      filter.frequency.exponentialRampToValueAtTime(1950 * p, t + 0.16);
-      filter.frequency.exponentialRampToValueAtTime(920 * p, t + 0.56);
+    filter.type = 'bandpass';
+    filter.Q.value = 3.0;
+    filter.frequency.setValueAtTime(1020 * p, t);
+    filter.frequency.exponentialRampToValueAtTime((1750 + 420 * loud) * p, t + dur * 0.3);
+    filter.frequency.exponentialRampToValueAtTime(900 * p, t + dur);
 
-      gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(masterVol, t + 0.06);
-      gain.gain.exponentialRampToValueAtTime(masterVol * 0.72, t + 0.34);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.58);
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(masterVol, t + 0.05);
+    gain.gain.exponentialRampToValueAtTime(masterVol * 0.72, t + dur * 0.62);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + dur + 0.04);
 
-      osc.connect(filter);
-      osc2.connect(filter);
-      filter.connect(gain);
-      gain.connect(ctx.destination);
+    osc.connect(filter);
+    osc2.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
 
-      osc.start(t);
-      osc2.start(t);
-      osc.stop(t + 0.6);
-      osc2.stop(t + 0.6);
-    } else if (sp.voiceKind === 'dog' || sp.voiceKind === 'pug') {
-      const p = sp.voicePitch;
-      const osc = ctx.createOscillator();
-      const filter = ctx.createBiquadFilter();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(340 * p, t);
-      osc.frequency.exponentialRampToValueAtTime(160 * p, t + 0.18);
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(1100 * p, t);
-      filter.frequency.exponentialRampToValueAtTime(420 * p, t + 0.2);
-
-      gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(masterVol * 1.1, t + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
-
-      osc.connect(filter);
-      filter.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(t);
-      osc.stop(t + 0.24);
-    } else if (sp.voiceKind === 'hamster') {
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(1450, t);
-      osc.frequency.exponentialRampToValueAtTime(2250, t + 0.07);
-      osc.frequency.exponentialRampToValueAtTime(1680, t + 0.16);
-      gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(masterVol * 0.7, t + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(t);
-      osc.stop(t + 0.19);
-    } else {
-      // Rabbit soft chirp/boop
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(680, t);
-      osc.frequency.exponentialRampToValueAtTime(1040, t + 0.09);
-      osc.frequency.exponentialRampToValueAtTime(760, t + 0.18);
-      gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(masterVol * 0.75, t + 0.025);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(t);
-      osc.stop(t + 0.22);
-    }
+    osc.start(t);
+    osc2.start(t);
+    osc.stop(t + dur + 0.06);
+    osc2.stop(t + dur + 0.06);
   }
 
   playPawTap(both = false): void {
     const ctx = this.ensureContext();
-    if (!ctx || !this.canPlay(55)) return;
+    if (!ctx || !this.canPlay(50)) return;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();

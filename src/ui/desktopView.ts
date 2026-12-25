@@ -1,9 +1,13 @@
 import type { PetConfig } from '../engine/types';
-import { resolveSpecies } from '../engine/species';
-import { evaluatePose } from '../engine/clips';
-import { renderPet } from '../engine/renderer';
+import {
+  CatClips,
+  CatRig,
+  getActiveCoatKey,
+  getCoatMeta,
+} from '../engine/catRuntime';
 import { isTauriEnv } from './tauriBridge';
-import { TAU } from '../engine/math3d';
+
+const TAU = Math.PI * 2;
 
 export interface DesktopViewCallbacks {
   onConfigChange: (patch: Partial<PetConfig>) => void;
@@ -24,7 +28,8 @@ export class DesktopView {
 
   private renderDom(cfg: PetConfig): void {
     const native = isTauriEnv();
-    const sp = resolveSpecies(cfg.species, cfg.customColors);
+    const meta = getCoatMeta(cfg.species);
+    const speedLabel = cfg.followSpeed >= 1.98 ? 'Instant' : `${cfg.followSpeed.toFixed(2)}x`;
 
     this.root.innerHTML = `
       <section class="desk-hero">
@@ -32,7 +37,7 @@ export class DesktopView {
           <div class="desk-card-head">
             <div>
               <h2>Windows 11 Desktop Pet</h2>
-              <p class="desk-sub">Runs transparently above all windows with native Win32 mouse, wheel, busy-cursor, and Core Audio volume hooks.</p>
+              <p class="desk-sub">Runs transparently above all windows with native Win32 mouse, wheel, drag-grip, busy-cursor, and Core Audio volume hooks.</p>
             </div>
             <span class="env-badge">
               <span class="env-dot ${native ? 'native' : ''}"></span>
@@ -41,15 +46,15 @@ export class DesktopView {
           </div>
 
           <div class="setting-list">
-            ${this.switchHtml('overlayEnabled', 'Desktop pet overlay', 'Show your pet roaming across all Windows 11 monitors', cfg.overlayEnabled)}
+            ${this.switchHtml('overlayEnabled', 'Desktop pet overlay', 'Show your cat roaming across all Windows 11 monitors', cfg.overlayEnabled)}
             ${this.switchHtml('paused', 'Pause pet (Ctrl + Alt + P)', 'Freeze overlay and immediately restore native system cursor', cfg.paused)}
             ${this.switchHtml('hideSystemCursor', 'Replace system cursor', 'Hide Windows arrow and use the crisp hotspot dot (auto-restores on exit)', cfg.hideSystemCursor)}
-            ${this.switchHtml('showHotspotDot', 'Show precision click dot', 'Display the black-with-white-ring pointer tip beside your pet', cfg.showHotspotDot)}
+            ${this.switchHtml('showHotspotDot', 'Show precision click dot', 'Display the subtle pointer tip when the cursor moves ahead of your cat', cfg.showHotspotDot)}
             ${this.switchHtml('launchAtStartup', 'Launch on Windows startup', 'Start minimized in the Windows 11 system tray on sign-in', cfg.launchAtStartup)}
           </div>
 
           <div class="desk-actions">
-            <button type="button" class="primary-pill amber" id="desk-btn-meow">Say ${sp.speechWord}</button>
+            <button type="button" class="primary-pill amber" id="desk-btn-meow">Say MEOW!</button>
             <button type="button" class="primary-pill" id="desk-btn-pause">${cfg.paused ? 'Resume pet' : 'Pause pet'}</button>
             ${
               native
@@ -62,8 +67,8 @@ export class DesktopView {
         <div class="desk-card desk-preview-box">
           <canvas id="desk-preview-canvas" width="520" height="420"></canvas>
           <div style="text-align:center">
-            <strong style="font-size:16px">${sp.name}</strong>
-            <div class="desk-sub" style="margin-top:2px">Scale ${cfg.scale.toFixed(2)}x · Speed ${cfg.followSpeed.toFixed(1)}x · Nap after ${cfg.idleSleepSec.toFixed(1)}s</div>
+            <strong style="font-size:16px">${cfg.customColors.enabled ? 'Custom coat' : meta.label}</strong>
+            <div class="desk-sub" style="margin-top:2px">Scale ${cfg.scale.toFixed(2)}x · Speed ${speedLabel} · Gap ${Math.round(cfg.pointerGap)} px</div>
           </div>
         </div>
       </section>
@@ -73,16 +78,16 @@ export class DesktopView {
           <h2>Size, Physics &amp; Triggers</h2>
           <div class="setting-list">
             <div class="range-row">
-              <div class="range-head"><strong>Pet size</strong><span id="val-scale">${cfg.scale.toFixed(2)}x</span></div>
+              <div class="range-head"><strong>Cat size</strong><span id="val-scale">${cfg.scale.toFixed(2)}x</span></div>
               <input class="clean-range" type="range" id="rng-scale" min="0.5" max="2.0" step="0.05" value="${cfg.scale}" />
             </div>
             <div class="range-row">
-              <div class="range-head"><strong>Follow speed</strong><span id="val-speed">${cfg.followSpeed.toFixed(2)}x</span></div>
+              <div class="range-head"><strong>Follow speed</strong><span id="val-speed">${speedLabel}</span></div>
               <input class="clean-range" type="range" id="rng-speed" min="0.5" max="2.0" step="0.05" value="${cfg.followSpeed}" />
             </div>
             <div class="range-row">
-              <div class="range-head"><strong>Idle nap delay</strong><span id="val-sleep">${cfg.idleSleepSec.toFixed(1)} s</span></div>
-              <input class="clean-range" type="range" id="rng-sleep" min="1.5" max="8.0" step="0.1" value="${cfg.idleSleepSec}" />
+              <div class="range-head"><strong>Pointer clearance (gap)</strong><span id="val-gap">${Math.round(cfg.pointerGap)} px</span></div>
+              <input class="clean-range" type="range" id="rng-gap" min="0" max="60" step="2" value="${cfg.pointerGap}" />
             </div>
             <div class="range-row">
               <div class="range-head"><strong>Sound volume</strong><span id="val-vol">${Math.round(cfg.volume * 100)}%</span></div>
@@ -100,20 +105,20 @@ export class DesktopView {
           <div class="desk-card-head">
             <div>
               <h2>Custom Coat Palette</h2>
-              <p class="desk-sub">Override any of the 7 species with your own coat, stripe, and eye colours.</p>
+              <p class="desk-sub">Paint the 3D SDF cat rig with your own fur, tabby stripes, eyes, and accent colours.</p>
             </div>
             <button type="button" class="pill-btn" id="btn-reset-colors">Reset</button>
           </div>
 
           <div class="setting-list">
-            ${this.switchHtml('customColorsEnabled', 'Enable custom colours', 'Apply custom palette to the active animal', cfg.customColors.enabled)}
+            ${this.switchHtml('customColorsEnabled', 'Enable custom colours', 'Apply custom palette across Play, Sprite sheet, and Windows 11 overlay', cfg.customColors.enabled)}
           </div>
 
           <div class="color-swatches">
-            <label class="color-item"><span>Primary coat</span><input type="color" id="col-primary" value="${cfg.customColors.primary}" /></label>
-            <label class="color-item"><span>Stripes / markings</span><input type="color" id="col-secondary" value="${cfg.customColors.secondary}" /></label>
+            <label class="color-item"><span>Fur colour</span><input type="color" id="col-primary" value="${cfg.customColors.primary}" /></label>
+            <label class="color-item"><span>Tabby stripes</span><input type="color" id="col-secondary" value="${cfg.customColors.secondary}" /></label>
             <label class="color-item"><span>Eye colour</span><input type="color" id="col-eye" value="${cfg.customColors.eye}" /></label>
-            <label class="color-item"><span>Inner ear / accent</span><input type="color" id="col-accent" value="${cfg.customColors.accent}" /></label>
+            <label class="color-item"><span>Mouth accent</span><input type="color" id="col-accent" value="${cfg.customColors.accent}" /></label>
           </div>
 
           <div style="margin-top:auto;padding-top:8px;border-top:1px solid var(--line);font-size:12.5px;color:var(--text);line-height:1.5">
@@ -168,11 +173,11 @@ export class DesktopView {
     bindRange('#rng-scale', '#val-scale', (v) => `${v.toFixed(2)}x`, (v) =>
       this.callbacks.onConfigChange({ scale: v })
     );
-    bindRange('#rng-speed', '#val-speed', (v) => `${v.toFixed(2)}x`, (v) =>
+    bindRange('#rng-speed', '#val-speed', (v) => (v >= 1.98 ? 'Instant' : `${v.toFixed(2)}x`), (v) =>
       this.callbacks.onConfigChange({ followSpeed: v })
     );
-    bindRange('#rng-sleep', '#val-sleep', (v) => `${v.toFixed(1)} s`, (v) =>
-      this.callbacks.onConfigChange({ idleSleepSec: v })
+    bindRange('#rng-gap', '#val-gap', (v) => `${Math.round(v)} px`, (v) =>
+      this.callbacks.onConfigChange({ pointerGap: v })
     );
     bindRange('#rng-vol', '#val-vol', (v) => `${Math.round(v * 100)}%`, (v) =>
       this.callbacks.onConfigChange({ volume: v, soundEnabled: v > 0.01 })
@@ -193,10 +198,10 @@ export class DesktopView {
     this.root.querySelector('#btn-reset-colors')?.addEventListener('click', () => {
       this.callbacks.onCustomColorChange({
         enabled: false,
-        primary: '#e87d28',
-        secondary: '#b54c12',
-        eye: '#e9b53a',
-        accent: '#f4a99e',
+        primary: '#ee8e35',
+        secondary: '#c55f14',
+        eye: '#eab73c',
+        accent: '#a32a38',
       });
     });
 
@@ -222,26 +227,29 @@ export class DesktopView {
 
     ctx.clearRect(0, 0, cv.width, cv.height);
     const cx = cv.width * 0.5;
-    const cy = cv.height * 0.72;
+    const cy = cv.height * 0.75;
 
     // Iconic amber mat inspired by catcursor.space showcase
     ctx.save();
     ctx.fillStyle = '#e9b53a';
     ctx.beginPath();
-    ctx.ellipse(cx, cy + 12, cv.width * 0.36, cv.height * 0.16, 0, 0, TAU);
+    ctx.ellipse(cx, cy + 12, cv.width * 0.36, cv.height * 0.14, 0, 0, TAU);
     ctx.fill();
     ctx.restore();
 
-    const sp = resolveSpecies(cfg.species, cfg.customColors);
-    const pose = evaluatePose('sit', (this.previewTime * 0.25) % 1, sp);
-    renderPet(ctx, {
+    const coatKey = getActiveCoatKey(cfg);
+    const pose = CatClips.clips.sit.pose((this.previewTime * 0.25) % 1);
+    pose.root.yaw += -0.62 + Math.sin(this.previewTime * 0.7) * 0.14;
+
+    CatRig.draw(ctx, pose, {
       x: cx,
       y: cy,
-      scale: cv.height * 0.34 * Math.min(1.25, Math.max(0.75, cfg.scale)),
-      yaw: Math.PI * 0.34 + Math.sin(this.previewTime * 0.7) * 0.12,
-      species: sp,
-      pose,
-      showShadow: true,
+      scale: cv.height * 0.0054 * Math.min(1.22, Math.max(0.75, cfg.scale)),
+      coat: coatKey,
+      shadow: true,
+      outline: true,
+      rim: true,
+      fx: false,
     });
   }
 }

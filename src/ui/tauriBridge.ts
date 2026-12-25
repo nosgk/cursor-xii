@@ -1,4 +1,5 @@
 import { DEFAULT_PET_CONFIG, type GlobalInputEvent, type PetConfig } from '../engine/types';
+import { normalizeSpeciesId } from '../engine/catRuntime';
 
 const STORAGE_KEY = 'cursor-xii:config:v1';
 
@@ -6,21 +7,30 @@ export function isTauriEnv(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+function normalizeConfig(parsed: Partial<PetConfig>): PetConfig {
+  return {
+    ...DEFAULT_PET_CONFIG,
+    ...parsed,
+    species: normalizeSpeciesId(parsed.species),
+    pointerGap:
+      typeof parsed.pointerGap === 'number' && Number.isFinite(parsed.pointerGap)
+        ? parsed.pointerGap
+        : DEFAULT_PET_CONFIG.pointerGap,
+    customColors: {
+      ...DEFAULT_PET_CONFIG.customColors,
+      ...(parsed.customColors ?? {}),
+    },
+  };
+}
+
 export function loadLocalConfig(): PetConfig {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_PET_CONFIG, customColors: { ...DEFAULT_PET_CONFIG.customColors } };
+    if (!raw) return normalizeConfig({});
     const parsed = JSON.parse(raw) as Partial<PetConfig>;
-    return {
-      ...DEFAULT_PET_CONFIG,
-      ...parsed,
-      customColors: {
-        ...DEFAULT_PET_CONFIG.customColors,
-        ...(parsed.customColors ?? {}),
-      },
-    };
+    return normalizeConfig(parsed);
   } catch {
-    return { ...DEFAULT_PET_CONFIG, customColors: { ...DEFAULT_PET_CONFIG.customColors } };
+    return normalizeConfig({});
   }
 }
 
@@ -36,7 +46,8 @@ export async function fetchNativeConfig(): Promise<PetConfig | null> {
   if (!isTauriEnv()) return null;
   try {
     const { invoke } = await import('@tauri-apps/api/core');
-    return await invoke<PetConfig>('get_config');
+    const raw = await invoke<PetConfig>('get_config');
+    return normalizeConfig(raw);
   } catch {
     return null;
   }
@@ -70,7 +81,7 @@ export async function subscribeNativeConfig(
   try {
     const { listen } = await import('@tauri-apps/api/event');
     const unlisten = await listen<PetConfig>('pet://config', (ev) => {
-      onConfig(ev.payload);
+      onConfig(normalizeConfig(ev.payload));
     });
     return unlisten;
   } catch {

@@ -32,6 +32,8 @@ pub struct PetConfig {
     pub volume: f64,
     pub scale: f64,
     pub follow_speed: f64,
+    #[serde(default)]
+    pub pointer_gap: f64,
     pub idle_sleep_sec: f64,
     pub overlay_enabled: bool,
     pub paused: bool,
@@ -53,6 +55,7 @@ impl Default for PetConfig {
             volume: 0.72,
             scale: 1.0,
             follow_speed: 1.0,
+            pointer_gap: 0.0,
             idle_sleep_sec: 2.6,
             overlay_enabled: true,
             paused: false,

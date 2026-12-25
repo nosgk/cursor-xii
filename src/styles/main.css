@@ -26,6 +26,23 @@ body {
   font-family: var(--font-ui);
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.play,
+html.play body {
+  height: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+button,
+a {
+  touch-action: manipulation;
 }
 
 html.live,
@@ -55,6 +72,7 @@ html.post {
   inset: 0;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   pointer-events: none;
 }
 
@@ -69,6 +87,7 @@ html.post {
 #app {
   position: relative;
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
 }
@@ -238,18 +257,20 @@ html.post {
 /* ==================== VIEW 1: PLAY ==================== */
 #view-play {
   min-height: calc(100vh - 72px);
+  min-height: calc(100dvh - 72px);
   justify-content: flex-end;
-  padding-bottom: 18px;
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+  touch-action: none;
 }
 
 /* Floating Left Volume Bar */
 .vol-pill {
   position: fixed;
-  left: 26px;
+  left: 24px;
   top: 50%;
   transform: translateY(-50%) translateX(-16px);
-  width: 44px;
-  height: 210px;
+  width: 42px;
+  height: 226px;
   border-radius: 999px;
   background: var(--paper);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.09), 0 0 0 1px var(--line);
@@ -258,16 +279,21 @@ html.post {
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  z-index: 25;
+  z-index: 45;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 180ms ease, transform 200ms ease;
+  touch-action: none;
+  transition: opacity 180ms ease, transform 200ms ease, box-shadow 140ms ease;
 }
 
 .vol-pill.open {
   opacity: 1;
   pointer-events: auto;
   transform: translateY(-50%) translateX(0);
+}
+
+.vol-pill.held {
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14), 0 0 0 2px var(--amber);
 }
 
 .vol-track {
@@ -277,6 +303,7 @@ html.post {
   border-radius: 999px;
   background: var(--dim);
   overflow: hidden;
+  touch-action: none;
 }
 
 .vol-fill {
@@ -308,8 +335,8 @@ html.post {
 /* Bottom 11-Action Dock */
 #moves {
   position: relative;
-  z-index: 15;
-  width: min(1320px, calc(100% - 20px));
+  z-index: 25;
+  width: min(1320px, calc(100% - 16px));
   margin: auto auto 0;
   display: grid;
   grid-template-columns: repeat(11, minmax(0, 1fr));
@@ -322,7 +349,7 @@ html.post {
   border: 0;
   background: transparent;
   padding: 0 2px 6px;
-  height: 126px;
+  height: 122px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -340,9 +367,9 @@ html.post {
 
 .move-btn .pad {
   position: absolute;
-  bottom: 26px;
-  width: 86px;
-  height: 30px;
+  bottom: 24px;
+  width: 82px;
+  height: 28px;
   border-radius: 50%;
   background: transparent;
   transition: background 180ms ease, transform 180ms ease;
@@ -353,12 +380,14 @@ html.post {
   background: var(--dim);
 }
 
-.move-btn.active {
+.move-btn.active,
+.move-btn.on {
   color: var(--ink);
   font-weight: 700;
 }
 
-.move-btn.active .pad {
+.move-btn.active .pad,
+.move-btn.on .pad {
   background: var(--amber);
   transform: scale(1.04);
 }
@@ -366,8 +395,8 @@ html.post {
 .move-btn canvas {
   position: relative;
   z-index: 1;
-  width: 118px;
-  height: 92px;
+  width: 110px;
+  height: 88px;
   display: block;
   pointer-events: none;
 }
@@ -375,7 +404,8 @@ html.post {
 .move-btn span {
   position: relative;
   z-index: 1;
-  line-height: 1.2;
+  line-height: 1.18;
+  text-align: center;
   white-space: nowrap;
 }
 
@@ -389,13 +419,14 @@ html.post {
 
 .file {
   position: absolute;
-  width: 92px;
+  width: 86px;
   padding: 6px 4px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 5px;
   pointer-events: auto;
+  touch-action: none;
   user-select: none;
   font-family: var(--font-sys);
   transition: opacity 280ms ease, transform 280ms ease;
@@ -498,6 +529,7 @@ html.post {
   font-size: 13px;
   color: #161616;
   pointer-events: auto;
+  touch-action: none;
   user-select: none;
 }
 
@@ -573,6 +605,7 @@ html.post {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  touch-action: none;
   user-select: none;
 }
 
@@ -1218,7 +1251,34 @@ html.post {
 /* ==================== RESPONSIVE ==================== */
 @media (max-width: 1080px) {
   #moves {
+    width: calc(100% - 8px);
     grid-template-columns: repeat(6, minmax(0, 1fr));
+    row-gap: 4px;
+  }
+  .move-btn {
+    height: 98px;
+    padding: 0 2px 4px;
+    font-size: 12.5px;
+    justify-content: flex-start;
+  }
+  .move-btn canvas {
+    width: 80px;
+    height: 64px;
+    flex-shrink: 0;
+  }
+  .move-btn .pad {
+    bottom: auto;
+    top: 41px;
+    width: 54px;
+    height: 20px;
+  }
+  .move-btn span {
+    white-space: normal;
+    margin-top: 2px;
+    max-width: 62px;
+  }
+  #desktop-files {
+    inset: 62px 0 220px 0;
   }
   .strip-grid {
     grid-template-columns: repeat(8, minmax(0, 1fr));
@@ -1234,6 +1294,7 @@ html.post {
     position: absolute;
     right: 0;
     top: 52px;
+    z-index: 60;
     padding: 8px;
     border-radius: 22px;
     background: var(--paper);
@@ -1241,6 +1302,7 @@ html.post {
     flex-wrap: wrap;
     width: 212px;
     justify-content: center;
+    touch-action: manipulation;
   }
   #cats.open {
     display: flex;
@@ -1254,10 +1316,20 @@ html.post {
 
 @media (max-width: 520px) {
   #topbar {
-    padding: 0 14px;
+    height: 60px;
+    padding: 0 8px 0 12px;
+    gap: 8px;
+  }
+  #view-play {
+    min-height: calc(100vh - 60px);
+    min-height: calc(100dvh - 60px);
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
   }
   .brand-title {
     display: none;
+  }
+  .header-right {
+    gap: 4px;
   }
   .label-full {
     display: none;
@@ -1266,6 +1338,16 @@ html.post {
     display: inline;
   }
   .nav-pill {
-    padding: 0 12px;
+    height: 38px;
+    padding: 0 11px;
+    font-size: 13.5px;
+  }
+  .icon-btn {
+    width: 38px;
+    height: 38px;
+  }
+  .vol-pill {
+    left: 14px;
+    height: 210px;
   }
 }

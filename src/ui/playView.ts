@@ -1,35 +1,54 @@
-import type { ActionId, ClipId, PetConfig } from '../engine/types';
-import { resolveSpecies } from '../engine/species';
-import { evaluatePose } from '../engine/clips';
-import { renderPet } from '../engine/renderer';
-import { clamp } from '../engine/math3d';
+import type { ActionId, PetConfig } from '../engine/types';
+import {
+  CatClips,
+  CatRig,
+  getActiveCoatKey,
+  type CatClipName,
+} from '../engine/catRuntime';
+
+const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
 export interface DockActionDef {
   id: ActionId;
   label: string;
-  clip: ClipId;
+  clip: CatClipName;
   yaw: number;
   iconPhase: number;
+  scaleRatio: number;
+  yRatio: number;
   shortcut?: string;
 }
 
 export const DOCK_ACTIONS: DockActionDef[] = [
-  { id: 'move', label: 'Move', clip: 'walk', yaw: Math.PI * 0.3, iconPhase: 0.36 },
-  { id: 'left', label: 'Left click', clip: 'left-paw', yaw: Math.PI * 0.5, iconPhase: 0.44 },
-  { id: 'right', label: 'Right click', clip: 'right-paw', yaw: Math.PI * 0.5, iconPhase: 0.44 },
-  { id: 'both', label: 'Middle click', clip: 'both-paws', yaw: Math.PI * 0.5, iconPhase: 0.48 },
-  { id: 'drag', label: 'Drag yarn', clip: 'stretch', yaw: Math.PI * 0.74, iconPhase: 0.35 },
-  { id: 'load', label: 'Load', clip: 'loading', yaw: Math.PI * 0.5, iconPhase: 0.15, shortcut: 'L' },
-  { id: 'scroll', label: 'Scroll', clip: 'roll', yaw: Math.PI * 0.64, iconPhase: 0.0 },
-  { id: 'volume', label: 'Volume', clip: 'meow', yaw: Math.PI * 0.44, iconPhase: 0.42 },
-  { id: 'gentle', label: 'Shake gently', clip: 'purr-turn', yaw: Math.PI * 0.5, iconPhase: 0.12 },
-  { id: 'hard', label: 'Shake hard', clip: 'spin-fall', yaw: Math.PI * 0.94, iconPhase: 0.56 },
-  { id: 'rest', label: 'Rest', clip: 'sleep', yaw: Math.PI * 0.42, iconPhase: 0.25 },
+  { id: 'move', label: 'Move', clip: 'walk', yaw: -0.62, iconPhase: 0.36, scaleRatio: 0.0064, yRatio: 0.80 },
+  { id: 'left', label: 'Left click', clip: 'pawLeft', yaw: -0.58, iconPhase: 0.24, scaleRatio: 0.0063, yRatio: 0.81 },
+  { id: 'right', label: 'Right click', clip: 'pawRight', yaw: -0.58, iconPhase: 0.24, scaleRatio: 0.0063, yRatio: 0.81 },
+  { id: 'both', label: 'Middle click', clip: 'pawBoth', yaw: -0.26, iconPhase: 0.27, scaleRatio: 0.0060, yRatio: 0.82 },
+  { id: 'drag', label: 'Drag yarn', clip: 'stretch', yaw: -0.78, iconPhase: 0.35, scaleRatio: 0.0062, yRatio: 0.80 },
+  { id: 'load', label: 'Load', clip: 'loading', yaw: -0.22, iconPhase: 0.14, scaleRatio: 0.0062, yRatio: 0.81, shortcut: 'L' },
+  { id: 'scroll', label: 'Scroll', clip: 'roll', yaw: -0.42, iconPhase: 0.90, scaleRatio: 0.0065, yRatio: 0.80 },
+  { id: 'volume', label: 'Volume', clip: 'meow', yaw: -0.58, iconPhase: 0.42, scaleRatio: 0.0058, yRatio: 0.87 },
+  { id: 'gentle', label: 'Shake gently', clip: 'purr360', yaw: -0.32, iconPhase: 0.30, scaleRatio: 0.0062, yRatio: 0.80 },
+  { id: 'hard', label: 'Shake hard', clip: 'spinFall', yaw: -0.62, iconPhase: 0.72, scaleRatio: 0.0060, yRatio: 0.81 },
+  { id: 'rest', label: 'Rest', clip: 'sleep', yaw: -0.58, iconPhase: 0.32, scaleRatio: 0.0064, yRatio: 0.80 },
 ];
+
+export interface VolumeSlideEvent {
+  volume: number;
+  clientX: number;
+  clientY: number;
+  dragging: boolean;
+}
 
 export interface PlayViewCallbacks {
   onActionClick: (action: ActionId) => void;
-  onVolumeChange: (volume: number) => void;
+  onVolumeChange: (ev: VolumeSlideEvent) => void;
+}
+
+export interface PlayDockState {
+  activeAction: ActionId;
+  loadLocked: boolean;
+  dragLocked: boolean;
 }
 
 export class PlayView {
@@ -42,7 +61,11 @@ export class PlayView {
   private canvases = new Map<ActionId, HTMLCanvasElement>();
   private volHideTimer: number | null = null;
   private volDragging = false;
+  private hoveredAction: ActionId | null = null;
   private previewTime = 0;
+  private animAccum = 0;
+  private lastStaticKey = '';
+  private lastActiveId: ActionId | null = null;
 
   constructor(private callbacks: PlayViewCallbacks) {
     this.movesEl = document.getElementById('moves') as HTMLElement;
@@ -57,6 +80,14 @@ export class PlayView {
     this.bindVolumeBar();
   }
 
+  get isVolumeOpen(): boolean {
+    return this.volPill.classList.contains('open');
+  }
+
+  get isVolumeDragging(): boolean {
+    return this.volDragging;
+  }
+
   private buildDock(): void {
     this.movesEl.innerHTML = '';
     for (const act of DOCK_ACTIONS) {
@@ -68,24 +99,34 @@ export class PlayView {
         btn.setAttribute('aria-keyshortcuts', act.shortcut);
         btn.setAttribute('aria-pressed', 'false');
       }
+      if (act.id === 'drag') {
+        btn.setAttribute('aria-pressed', 'false');
+      }
 
       const pad = document.createElement('i');
       pad.className = 'pad';
       pad.setAttribute('aria-hidden', 'true');
 
-      // 2x HiDPI backing store for crisp 124 x 92 CSS px dock tiles
+      // 2x HiDPI backing store for crisp dock icons on desktop and mobile
       const cv = document.createElement('canvas');
-      cv.width = 248;
-      cv.height = 184;
+      cv.width = 220;
+      cv.height = 176;
 
       const label = document.createElement('span');
       label.textContent = act.label;
 
       btn.append(pad, cv, label);
+
+      btn.addEventListener('pointerenter', (e) => {
+        if (e.pointerType !== 'touch') this.hoveredAction = act.id;
+      });
+      btn.addEventListener('pointerleave', () => {
+        if (this.hoveredAction === act.id) this.hoveredAction = null;
+      });
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         if (act.id === 'volume') {
-          this.showVolumeBar();
+          this.showVolumeBar(3400);
         }
         this.callbacks.onActionClick(act.id);
       });
@@ -97,34 +138,83 @@ export class PlayView {
   }
 
   private bindVolumeBar(): void {
-    const updateFromClientY = (clientY: number) => {
+    const emitFromClientY = (clientY: number, dragging: boolean) => {
       const rect = this.volTrack.getBoundingClientRect();
       const frac = clamp(1 - (clientY - rect.top) / Math.max(1, rect.height), 0, 1);
-      this.callbacks.onVolumeChange(frac);
+      this.callbacks.onVolumeChange({
+        volume: frac,
+        clientX: rect.right,
+        clientY: clamp(clientY, rect.top, rect.bottom),
+        dragging,
+      });
     };
 
     this.volPill.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
+      e.preventDefault();
+      const pointerId = e.pointerId;
       this.volDragging = true;
-      this.showVolumeBar(4500);
-      updateFromClientY(e.clientY);
+      this.volPill.classList.add('open', 'held');
+      this.volPill.setAttribute('aria-hidden', 'false');
+      if (this.volHideTimer !== null) {
+        window.clearTimeout(this.volHideTimer);
+        this.volHideTimer = null;
+      }
+
+      try {
+        this.volPill.setPointerCapture(pointerId);
+      } catch {
+        // Ignore on synthetic events
+      }
+
+      emitFromClientY(e.clientY, true);
 
       const onMove = (me: PointerEvent) => {
-        if (!this.volDragging) return;
-        updateFromClientY(me.clientY);
-        this.showVolumeBar(4500);
+        if (!this.volDragging || me.pointerId !== pointerId) return;
+        me.preventDefault();
+        emitFromClientY(me.clientY, true);
       };
-      const onUp = () => {
+
+      const finish = (ue: PointerEvent) => {
+        if (ue.pointerId !== pointerId) return;
         this.volDragging = false;
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
+        this.volPill.classList.remove('held');
+        this.volPill.removeEventListener('pointermove', onMove);
+        this.volPill.removeEventListener('pointerup', finish);
+        this.volPill.removeEventListener('pointercancel', finish);
+        try {
+          if (this.volPill.hasPointerCapture(pointerId)) {
+            this.volPill.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // Ignore
+        }
+        emitFromClientY(ue.clientY, false);
+        this.showVolumeBar(3000);
       };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
+
+      this.volPill.addEventListener('pointermove', onMove);
+      this.volPill.addEventListener('pointerup', finish);
+      this.volPill.addEventListener('pointercancel', finish);
+    });
+
+    this.volPill.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      e.preventDefault();
+      const cur = Number(this.volPill.getAttribute('aria-valuenow') || '72') / 100;
+      const next = clamp(cur + (e.key === 'ArrowUp' ? 0.08 : -0.08), 0, 1);
+      const rect = this.volTrack.getBoundingClientRect();
+      this.showVolumeBar(3200);
+      this.callbacks.onVolumeChange({
+        volume: next,
+        clientX: rect.right,
+        clientY: rect.bottom - next * rect.height,
+        dragging: false,
+      });
     });
   }
 
-  showVolumeBar(durationMs = 3600): void {
+  showVolumeBar(durationMs = 3400): void {
     this.volPill.classList.add('open');
     this.volPill.setAttribute('aria-hidden', 'false');
     if (this.volHideTimer !== null) {
@@ -132,10 +222,20 @@ export class PlayView {
     }
     this.volHideTimer = window.setTimeout(() => {
       if (!this.volDragging) {
-        this.volPill.classList.remove('open');
+        this.volPill.classList.remove('open', 'held');
         this.volPill.setAttribute('aria-hidden', 'true');
       }
     }, durationMs);
+  }
+
+  hideVolumeBar(): void {
+    if (this.volDragging) return;
+    if (this.volHideTimer !== null) {
+      window.clearTimeout(this.volHideTimer);
+      this.volHideTimer = null;
+    }
+    this.volPill.classList.remove('open', 'held');
+    this.volPill.setAttribute('aria-hidden', 'true');
   }
 
   syncVolume(cfg: PetConfig): void {
@@ -145,42 +245,93 @@ export class PlayView {
     this.volPill.setAttribute('aria-valuenow', String(Math.round(effective * 100)));
   }
 
-  update(dt: number, cfg: PetConfig, activeAction: ActionId, loadPressed: boolean): void {
+  private renderDockIcon(
+    act: DockActionDef,
+    cv: HTMLCanvasElement,
+    coatKey: string,
+    phase: number,
+    isActive: boolean,
+    effectiveVol: number
+  ): void {
+    const ctx = cv.getContext('2d');
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    const clipDef = CatClips.clips[act.clip];
+    const pose = clipDef.pose(phase, act.yaw);
+    pose.root.yaw += act.yaw;
+
+    if (act.id === 'volume') {
+      if (effectiveVol <= 0.01) {
+        pose.fx.meow = 0;
+        pose.fx.loud = 0;
+      } else {
+        pose.fx.loud = effectiveVol;
+      }
+    }
+
+    const scale = cv.height * act.scaleRatio;
+    CatRig.draw(ctx, pose, {
+      x: cv.width * 0.5,
+      y: cv.height * act.yRatio,
+      scale,
+      coat: coatKey,
+      shadow: !isActive,
+      outline: true,
+      rim: true,
+      fx: true,
+      view: [6, 4, cv.width - 6, cv.height - 4],
+    });
+  }
+
+  update(dt: number, cfg: PetConfig, dock: PlayDockState): void {
     this.previewTime += dt;
+    this.animAccum += dt;
     this.syncVolume(cfg);
 
-    const sp = resolveSpecies(cfg.species, cfg.customColors);
+    const coatKey = getActiveCoatKey(cfg);
+    const effectiveVol = cfg.soundEnabled ? cfg.volume : 0;
+    const volBucket = effectiveVol <= 0.01 ? '0' : effectiveVol > 0.5 ? '2' : '1';
+    const staticKey = `${coatKey}:${volBucket}:${cfg.customColors.enabled ? cfg.customColors.primary + cfg.customColors.secondary + cfg.customColors.eye : ''}`;
+
+    const fullRedraw = staticKey !== this.lastStaticKey;
+    const activeChanged = dock.activeAction !== this.lastActiveId;
+    const tickActive = this.animAccum >= 1 / 30;
+    if (tickActive) this.animAccum = 0;
 
     for (const act of DOCK_ACTIONS) {
       const btn = this.buttons.get(act.id);
       const cv = this.canvases.get(act.id);
       if (!btn || !cv) continue;
 
-      const isActive = act.id === activeAction;
+      const isActive = act.id === dock.activeAction;
       btn.classList.toggle('active', isActive);
+      btn.classList.toggle('on', isActive);
+      if (isActive) {
+        btn.setAttribute('aria-current', 'true');
+      } else {
+        btn.removeAttribute('aria-current');
+      }
       if (act.id === 'load') {
-        btn.setAttribute('aria-pressed', String(loadPressed));
+        btn.setAttribute('aria-pressed', String(dock.loadLocked));
+      }
+      if (act.id === 'drag') {
+        btn.setAttribute('aria-pressed', String(dock.dragLocked));
       }
 
-      const ctx = cv.getContext('2d');
-      if (!ctx) continue;
+      const wasPrevActive = activeChanged && act.id === this.lastActiveId;
+      const isAnimating = isActive || this.hoveredAction === act.id;
 
-      ctx.clearRect(0, 0, cv.width, cv.height);
-      // Match original: inactive icons stay calm on iconic readable keyframes, active icon animates!
-      const phase = isActive ? (this.previewTime * 0.9) % 1 : act.iconPhase;
-      const pose = evaluatePose(act.clip, phase, sp);
-
-      renderPet(ctx, {
-        x: cv.width * 0.5,
-        y: act.id === 'hard' ? cv.height * 0.84 : cv.height * 0.82,
-        scale: cv.height * 0.44, // Big lush ~60-68 CSS px tall icons filling the 124x92 dock cleanly!
-        yaw: act.yaw,
-        species: sp,
-        pose,
-        showShadow: !isActive,
-        outlinePx: 4.5,
-        vfxScale: 0.95,
-      });
+      if (fullRedraw || wasPrevActive || (isAnimating && tickActive)) {
+        const clipDef = CatClips.clips[act.clip];
+        const phase = isAnimating
+          ? ((this.previewTime / Math.max(0.45, clipDef.duration)) % 1 + 1) % 1
+          : act.iconPhase;
+        this.renderDockIcon(act, cv, coatKey, phase, isActive, effectiveVol);
+      }
     }
+
+    this.lastStaticKey = staticKey;
+    this.lastActiveId = dock.activeAction;
   }
 }

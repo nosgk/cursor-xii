@@ -1,8 +1,14 @@
-import type { ClipId, PetConfig } from '../engine/types';
-import { CLIP_LIST, CLIP_MAP, evaluatePose } from '../engine/clips';
-import { resolveSpecies } from '../engine/species';
-import { renderPet } from '../engine/renderer';
-import { CAM_PITCH, TAU } from '../engine/math3d';
+import type { PetConfig } from '../engine/types';
+import {
+  CatClips,
+  CatRig,
+  SHEET_CLIPS,
+  SHEET_CLIP_MAP,
+  getActiveCoatKey,
+  type CatClipName,
+} from '../engine/catRuntime';
+
+const TAU = Math.PI * 2;
 
 interface CompassDir {
   label: string;
@@ -10,15 +16,16 @@ interface CompassDir {
   arrow: string;
 }
 
+// CatRig coordinate system: +Z = down toward viewer (yaw = 0), +X = screen right (yaw = +PI/2)
 const COMPASS_GRID: (CompassDir | null)[] = [
   { label: 'Facing up left', yaw: -Math.PI * 0.75, arrow: '↖' },
-  { label: 'Facing up', yaw: -Math.PI * 0.5, arrow: '↑' },
-  { label: 'Facing up right', yaw: -Math.PI * 0.25, arrow: '↗' },
-  { label: 'Facing left', yaw: Math.PI, arrow: '←' },
+  { label: 'Facing up', yaw: Math.PI, arrow: '↑' },
+  { label: 'Facing up right', yaw: Math.PI * 0.75, arrow: '↗' },
+  { label: 'Facing left', yaw: -Math.PI * 0.5, arrow: '←' },
   null,
-  { label: 'Facing right', yaw: 0, arrow: '→' },
-  { label: 'Facing down left', yaw: Math.PI * 0.75, arrow: '↙' },
-  { label: 'Facing down', yaw: Math.PI * 0.5, arrow: '↓' },
+  { label: 'Facing right', yaw: Math.PI * 0.5, arrow: '→' },
+  { label: 'Facing down left', yaw: -Math.PI * 0.25, arrow: '↙' },
+  { label: 'Facing down', yaw: 0, arrow: '↓' },
   { label: 'Facing down right', yaw: Math.PI * 0.25, arrow: '↘' },
 ];
 
@@ -36,18 +43,19 @@ export class SpriteSheetView {
   private bonesBtn: HTMLButtonElement;
   private speedBtns: NodeListOf<HTMLButtonElement>;
 
-  private clipButtons = new Map<ClipId, HTMLButtonElement>();
+  private clipButtons = new Map<CatClipName, HTMLButtonElement>();
   private dirButtons: HTMLButtonElement[] = [];
-  private stripCanvases = new Map<ClipId, HTMLCanvasElement[]>();
-  private stripButtons = new Map<ClipId, HTMLButtonElement[]>();
+  private stripCanvases = new Map<CatClipName, HTMLCanvasElement[]>();
+  private stripButtons = new Map<CatClipName, HTMLButtonElement[]>();
   private activeStripKey = '';
 
-  clip: ClipId = 'walk';
-  yaw = Math.PI * 0.25; // Down-Right default matching reference screenshot
+  clip: CatClipName = 'walk';
+  yaw = Math.PI * 0.25; // Facing down-right default matching reference screenshot
   playing = true;
   speed = 1;
   showBones = false;
   private frameFloat = 0;
+  private pendingStripRow = 0;
   private stripsDirty = true;
   private lastSpeciesKey = '';
 
@@ -71,15 +79,15 @@ export class SpriteSheetView {
 
   private buildClipButtons(): void {
     this.clipsEl.innerHTML = '';
-    for (const meta of CLIP_LIST) {
+    for (const meta of SHEET_CLIPS) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'pill-btn';
       btn.textContent = meta.label;
       btn.addEventListener('click', () => {
-        this.selectClip(meta.id, 0);
+        this.selectClip(meta.name, 0);
       });
-      this.clipButtons.set(meta.id, btn);
+      this.clipButtons.set(meta.name, btn);
       this.clipsEl.appendChild(btn);
     }
   }
@@ -104,7 +112,7 @@ export class SpriteSheetView {
       btn.dataset.yaw = String(item.yaw);
       btn.addEventListener('click', () => {
         this.yaw = item.yaw;
-        this.stripsDirty = true;
+        this.markDirty();
         this.syncControls();
       });
       this.dirButtons.push(btn);
@@ -114,14 +122,14 @@ export class SpriteSheetView {
 
   private buildTransport(): void {
     document.getElementById('btn-prev')?.addEventListener('click', () => {
-      const total = CLIP_MAP[this.clip].totalFrames;
+      const total = SHEET_CLIP_MAP[this.clip].frames;
       this.playing = false;
       this.frameFloat = (Math.floor(this.frameFloat) - 1 + total) % total;
       this.syncControls();
     });
 
     document.getElementById('btn-next')?.addEventListener('click', () => {
-      const total = CLIP_MAP[this.clip].totalFrames;
+      const total = SHEET_CLIP_MAP[this.clip].frames;
       this.playing = false;
       this.frameFloat = (Math.floor(this.frameFloat) + 1) % total;
       this.syncControls();
@@ -147,7 +155,7 @@ export class SpriteSheetView {
 
     this.bonesBtn.addEventListener('click', () => {
       this.showBones = !this.showBones;
-      this.stripsDirty = true;
+      this.markDirty();
       this.syncControls();
     });
   }
@@ -155,16 +163,19 @@ export class SpriteSheetView {
   private buildSpriteStrips(): void {
     this.rowsEl.innerHTML = '';
     this.stripButtons.clear();
-    for (const meta of CLIP_LIST) {
+    this.stripCanvases.clear();
+
+    for (const meta of SHEET_CLIPS) {
       const row = document.createElement('article');
       row.className = 'strip-row';
 
       const head = document.createElement('div');
       head.className = 'strip-head';
+      const durStr = Number.isInteger(meta.duration) ? `${meta.duration}` : `${meta.duration}`;
       const frameText =
-        meta.stripFrames === meta.totalFrames
-          ? `${meta.totalFrames} frames, ${meta.durationSec} s`
-          : `${meta.stripFrames} of ${meta.totalFrames} frames, ${meta.durationSec} s`;
+        meta.stripFrames === meta.frames
+          ? `${meta.frames} frames, ${durStr} s`
+          : `${meta.stripFrames} of ${meta.frames} frames, ${durStr} s`;
       head.innerHTML = `<span class="strip-title">${meta.label}</span><span class="strip-meta">${frameText}</span>`;
 
       const grid = document.createElement('div');
@@ -172,12 +183,12 @@ export class SpriteSheetView {
       const canvases: HTMLCanvasElement[] = [];
       const btns: HTMLButtonElement[] = [];
 
-      const count = Math.min(16, meta.totalFrames);
+      const count = meta.stripFrames;
       for (let i = 0; i < count; i++) {
         const frameBtn = document.createElement('button');
         frameBtn.type = 'button';
         frameBtn.className = 'strip-frame';
-        frameBtn.title = `${meta.label} — Frame ${Math.round((i / count) * meta.totalFrames) + 1}`;
+        frameBtn.title = `${meta.label} — Frame ${Math.round((i / count) * meta.frames) + 1}`;
 
         const pad = document.createElement('i');
         pad.className = 'strip-pad';
@@ -188,8 +199,8 @@ export class SpriteSheetView {
         cv.height = 152;
         frameBtn.append(pad, cv);
         frameBtn.addEventListener('click', () => {
-          const targetFrame = Math.floor((i / count) * meta.totalFrames);
-          this.selectClip(meta.id, targetFrame);
+          const targetFrame = Math.floor((i / count) * meta.frames);
+          this.selectClip(meta.name, targetFrame);
           this.playing = false;
           this.syncControls();
           document.getElementById('player')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -201,12 +212,12 @@ export class SpriteSheetView {
 
       row.append(head, grid);
       this.rowsEl.appendChild(row);
-      this.stripCanvases.set(meta.id, canvases);
-      this.stripButtons.set(meta.id, btns);
+      this.stripCanvases.set(meta.name, canvases);
+      this.stripButtons.set(meta.name, btns);
     }
   }
 
-  selectClip(clip: ClipId, startFrame = 0): void {
+  selectClip(clip: CatClipName, startFrame = 0): void {
     this.clip = clip;
     this.frameFloat = startFrame;
     this.syncControls();
@@ -214,13 +225,14 @@ export class SpriteSheetView {
 
   markDirty(): void {
     this.stripsDirty = true;
+    this.pendingStripRow = 0;
   }
 
   private syncActiveStripFrame(): void {
-    const meta = CLIP_MAP[this.clip];
+    const meta = SHEET_CLIP_MAP[this.clip];
     const btns = this.stripButtons.get(this.clip);
     if (!btns || btns.length === 0) return;
-    const stripIdx = Math.floor(((this.frameFloat % meta.totalFrames) / meta.totalFrames) * btns.length) % btns.length;
+    const stripIdx = Math.floor(((this.frameFloat % meta.frames) / meta.frames) * btns.length) % btns.length;
     const nextKey = `${this.clip}:${stripIdx}`;
     if (nextKey === this.activeStripKey) return;
     this.activeStripKey = nextKey;
@@ -233,14 +245,15 @@ export class SpriteSheetView {
   }
 
   private syncControls(): void {
-    const meta = CLIP_MAP[this.clip];
+    const meta = SHEET_CLIP_MAP[this.clip];
     for (const [id, btn] of this.clipButtons) {
       btn.classList.toggle('active', id === this.clip);
     }
 
     for (const btn of this.dirButtons) {
       const y = Number(btn.dataset.yaw);
-      btn.classList.toggle('active', Math.abs(y - this.yaw) < 0.01);
+      const diff = Math.abs(Math.atan2(Math.sin(y - this.yaw), Math.cos(y - this.yaw)));
+      btn.classList.toggle('active', diff < 0.05);
     }
 
     this.speedBtns.forEach((btn) => {
@@ -251,34 +264,33 @@ export class SpriteSheetView {
     this.bonesBtn.setAttribute('aria-pressed', String(this.showBones));
     this.playIconEl.innerHTML = this.playing ? ICON_PAUSE : ICON_PLAY;
 
-    this.scrubEl.max = String(meta.totalFrames - 1);
-    const frameIdx = Math.floor(this.frameFloat) % meta.totalFrames;
+    this.scrubEl.max = String(meta.frames - 1);
+    const frameIdx = Math.floor(this.frameFloat) % meta.frames;
     this.scrubEl.value = String(frameIdx);
-    this.readoutEl.textContent = `Frame ${frameIdx + 1} of ${meta.totalFrames}`;
+    this.readoutEl.textContent = `Frame ${frameIdx + 1} of ${meta.frames}`;
     this.syncActiveStripFrame();
   }
 
   update(dt: number, cfg: PetConfig): void {
-    const meta = CLIP_MAP[this.clip];
+    const meta = SHEET_CLIP_MAP[this.clip];
     if (this.playing) {
-      const fps = meta.totalFrames / meta.durationSec;
-      this.frameFloat = (this.frameFloat + dt * fps * this.speed) % meta.totalFrames;
-      const frameIdx = Math.floor(this.frameFloat) % meta.totalFrames;
+      const fps = meta.frames / meta.duration;
+      this.frameFloat = (this.frameFloat + dt * fps * this.speed) % meta.frames;
+      const frameIdx = Math.floor(this.frameFloat) % meta.frames;
       this.scrubEl.value = String(frameIdx);
-      this.readoutEl.textContent = `Frame ${frameIdx + 1} of ${meta.totalFrames}`;
+      this.readoutEl.textContent = `Frame ${frameIdx + 1} of ${meta.frames}`;
       this.syncActiveStripFrame();
     }
 
     const spKey = `${cfg.species}:${JSON.stringify(cfg.customColors)}:${this.showBones}:${this.yaw.toFixed(2)}`;
     if (spKey !== this.lastSpeciesKey) {
       this.lastSpeciesKey = spKey;
-      this.stripsDirty = true;
+      this.markDirty();
     }
 
     this.renderStage(cfg);
     if (this.stripsDirty) {
-      this.stripsDirty = false;
-      this.renderAllStrips(cfg);
+      this.renderStripBatch(cfg, 2);
     }
   }
 
@@ -300,9 +312,9 @@ export class SpriteSheetView {
     const cx = cv.width * 0.5;
     const floorY = cv.height * 0.72;
     const dialRx = Math.min(cv.width * 0.34, cv.height * 0.44);
-    const dialRy = dialRx * Math.sin(CAM_PITCH);
+    const dialRy = dialRx * Math.sin(CatRig.ELEVATION);
 
-    // Circular floor dial with 8 directional tick marks + amber active indicator
+    // Isometric circular floor dial with 8 directional tick marks + amber active dot
     ctx.save();
     ctx.fillStyle = '#e0e0dd';
     ctx.beginPath();
@@ -311,8 +323,8 @@ export class SpriteSheetView {
 
     for (let i = 0; i < 8; i++) {
       const ang = (i / 8) * TAU;
-      const tx = cx + Math.cos(ang) * (dialRx * 0.87);
-      const ty = floorY + Math.sin(ang) * (dialRy * 0.87);
+      const tx = cx + Math.sin(ang) * (dialRx * 0.87);
+      const ty = floorY + Math.cos(ang) * (dialRy * 0.87);
       const diff = Math.abs(Math.atan2(Math.sin(ang - this.yaw), Math.cos(ang - this.yaw)));
       const isSelected = diff < 0.2;
       ctx.fillStyle = isSelected ? '#e9b53a' : '#bdbdba';
@@ -330,49 +342,65 @@ export class SpriteSheetView {
     }
     ctx.restore();
 
-    const sp = resolveSpecies(cfg.species, cfg.customColors);
-    const meta = CLIP_MAP[this.clip];
-    const phase = (this.frameFloat % meta.totalFrames) / meta.totalFrames;
-    const pose = evaluatePose(this.clip, phase, sp);
+    const coatKey = getActiveCoatKey(cfg);
+    const meta = SHEET_CLIP_MAP[this.clip];
+    const phase = (this.frameFloat % meta.frames) / meta.frames;
+    const pose = CatClips.clips[this.clip].pose(phase, this.yaw);
+    pose.root.yaw += this.yaw;
 
-    renderPet(ctx, {
+    const stageScale = Math.min(cv.width, cv.height) * 0.0053;
+    CatRig.draw(ctx, pose, {
       x: cx,
-      y: floorY - dialRy * 0.04,
-      scale: Math.min(cv.width, cv.height) * 0.31,
-      yaw: this.yaw,
-      species: sp,
-      pose,
-      showBones: this.showBones,
-      showShadow: true,
+      y: floorY - dialRy * 0.02,
+      scale: stageScale,
+      coat: coatKey,
+      debug: this.showBones,
+      shadow: true,
+      outline: true,
+      rim: true,
+      fx: true,
+      view: [12, 12, cv.width - 12, cv.height - 12],
     });
   }
 
-  private renderAllStrips(cfg: PetConfig): void {
-    const sp = resolveSpecies(cfg.species, cfg.customColors);
-    for (const meta of CLIP_LIST) {
-      const canvases = this.stripCanvases.get(meta.id);
+  private renderStripBatch(cfg: PetConfig, rowsPerTick: number): void {
+    const coatKey = getActiveCoatKey(cfg);
+    const endRow = Math.min(SHEET_CLIPS.length, this.pendingStripRow + rowsPerTick);
+
+    for (let r = this.pendingStripRow; r < endRow; r++) {
+      const meta = SHEET_CLIPS[r];
+      const canvases = this.stripCanvases.get(meta.name);
       if (!canvases) continue;
       const count = canvases.length;
+      const clipDef = CatClips.clips[meta.name];
+
       for (let i = 0; i < count; i++) {
         const cv = canvases[i];
         const ctx = cv.getContext('2d');
         if (!ctx) continue;
         ctx.clearRect(0, 0, cv.width, cv.height);
         const phase = i / count;
-        const pose = evaluatePose(meta.id, phase, sp);
-        renderPet(ctx, {
+        const pose = clipDef.pose(phase, this.yaw);
+        pose.root.yaw += this.yaw;
+
+        CatRig.draw(ctx, pose, {
           x: cv.width * 0.5,
-          y: cv.height * 0.79,
-          scale: cv.width * 0.35,
-          yaw: this.yaw,
-          species: sp,
-          pose,
-          showBones: this.showBones,
-          showShadow: true,
-          outlinePx: 3.4,
-          vfxScale: 0.8,
+          y: cv.height * 0.80,
+          scale: cv.width * 0.0074,
+          coat: coatKey,
+          debug: this.showBones,
+          shadow: true,
+          outline: true,
+          rim: true,
+          fx: true,
+          view: [4, 4, cv.width - 4, cv.height - 4],
         });
       }
+    }
+
+    this.pendingStripRow = endRow;
+    if (this.pendingStripRow >= SHEET_CLIPS.length) {
+      this.stripsDirty = false;
     }
   }
 }

@@ -31,6 +31,12 @@ interface VirtualFile {
   el?: HTMLElement;
 }
 
+export interface FileDragEvent {
+  dragging: boolean;
+  x: number;
+  y: number;
+}
+
 function makeFileIconSvg(kind: VirtualFile['kind']): string {
   if (kind === 'zip') {
     return `<svg viewBox="0 0 48 58" width="48" height="58" aria-hidden="true">
@@ -60,15 +66,16 @@ export class DesktopFileLayer {
   private restoreBtn: HTMLButtonElement | null = null;
   private zTop = 31;
   private nextId = 2;
+  private lastTap = { id: '', time: 0 };
 
-  constructor(private onDragState: (dragging: boolean) => void) {
+  constructor(private onDragState: (ev: FileDragEvent) => void) {
     this.container = document.getElementById('desktop-files') as HTMLElement;
     const nowStr = new Date().toLocaleDateString('en-US', {
       month: 'short',
       day: 'numeric',
       year: 'numeric',
     });
-    const initX = Math.max(40, window.innerWidth - 132);
+    const initX = Math.max(24, window.innerWidth - 108);
     this.files.push({
       id: 'meow-1',
       name: 'meow.txt',
@@ -86,7 +93,7 @@ export class DesktopFileLayer {
 
     window.addEventListener('resize', () => {
       for (const f of this.files) {
-        f.x = Math.min(f.x, Math.max(24, window.innerWidth - 110));
+        f.x = Math.min(f.x, Math.max(12, window.innerWidth - 96));
         if (f.el) f.el.style.left = `${f.x}px`;
       }
     });
@@ -130,42 +137,91 @@ export class DesktopFileLayer {
 
     this.updateFileVisual(file, el);
 
-    // Drag & select
+    // Drag, select, touch long-press menu & touch double-tap open
     el.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
+      if (e.pointerType !== 'touch' && e.button !== 0) return;
       if ((e.target as HTMLElement).tagName === 'INPUT') return;
       e.stopPropagation();
       this.selectFile(file.id);
 
+      const pointerId = e.pointerId;
+      const isTouch = e.pointerType === 'touch';
       const startX = e.clientX;
       const startY = e.clientY;
       const origX = file.x;
       const origY = file.y;
       let moved = false;
+      let longPressed = false;
+      let longTimer: number | null = null;
+
+      try {
+        el.setPointerCapture(pointerId);
+      } catch {
+        // Ignore capture failures on synthetic events
+      }
+
+      if (isTouch) {
+        longTimer = window.setTimeout(() => {
+          if (!moved) {
+            longPressed = true;
+            this.openContextMenu(file, startX, startY);
+          }
+        }, 500);
+      }
 
       const onMove = (me: PointerEvent) => {
+        if (me.pointerId !== pointerId) return;
         const dx = me.clientX - startX;
         const dy = me.clientY - startY;
-        if (!moved && Math.hypot(dx, dy) > 4) {
+        if (!moved && Math.hypot(dx, dy) > (isTouch ? 8 : 4)) {
           moved = true;
-          this.onDragState(true);
+          if (longTimer !== null) {
+            window.clearTimeout(longTimer);
+            longTimer = null;
+          }
+          this.closeMenu();
+          this.onDragState({ dragging: true, x: me.clientX, y: me.clientY });
         }
         if (moved) {
-          file.x = Math.max(12, Math.min(window.innerWidth - 104, origX + dx));
-          file.y = Math.max(4, Math.min(window.innerHeight - 280, origY + dy));
+          const maxY = Math.max(40, window.innerHeight - (window.innerWidth <= 1080 ? 280 : 220));
+          file.x = Math.max(8, Math.min(window.innerWidth - 96, origX + dx));
+          file.y = Math.max(4, Math.min(maxY, origY + dy));
           el.style.left = `${file.x}px`;
           el.style.top = `${file.y}px`;
+          this.onDragState({ dragging: true, x: me.clientX, y: me.clientY });
         }
       };
 
-      const onUp = () => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        if (moved) this.onDragState(false);
+      const finish = (ue: PointerEvent) => {
+        if (ue.pointerId !== pointerId) return;
+        if (longTimer !== null) {
+          window.clearTimeout(longTimer);
+          longTimer = null;
+        }
+        el.removeEventListener('pointermove', onMove);
+        el.removeEventListener('pointerup', finish);
+        el.removeEventListener('pointercancel', finish);
+        try {
+          if (el.hasPointerCapture(pointerId)) el.releasePointerCapture(pointerId);
+        } catch {
+          // Ignore
+        }
+        if (moved) {
+          this.onDragState({ dragging: false, x: ue.clientX, y: ue.clientY });
+        } else if (isTouch && !longPressed) {
+          const now = performance.now();
+          if (this.lastTap.id === file.id && now - this.lastTap.time < 340) {
+            this.lastTap = { id: '', time: 0 };
+            this.openFileWindow(file);
+          } else {
+            this.lastTap = { id: file.id, time: now };
+          }
+        }
       };
 
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
+      el.addEventListener('pointermove', onMove);
+      el.addEventListener('pointerup', finish);
+      el.addEventListener('pointercancel', finish);
     });
 
     el.addEventListener('dblclick', (e) => {
@@ -263,7 +319,6 @@ export class DesktopFileLayer {
     });
     addSep();
 
-    // 7 Color Tag Radio Dots
     const tagsRow = document.createElement('div');
     tagsRow.className = 'mm-tags';
     for (const t of TAG_COLORS) {
@@ -310,7 +365,8 @@ export class DesktopFileLayer {
       btn.type = 'button';
       btn.className = 'restore-pill';
       btn.textContent = 'Restore meow.txt';
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
         for (const f of this.files) f.trashed = false;
         btn.remove();
         this.restoreBtn = null;
@@ -373,7 +429,7 @@ export class DesktopFileLayer {
       id: `meow-${this.nextId++}`,
       name,
       kind,
-      x: Math.max(20, source.x - 98),
+      x: Math.max(12, source.x - 96),
       y: source.y + 12,
       tagColor: source.tagColor,
       selected: true,
@@ -392,8 +448,10 @@ export class DesktopFileLayer {
     const win = document.createElement('div');
     win.className = 'mw';
     win.style.zIndex = String(++this.zTop);
-    win.style.left = `${Math.max(40, Math.round(window.innerWidth * 0.5 - 155))}px`;
-    win.style.top = `${Math.max(96, Math.round(window.innerHeight * 0.25))}px`;
+    const winW = Math.min(310, window.innerWidth - 24);
+    win.style.width = `${winW}px`;
+    win.style.left = `${Math.max(12, Math.round(window.innerWidth * 0.5 - winW * 0.5))}px`;
+    win.style.top = `${Math.max(82, Math.round(window.innerHeight * 0.22))}px`;
 
     win.innerHTML = `
       <div class="mw-bar">
@@ -408,31 +466,53 @@ export class DesktopFileLayer {
       <div class="mw-body">${bodyHtml}</div>
     `;
 
-    win.querySelector('.mw-dot.close')?.addEventListener('click', () => win.remove());
-    win.addEventListener('pointerdown', () => {
+    win.querySelector('.mw-dot.close')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      win.remove();
+    });
+    win.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
       win.style.zIndex = String(++this.zTop);
     });
 
     const bar = win.querySelector('.mw-bar') as HTMLElement;
     bar.addEventListener('pointerdown', (e) => {
       if ((e.target as HTMLElement).closest('button')) return;
+      e.stopPropagation();
+      const pointerId = e.pointerId;
       const sx = e.clientX;
       const sy = e.clientY;
       const rect = win.getBoundingClientRect();
       const ox = rect.left;
       const oy = rect.top;
-      this.onDragState(true);
+      try {
+        bar.setPointerCapture(pointerId);
+      } catch {
+        // Ignore
+      }
+      this.onDragState({ dragging: true, x: sx, y: sy });
+
       const onMove = (me: PointerEvent) => {
+        if (me.pointerId !== pointerId) return;
         win.style.left = `${Math.max(8, Math.min(window.innerWidth - rect.width - 8, ox + me.clientX - sx))}px`;
-        win.style.top = `${Math.max(74, Math.min(window.innerHeight - 160, oy + me.clientY - sy))}px`;
+        win.style.top = `${Math.max(66, Math.min(window.innerHeight - 160, oy + me.clientY - sy))}px`;
+        this.onDragState({ dragging: true, x: me.clientX, y: me.clientY });
       };
-      const onUp = () => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        this.onDragState(false);
+      const onUp = (ue: PointerEvent) => {
+        if (ue.pointerId !== pointerId) return;
+        bar.removeEventListener('pointermove', onMove);
+        bar.removeEventListener('pointerup', onUp);
+        bar.removeEventListener('pointercancel', onUp);
+        try {
+          if (bar.hasPointerCapture(pointerId)) bar.releasePointerCapture(pointerId);
+        } catch {
+          // Ignore
+        }
+        this.onDragState({ dragging: false, x: ue.clientX, y: ue.clientY });
       };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
+      bar.addEventListener('pointermove', onMove);
+      bar.addEventListener('pointerup', onUp);
+      bar.addEventListener('pointercancel', onUp);
     });
 
     document.body.appendChild(win);

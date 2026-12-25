@@ -1,7 +1,13 @@
-import type { ActionId, ClipId, PetConfig } from '../engine/types';
-import { CLIP_LIST, evaluatePose } from '../engine/clips';
-import { SPECIES_ORDER, resolveSpecies } from '../engine/species';
-import { renderPet } from '../engine/renderer';
+import type { ActionId, PetConfig } from '../engine/types';
+import {
+  CatClips,
+  CatRig,
+  COAT_ORDER,
+  SHEET_CLIPS,
+  getActiveCoatKey,
+  getCoatMeta,
+  type CatClipName,
+} from '../engine/catRuntime';
 import { DOCK_ACTIONS } from './playView';
 
 type SqTab = 'play' | 'sheet' | 'mechanism';
@@ -15,10 +21,11 @@ export class SquareView {
   private contentEl: HTMLElement;
   private tabBtns: NodeListOf<HTMLButtonElement>;
   private activeTab: SqTab = 'play';
-  private mechClip: ClipId = 'walk';
+  private mechClip: CatClipName = 'walk';
   private mechBones = true;
   private mechYaw = Math.PI * 0.25;
   private time = 0;
+  private animAccum = 0;
   private mechCanvas: HTMLCanvasElement | null = null;
   private dockCanvases = new Map<ActionId, HTMLCanvasElement>();
 
@@ -60,37 +67,40 @@ export class SquareView {
         lbl.textContent = act.label;
         lbl.style.fontSize = '11.5px';
         btn.append(cv, lbl);
-        btn.addEventListener('click', () => this.callbacks.onAction(act.id));
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.callbacks.onAction(act.id);
+        });
         this.dockCanvases.set(act.id, cv);
         grid.appendChild(btn);
       }
 
-      // 12th slot: Swap animal button (matching #swap on #x)
       const swapBtn = document.createElement('button');
       swapBtn.type = 'button';
       swapBtn.id = 'swap';
       swapBtn.className = 'move-btn';
       swapBtn.style.height = '102px';
       const nextName = cfg
-        ? resolveSpecies(
-            SPECIES_ORDER[(SPECIES_ORDER.indexOf(cfg.species) + 1) % SPECIES_ORDER.length]
-          ).shortName
-        : 'Next pet';
+        ? getCoatMeta(COAT_ORDER[(COAT_ORDER.indexOf(cfg.species) + 1) % COAT_ORDER.length]).shortName
+        : 'Next cat';
       swapBtn.innerHTML = `<span style="background:var(--paper);padding:8px 12px;border-radius:999px;font-weight:700;color:var(--ink)">${nextName}</span>`;
-      swapBtn.addEventListener('click', () => this.callbacks.onCycleSpecies());
+      swapBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.callbacks.onCycleSpecies();
+      });
       grid.appendChild(swapBtn);
 
       this.contentEl.replaceChildren(grid);
     } else if (this.activeTab === 'sheet') {
       const grid = document.createElement('div');
       grid.className = 'sq-clips-grid';
-      for (const clip of CLIP_LIST) {
+      for (const clip of SHEET_CLIPS) {
         const card = document.createElement('button');
         card.type = 'button';
         card.className = 'sq-clip-card';
-        card.innerHTML = `<span>${clip.label}</span><span style="font-weight:500;color:var(--text);font-size:12px">${clip.totalFrames}f · ${clip.durationSec}s</span>`;
+        card.innerHTML = `<span>${clip.label}</span><span style="font-weight:500;color:var(--text);font-size:12px">${clip.frames}f · ${clip.duration}s</span>`;
         card.addEventListener('click', () => {
-          this.mechClip = clip.id;
+          this.mechClip = clip.name;
           this.setTab('mechanism', cfg);
         });
         grid.appendChild(card);
@@ -135,13 +145,13 @@ export class SquareView {
       });
 
       row.append(bonesBtn, rotBtn);
-      for (const c of CLIP_LIST.slice(0, 8)) {
+      for (const c of SHEET_CLIPS.slice(0, 8)) {
         const b = document.createElement('button');
         b.type = 'button';
-        b.className = `pill-btn${c.id === this.mechClip ? ' active' : ''}`;
+        b.className = `pill-btn${c.name === this.mechClip ? ' active' : ''}`;
         b.textContent = c.label;
         b.addEventListener('click', () => {
-          this.mechClip = c.id;
+          this.mechClip = c.name;
           this.rebuild(cfg);
         });
         row.appendChild(b);
@@ -154,40 +164,51 @@ export class SquareView {
 
   update(dt: number, cfg: PetConfig): void {
     this.time += dt;
-    const sp = resolveSpecies(cfg.species, cfg.customColors);
+    this.animAccum += dt;
+    const coatKey = getActiveCoatKey(cfg);
 
     if (this.activeTab === 'play') {
+      if (this.animAccum < 1 / 20) return;
+      this.animAccum = 0;
       for (const act of DOCK_ACTIONS) {
         const cv = this.dockCanvases.get(act.id);
         if (!cv) continue;
         const ctx = cv.getContext('2d');
         if (!ctx) continue;
         ctx.clearRect(0, 0, cv.width, cv.height);
-        const pose = evaluatePose(act.clip, (this.time * 0.4) % 1, sp);
-        renderPet(ctx, {
+        const clipDef = CatClips.clips[act.clip];
+        const pose = clipDef.pose((this.time / Math.max(0.5, clipDef.duration)) % 1, act.yaw);
+        pose.root.yaw += act.yaw;
+        CatRig.draw(ctx, pose, {
           x: cv.width * 0.5,
-          y: cv.height * 0.78,
-          scale: cv.width * 0.27,
-          yaw: act.yaw,
-          species: sp,
-          pose,
-          outlinePx: 3,
-          vfxScale: 0.85,
+          y: cv.height * act.yRatio,
+          scale: cv.height * act.scaleRatio,
+          coat: coatKey,
+          shadow: true,
+          outline: true,
+          rim: true,
+          fx: true,
+          view: [4, 4, cv.width - 4, cv.height - 4],
         });
       }
     } else if (this.activeTab === 'mechanism' && this.mechCanvas) {
       const ctx = this.mechCanvas.getContext('2d');
       if (!ctx) return;
       ctx.clearRect(0, 0, this.mechCanvas.width, this.mechCanvas.height);
-      const pose = evaluatePose(this.mechClip, (this.time * 0.8) % 1, sp);
-      renderPet(ctx, {
+      const clipDef = CatClips.clips[this.mechClip];
+      const pose = clipDef.pose((this.time / Math.max(0.5, clipDef.duration)) % 1, this.mechYaw);
+      pose.root.yaw += this.mechYaw;
+      CatRig.draw(ctx, pose, {
         x: this.mechCanvas.width * 0.5,
-        y: this.mechCanvas.height * 0.72,
-        scale: 120,
-        yaw: this.mechYaw,
-        species: sp,
-        pose,
-        showBones: this.mechBones,
+        y: this.mechCanvas.height * 0.74,
+        scale: 2.35,
+        coat: coatKey,
+        debug: this.mechBones,
+        shadow: true,
+        outline: true,
+        rim: true,
+        fx: true,
+        view: [8, 8, this.mechCanvas.width - 8, this.mechCanvas.height - 8],
       });
     }
   }

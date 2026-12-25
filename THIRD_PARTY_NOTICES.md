@@ -1,0 +1,10 @@
+# Third-Party Notices
+
+This project integrates the following third-party / reference components:
+
+1. **Desktop overlay mechanics & Windows drag-grip patterns**
+   - Inspired by and adapted from [`0xlau/CatCursor`](https://github.com/0xlau/CatCursor) (MIT License), including non-blocking drag detection, pointer clearance gap collapsing on click, screen-edge turning, and front-paw drag stabilization in `src/overlay.ts`.
+
+2. **Core animation modules (`src/engine/catcursor/`)**
+   - `pose.js`, `rig.js`, `clips.js`, and `controller.js` were provided directly by the repository owner for integration into this application.
+   - Note: These four files are distinct from the MIT-licensed wrapper code in `0xlau/CatCursor`; please ensure repository visibility and redistribution rights match your licensing terms.
