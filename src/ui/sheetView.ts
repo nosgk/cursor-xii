@@ -39,6 +39,8 @@ export class SpriteSheetView {
   private clipButtons = new Map<ClipId, HTMLButtonElement>();
   private dirButtons: HTMLButtonElement[] = [];
   private stripCanvases = new Map<ClipId, HTMLCanvasElement[]>();
+  private stripButtons = new Map<ClipId, HTMLButtonElement[]>();
+  private activeStripKey = '';
 
   clip: ClipId = 'walk';
   yaw = Math.PI * 0.25; // Down-Right default matching reference screenshot
@@ -152,6 +154,7 @@ export class SpriteSheetView {
 
   private buildSpriteStrips(): void {
     this.rowsEl.innerHTML = '';
+    this.stripButtons.clear();
     for (const meta of CLIP_LIST) {
       const row = document.createElement('article');
       row.className = 'strip-row';
@@ -167,6 +170,7 @@ export class SpriteSheetView {
       const grid = document.createElement('div');
       grid.className = 'strip-grid';
       const canvases: HTMLCanvasElement[] = [];
+      const btns: HTMLButtonElement[] = [];
 
       const count = Math.min(16, meta.totalFrames);
       for (let i = 0; i < count; i++) {
@@ -174,10 +178,15 @@ export class SpriteSheetView {
         frameBtn.type = 'button';
         frameBtn.className = 'strip-frame';
         frameBtn.title = `${meta.label} — Frame ${Math.round((i / count) * meta.totalFrames) + 1}`;
+
+        const pad = document.createElement('i');
+        pad.className = 'strip-pad';
+        pad.setAttribute('aria-hidden', 'true');
+
         const cv = document.createElement('canvas');
-        cv.width = 136;
-        cv.height = 144;
-        frameBtn.appendChild(cv);
+        cv.width = 148;
+        cv.height = 152;
+        frameBtn.append(pad, cv);
         frameBtn.addEventListener('click', () => {
           const targetFrame = Math.floor((i / count) * meta.totalFrames);
           this.selectClip(meta.id, targetFrame);
@@ -187,11 +196,13 @@ export class SpriteSheetView {
         });
         grid.appendChild(frameBtn);
         canvases.push(cv);
+        btns.push(frameBtn);
       }
 
       row.append(head, grid);
       this.rowsEl.appendChild(row);
       this.stripCanvases.set(meta.id, canvases);
+      this.stripButtons.set(meta.id, btns);
     }
   }
 
@@ -203,6 +214,22 @@ export class SpriteSheetView {
 
   markDirty(): void {
     this.stripsDirty = true;
+  }
+
+  private syncActiveStripFrame(): void {
+    const meta = CLIP_MAP[this.clip];
+    const btns = this.stripButtons.get(this.clip);
+    if (!btns || btns.length === 0) return;
+    const stripIdx = Math.floor(((this.frameFloat % meta.totalFrames) / meta.totalFrames) * btns.length) % btns.length;
+    const nextKey = `${this.clip}:${stripIdx}`;
+    if (nextKey === this.activeStripKey) return;
+    this.activeStripKey = nextKey;
+
+    for (const [clipId, list] of this.stripButtons) {
+      for (let i = 0; i < list.length; i++) {
+        list[i].classList.toggle('active', clipId === this.clip && i === stripIdx);
+      }
+    }
   }
 
   private syncControls(): void {
@@ -228,6 +255,7 @@ export class SpriteSheetView {
     const frameIdx = Math.floor(this.frameFloat) % meta.totalFrames;
     this.scrubEl.value = String(frameIdx);
     this.readoutEl.textContent = `Frame ${frameIdx + 1} of ${meta.totalFrames}`;
+    this.syncActiveStripFrame();
   }
 
   update(dt: number, cfg: PetConfig): void {
@@ -238,6 +266,7 @@ export class SpriteSheetView {
       const frameIdx = Math.floor(this.frameFloat) % meta.totalFrames;
       this.scrubEl.value = String(frameIdx);
       this.readoutEl.textContent = `Frame ${frameIdx + 1} of ${meta.totalFrames}`;
+      this.syncActiveStripFrame();
     }
 
     const spKey = `${cfg.species}:${JSON.stringify(cfg.customColors)}:${this.showBones}:${this.yaw.toFixed(2)}`;
@@ -291,8 +320,8 @@ export class SpriteSheetView {
       ctx.ellipse(
         tx,
         ty,
-        isSelected ? dialRx * 0.042 : dialRx * 0.022,
-        isSelected ? dialRy * 0.052 : dialRy * 0.028,
+        isSelected ? dialRx * 0.044 : dialRx * 0.022,
+        isSelected ? dialRy * 0.056 : dialRy * 0.028,
         0,
         0,
         TAU
@@ -308,8 +337,8 @@ export class SpriteSheetView {
 
     renderPet(ctx, {
       x: cx,
-      y: floorY - dialRy * 0.05,
-      scale: Math.min(cv.width, cv.height) * 0.29,
+      y: floorY - dialRy * 0.04,
+      scale: Math.min(cv.width, cv.height) * 0.31,
       yaw: this.yaw,
       species: sp,
       pose,
@@ -333,15 +362,15 @@ export class SpriteSheetView {
         const pose = evaluatePose(meta.id, phase, sp);
         renderPet(ctx, {
           x: cv.width * 0.5,
-          y: cv.height * 0.78,
-          scale: cv.width * 0.31,
+          y: cv.height * 0.79,
+          scale: cv.width * 0.35,
           yaw: this.yaw,
           species: sp,
           pose,
           showBones: this.showBones,
           showShadow: true,
-          outlinePx: 2.8,
-          vfxScale: 0.78,
+          outlinePx: 3.4,
+          vfxScale: 0.8,
         });
       }
     }

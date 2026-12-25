@@ -124,27 +124,46 @@ function tick(now: number): void {
       const sp = resolveSpecies(config.species, config.customColors);
       const pose = controller.getPose(config);
 
-      if (config.showHotspotDot || config.hideSystemCursor) {
+      if (config.hideSystemCursor) {
         ctx.save();
         ctx.fillStyle = '#050505';
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2.6;
+        ctx.lineWidth = 2.4;
         ctx.beginPath();
-        ctx.arc(controller.pointerX, controller.pointerY, 4.6, 0, TAU);
+        ctx.arc(controller.pointerX, controller.pointerY, 4.2, 0, TAU);
         ctx.fill();
         ctx.stroke();
         ctx.restore();
+      } else if (config.showHotspotDot && controller.pointerGap > 14) {
+        const dotAlpha = Math.min(0.55, (controller.pointerGap - 14) / 70);
+        const grad = ctx.createRadialGradient(
+          controller.pointerX,
+          controller.pointerY,
+          0.5,
+          controller.pointerX,
+          controller.pointerY,
+          6.5
+        );
+        grad.addColorStop(0, `rgba(110, 110, 108, ${dotAlpha})`);
+        grad.addColorStop(1, 'rgba(110, 110, 108, 0)');
+        ctx.save();
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(controller.pointerX, controller.pointerY, 6.5, 0, TAU);
+        ctx.fill();
+        ctx.restore();
       }
 
+      const liveScale = 50 * config.scale;
       renderPet(ctx, {
         x: controller.petX,
         y: controller.petY,
-        scale: 34 * config.scale,
+        scale: liveScale,
         yaw: controller.yaw,
         species: sp,
         pose,
         showShadow: true,
-        outlinePx: Math.max(2.4, 3.1 * config.scale),
+        outlinePx: Math.max(3.0, liveScale * 0.068),
       });
     }
   }

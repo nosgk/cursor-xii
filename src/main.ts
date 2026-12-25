@@ -70,7 +70,7 @@ new DesktopFileLayer((dragging) => {
 
 const playView = new PlayView({
   onActionClick: (action) => {
-    controller.triggerDockAction(action, config);
+    controller.triggerDockAction(action, config, { x: yarn.x, y: yarn.y });
   },
   onVolumeChange: (volume) => {
     applyConfigPatch({ volume, soundEnabled: volume > 0.01 });
@@ -284,28 +284,39 @@ function tick(now: number): void {
       const sp = resolveSpecies(config.species, config.customColors);
       const pose = controller.getPose(config);
 
-      // Render crisp black-with-white-ring pointer hotspot dot on top overlay
-      if (config.showHotspotDot) {
+      // Soft feathered grey target dot shown ONLY while cursor moves ahead of the cat (matches original #play!)
+      if (config.showHotspotDot && controller.pointerGap > 14) {
+        const dotAlpha = Math.min(0.58, (controller.pointerGap - 14) / 70);
+        const r = 6.5;
+        const grad = overCtx.createRadialGradient(
+          controller.pointerX,
+          controller.pointerY,
+          0.5,
+          controller.pointerX,
+          controller.pointerY,
+          r
+        );
+        grad.addColorStop(0, `rgba(110, 110, 108, ${dotAlpha})`);
+        grad.addColorStop(0.65, `rgba(110, 110, 108, ${dotAlpha * 0.45})`);
+        grad.addColorStop(1, 'rgba(110, 110, 108, 0)');
         overCtx.save();
-        overCtx.fillStyle = '#050505';
-        overCtx.strokeStyle = '#ffffff';
-        overCtx.lineWidth = 2.6;
+        overCtx.fillStyle = grad;
         overCtx.beginPath();
-        overCtx.arc(controller.pointerX, controller.pointerY, 4.6, 0, TAU);
+        overCtx.arc(controller.pointerX, controller.pointerY, r, 0, TAU);
         overCtx.fill();
-        overCtx.stroke();
         overCtx.restore();
       }
 
+      const liveScale = (currentView === 'sheet' ? 42 : 52) * config.scale;
       renderPet(overCtx, {
         x: controller.petX,
-        y: Math.max(46 * config.scale, controller.petY),
-        scale: 34 * config.scale,
+        y: Math.max(liveScale * 1.15, controller.petY),
+        scale: liveScale,
         yaw: controller.yaw,
         species: sp,
         pose,
         showShadow: true,
-        outlinePx: Math.max(2.4, 3.1 * config.scale),
+        outlinePx: Math.max(3.0, liveScale * 0.07),
       });
     }
   }

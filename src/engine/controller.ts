@@ -1,5 +1,5 @@
 import type { ActionId, ClipId, PetConfig, RigPose } from './types';
-import { CLIP_MAP, evaluatePose } from './clips';
+import { CLIP_MAP, evaluatePose, lerpRigPose } from './clips';
 import { resolveSpecies } from './species';
 import { clamp, lerpAngle } from './math3d';
 import { PetAudio } from './audio';
@@ -16,11 +16,17 @@ export class PetController {
   pointerY: number;
   petX: number;
   petY: number;
-  yaw = Math.PI * 0.25; // Facing down-right initially
+  yaw = Math.PI * 0.25;
+  pointerGap = 0;
 
   clip: ClipId = 'idle';
   clipTime = 0;
   idleTimer = 0;
+
+  private prevPose: RigPose | null = null;
+  private lastEvaluatedPose: RigPose | null = null;
+  private blendElapsed = 1;
+  private readonly blendDuration = 0.16;
 
   private transientClip: ClipId | null = null;
   private transientRemaining = 0;
@@ -29,6 +35,9 @@ export class PetController {
   private loadingActive = false;
   private manualDemoAction: ActionId | null = null;
   private manualDemoTimer = 0;
+
+  // Auto-run to yarn ball when user clicks "Drag yarn" in dock
+  private yarnTarget: { x: number; y: number } | null = null;
 
   private motionHistory: MotionSample[] = [];
   private shakeCooldown = 0;
@@ -70,8 +79,9 @@ export class PetController {
     this.pointerX = x;
     this.pointerY = y;
 
-    if (dist > 1.5) {
+    if (dist > 2) {
       this.idleTimer = 0;
+      this.yarnTarget = null;
       if (this.manualDemoAction === 'rest') {
         this.manualDemoAction = null;
       }
@@ -114,18 +124,17 @@ export class PetController {
       }
     }
 
-    if (reversals >= 4 && totalPath > 920) {
+    if (reversals >= 4 && totalPath > 900) {
       this.motionHistory.length = 0;
       this.shakeCooldown = 3.8;
       this.triggerTransient('spin-fall', CLIP_MAP['spin-fall'].durationSec);
       this.audio.playDizzy();
-    } else if (reversals >= 3 && totalPath > 260 && totalPath <= 920) {
+    } else if (reversals >= 3 && totalPath > 250 && totalPath <= 900) {
       this.motionHistory.length = 0;
       this.shakeCooldown = 2.4;
-      this.triggerTransient('purr-turn', 2.0);
+      this.triggerTransient('purr-turn', 2.2);
       this.audio.playPurr();
     } else if (nowMs - this.motionHistory[0].t > 600 && reversals < 2) {
-      // Keep buffer fresh
       this.motionHistory.splice(0, Math.floor(this.motionHistory.length / 2));
     }
   }
@@ -165,6 +174,7 @@ export class PetController {
     this.dragging = active;
     if (active) {
       this.idleTimer = 0;
+      this.yarnTarget = null;
       this.transientClip = null;
       this.setClip('stretch');
     }
@@ -174,6 +184,7 @@ export class PetController {
     this.loadingActive = active;
     if (active) {
       this.idleTimer = 0;
+      this.yarnTarget = null;
       this.transientClip = null;
       this.setClip('loading');
     } else if (this.clip === 'loading') {
@@ -191,9 +202,19 @@ export class PetController {
     this.audio.playVoice(resolveSpecies(cfg.species, cfg.customColors));
   }
 
-  triggerDockAction(action: ActionId, cfg: PetConfig): void {
+  goPlayWithYarn(yarnX: number, yarnY: number): void {
+    this.loadingActive = false;
+    this.transientClip = null;
+    this.idleTimer = 0;
+    this.yarnTarget = { x: yarnX + 36, y: yarnY + 4 };
+    this.manualDemoAction = 'drag';
+    this.manualDemoTimer = 3.2;
+  }
+
+  triggerDockAction(action: ActionId, cfg: PetConfig, yarnPos?: { x: number; y: number }): void {
     this.manualDemoAction = action;
     this.idleTimer = 0;
+    this.yarnTarget = null;
 
     switch (action) {
       case 'move':
@@ -204,19 +225,23 @@ export class PetController {
         break;
       case 'left':
         this.onLeftClick({ ...cfg, reactClicks: true });
-        this.manualDemoTimer = 0.5;
+        this.manualDemoTimer = 0.55;
         break;
       case 'right':
         this.onRightClick({ ...cfg, reactClicks: true });
-        this.manualDemoTimer = 0.5;
+        this.manualDemoTimer = 0.55;
         break;
       case 'both':
         this.onMiddleClick({ ...cfg, reactClicks: true });
-        this.manualDemoTimer = 0.6;
+        this.manualDemoTimer = 0.65;
         break;
       case 'drag':
-        this.triggerTransient('stretch', 2.0);
-        this.manualDemoTimer = 2.0;
+        if (yarnPos) {
+          this.goPlayWithYarn(yarnPos.x, yarnPos.y);
+        } else {
+          this.triggerTransient('stretch', 2.2);
+          this.manualDemoTimer = 2.2;
+        }
         break;
       case 'load':
         this.setLoading(!this.loadingActive);
@@ -225,16 +250,16 @@ export class PetController {
         break;
       case 'scroll':
         this.onScroll({ ...cfg, reactScroll: true });
-        this.manualDemoTimer = 0.8;
+        this.manualDemoTimer = 0.85;
         break;
       case 'volume':
         this.triggerMeow(cfg);
         this.manualDemoTimer = 1.2;
         break;
       case 'gentle':
-        this.triggerTransient('purr-turn', 2.4);
+        this.triggerTransient('purr-turn', 2.6);
         this.audio.playPurr();
-        this.manualDemoTimer = 2.4;
+        this.manualDemoTimer = 2.6;
         break;
       case 'hard':
         this.triggerTransient('spin-fall', CLIP_MAP['spin-fall'].durationSec);
@@ -259,6 +284,10 @@ export class PetController {
 
   private setClip(next: ClipId): void {
     if (this.clip !== next) {
+      if (this.lastEvaluatedPose) {
+        this.prevPose = this.lastEvaluatedPose;
+        this.blendElapsed = 0;
+      }
       this.clip = next;
       this.clipTime = 0;
     }
@@ -267,37 +296,43 @@ export class PetController {
   update(dt: number, cfg: PetConfig): void {
     const safeDt = clamp(dt, 0, 0.1);
     this.syncAudio(cfg);
+    this.blendElapsed = Math.min(this.blendDuration, this.blendElapsed + safeDt);
 
     if (this.shakeCooldown > 0) {
       this.shakeCooldown = Math.max(0, this.shakeCooldown - safeDt);
     }
     if (this.manualDemoTimer > 0) {
       this.manualDemoTimer = Math.max(0, this.manualDemoTimer - safeDt);
-      if (this.manualDemoTimer === 0 && this.manualDemoAction !== 'load' && this.manualDemoAction !== 'rest') {
+      if (
+        this.manualDemoTimer === 0 &&
+        this.manualDemoAction !== 'load' &&
+        this.manualDemoAction !== 'rest'
+      ) {
         this.manualDemoAction = null;
+        this.yarnTarget = null;
       }
     }
 
-    // Offset pet slightly behind/below the exact pointer hotspot so the dot stays crystal clear
-    const offsetMag = 24 * cfg.scale;
-    const targetX = this.pointerX - Math.cos(this.yaw) * offsetMag * 0.45;
-    const targetY = this.pointerY + offsetMag * 0.55;
-    const dx = targetX - this.petX;
-    const dy = targetY - this.petY;
+    // Target either auto-yarn-play location or pointer hotspot (front-paw contact point)
+    const destX = this.yarnTarget ? this.yarnTarget.x : this.pointerX;
+    const destY = this.yarnTarget ? this.yarnTarget.y : this.pointerY;
+
+    const dx = destX - this.petX;
+    const dy = destY - this.petY;
     const dist = Math.hypot(dx, dy);
+    this.pointerGap = Math.hypot(this.pointerX - this.petX, this.pointerY - this.petY);
 
     const freezeMotion =
       this.transientClip === 'spin-fall' ||
       this.transientClip === 'meow' ||
       this.loadingActive;
 
-    // Follow pointer smoothly
     if (!freezeMotion && dist > 3) {
       const desiredYaw = Math.atan2(dy, dx);
-      if (dist > 10) {
-        this.yaw = lerpAngle(this.yaw, desiredYaw, clamp(safeDt * 12, 0, 1));
+      if (dist > 8) {
+        this.yaw = lerpAngle(this.yaw, desiredYaw, clamp(safeDt * 13, 0, 1));
       }
-      const baseSpeed = dist > 130 ? 520 : 250;
+      const baseSpeed = dist > 120 ? 580 : 280;
       const moveStep = Math.min(dist, baseSpeed * cfg.followSpeed * safeDt);
       this.petX += (dx / dist) * moveStep;
       this.petY += (dy / dist) * moveStep;
@@ -307,10 +342,14 @@ export class PetController {
       this.petY += dy * clamp(safeDt * 14, 0, 1);
     }
 
-    // State priority selection
+    // State priority selection matching audited cat-cursor-xi timings
     if (this.loadingActive) {
       this.setClip('loading');
     } else if (this.dragging) {
+      this.setClip('stretch');
+    } else if (this.yarnTarget && dist <= 18) {
+      // Arrived at yarn ball -> face left toward yarn & bat/stretch!
+      this.yaw = lerpAngle(this.yaw, Math.PI * 0.92, clamp(safeDt * 10, 0, 1));
       this.setClip('stretch');
     } else if (this.scrollTimer > 0) {
       this.scrollTimer = Math.max(0, this.scrollTimer - safeDt);
@@ -321,23 +360,28 @@ export class PetController {
       if (this.transientRemaining <= 0) {
         this.transientClip = null;
       }
-    } else if (dist > 15) {
+    } else if (dist > 14) {
       this.idleTimer = 0;
-      if (dist > 135) {
+      if (dist > 125) {
         this.setClip('run');
       } else {
         this.setClip('walk');
       }
     } else {
-      // Stopped -> idle progression: idle -> sit -> lie-down -> sleep
+      // Stopped -> exact audited cadence:
+      // 0..1.1s Idle (turns nicely toward front-down), 1.1..idleSleepSec Sit, then Lie down -> Sleep
       this.idleTimer += safeDt;
-      const sitStart = 0.85;
-      const lieStart = cfg.idleSleepSec;
-      const lieDur = CLIP_MAP['lie-down'].durationSec;
+      const sitStart = 1.15;
+      const lieStart = Math.max(sitStart + 0.6, cfg.idleSleepSec - 0.6);
+      const sleepStart = lieStart + 0.85;
+
+      if (this.idleTimer > 0.7 && this.idleTimer < 1.3) {
+        this.yaw = lerpAngle(this.yaw, Math.PI * 0.36, clamp(safeDt * 5, 0, 1));
+      }
 
       if (this.clip === 'sleep') {
-        // Stay sleeping until pointer moves
-      } else if (this.idleTimer >= lieStart + lieDur) {
+        // Remain asleep until pointer moves
+      } else if (this.idleTimer >= sleepStart) {
         this.setClip('sleep');
       } else if (this.idleTimer >= lieStart) {
         this.setClip('lie-down');
@@ -350,7 +394,6 @@ export class PetController {
       }
     }
 
-    // Advance clip clock
     const meta = CLIP_MAP[this.clip];
     this.clipTime += safeDt;
     if (meta.loop) {
@@ -367,12 +410,20 @@ export class PetController {
 
   getPose(cfg: PetConfig): RigPose {
     const sp = resolveSpecies(cfg.species, cfg.customColors);
-    return evaluatePose(this.clip, this.getPhase(), sp);
+    const current = evaluatePose(this.clip, this.getPhase(), sp);
+    if (this.prevPose && this.blendElapsed < this.blendDuration) {
+      const alpha = this.blendElapsed / this.blendDuration;
+      const blended = lerpRigPose(this.prevPose, current, alpha);
+      this.lastEvaluatedPose = blended;
+      return blended;
+    }
+    this.lastEvaluatedPose = current;
+    return current;
   }
 
   getActiveAction(): ActionId {
     if (this.loadingActive) return 'load';
-    if (this.dragging || this.clip === 'stretch') return 'drag';
+    if (this.dragging || this.yarnTarget || this.clip === 'stretch') return 'drag';
     if (this.clip === 'left-paw') return 'left';
     if (this.clip === 'right-paw') return 'right';
     if (this.clip === 'both-paws') return 'both';
@@ -380,7 +431,7 @@ export class PetController {
     if (this.clip === 'meow') return 'volume';
     if (this.clip === 'purr-turn') return 'gentle';
     if (this.clip === 'spin-fall') return 'hard';
-    if (this.clip === 'sleep' || this.clip === 'lie-down') return 'rest';
+    if (this.clip === 'sit' || this.clip === 'sleep' || this.clip === 'lie-down') return 'rest';
     return 'move';
   }
 }

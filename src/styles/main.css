@@ -309,11 +309,11 @@ html.post {
 #moves {
   position: relative;
   z-index: 15;
-  width: min(1240px, calc(100% - 32px));
+  width: min(1320px, calc(100% - 20px));
   margin: auto auto 0;
   display: grid;
   grid-template-columns: repeat(11, minmax(0, 1fr));
-  gap: 4px;
+  gap: 2px;
   user-select: none;
 }
 
@@ -340,9 +340,9 @@ html.post {
 
 .move-btn .pad {
   position: absolute;
-  bottom: 30px;
-  width: 78px;
-  height: 28px;
+  bottom: 26px;
+  width: 86px;
+  height: 30px;
   border-radius: 50%;
   background: transparent;
   transition: background 180ms ease, transform 180ms ease;
@@ -366,8 +366,8 @@ html.post {
 .move-btn canvas {
   position: relative;
   z-index: 1;
-  width: 102px;
-  height: 86px;
+  width: 118px;
+  height: 92px;
   display: block;
   pointer-events: none;
 }
@@ -852,6 +852,7 @@ html.post {
 }
 
 .strip-frame {
+  position: relative;
   border: 0;
   background: transparent;
   padding: 0;
@@ -863,9 +864,28 @@ html.post {
   background: var(--dim);
 }
 
+.strip-pad {
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  transform: translateX(-50%);
+  width: 78%;
+  height: 18px;
+  border-radius: 50%;
+  background: transparent;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.strip-frame.active .strip-pad {
+  background: var(--amber);
+}
+
 .strip-frame canvas {
+  position: relative;
+  z-index: 1;
   width: 100%;
-  height: 72px;
+  height: 82px;
   display: block;
 }
 

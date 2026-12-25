@@ -9,21 +9,22 @@ export interface DockActionDef {
   label: string;
   clip: ClipId;
   yaw: number;
+  iconPhase: number;
   shortcut?: string;
 }
 
 export const DOCK_ACTIONS: DockActionDef[] = [
-  { id: 'move', label: 'Move', clip: 'walk', yaw: Math.PI * 0.28 },
-  { id: 'left', label: 'Left click', clip: 'left-paw', yaw: Math.PI * 0.36 },
-  { id: 'right', label: 'Right click', clip: 'right-paw', yaw: Math.PI * 0.64 },
-  { id: 'both', label: 'Middle click', clip: 'both-paws', yaw: Math.PI * 0.5 },
-  { id: 'drag', label: 'Drag yarn', clip: 'stretch', yaw: Math.PI * 0.72 },
-  { id: 'load', label: 'Load', clip: 'loading', yaw: Math.PI * 0.5, shortcut: 'L' },
-  { id: 'scroll', label: 'Scroll', clip: 'roll', yaw: Math.PI * 0.32 },
-  { id: 'volume', label: 'Volume', clip: 'meow', yaw: Math.PI * 0.42 },
-  { id: 'gentle', label: 'Shake gently', clip: 'purr-turn', yaw: Math.PI * 0.5 },
-  { id: 'hard', label: 'Shake hard', clip: 'spin-fall', yaw: Math.PI * 0.5 },
-  { id: 'rest', label: 'Rest', clip: 'sleep', yaw: Math.PI * 0.44 },
+  { id: 'move', label: 'Move', clip: 'walk', yaw: Math.PI * 0.3, iconPhase: 0.36 },
+  { id: 'left', label: 'Left click', clip: 'left-paw', yaw: Math.PI * 0.5, iconPhase: 0.44 },
+  { id: 'right', label: 'Right click', clip: 'right-paw', yaw: Math.PI * 0.5, iconPhase: 0.44 },
+  { id: 'both', label: 'Middle click', clip: 'both-paws', yaw: Math.PI * 0.5, iconPhase: 0.48 },
+  { id: 'drag', label: 'Drag yarn', clip: 'stretch', yaw: Math.PI * 0.74, iconPhase: 0.35 },
+  { id: 'load', label: 'Load', clip: 'loading', yaw: Math.PI * 0.5, iconPhase: 0.15, shortcut: 'L' },
+  { id: 'scroll', label: 'Scroll', clip: 'roll', yaw: Math.PI * 0.64, iconPhase: 0.0 },
+  { id: 'volume', label: 'Volume', clip: 'meow', yaw: Math.PI * 0.44, iconPhase: 0.42 },
+  { id: 'gentle', label: 'Shake gently', clip: 'purr-turn', yaw: Math.PI * 0.5, iconPhase: 0.12 },
+  { id: 'hard', label: 'Shake hard', clip: 'spin-fall', yaw: Math.PI * 0.94, iconPhase: 0.56 },
+  { id: 'rest', label: 'Rest', clip: 'sleep', yaw: Math.PI * 0.42, iconPhase: 0.25 },
 ];
 
 export interface PlayViewCallbacks {
@@ -41,7 +42,6 @@ export class PlayView {
   private canvases = new Map<ActionId, HTMLCanvasElement>();
   private volHideTimer: number | null = null;
   private volDragging = false;
-  private lastActive: ActionId = 'move';
   private previewTime = 0;
 
   constructor(private callbacks: PlayViewCallbacks) {
@@ -73,9 +73,10 @@ export class PlayView {
       pad.className = 'pad';
       pad.setAttribute('aria-hidden', 'true');
 
+      // 2x HiDPI backing store for crisp 124 x 92 CSS px dock tiles
       const cv = document.createElement('canvas');
-      cv.width = 204;
-      cv.height = 172;
+      cv.width = 248;
+      cv.height = 184;
 
       const label = document.createElement('span');
       label.textContent = act.label;
@@ -148,10 +149,6 @@ export class PlayView {
     this.previewTime += dt;
     this.syncVolume(cfg);
 
-    if (activeAction !== this.lastActive) {
-      this.lastActive = activeAction;
-    }
-
     const sp = resolveSpecies(cfg.species, cfg.customColors);
 
     for (const act of DOCK_ACTIONS) {
@@ -169,30 +166,20 @@ export class PlayView {
       if (!ctx) continue;
 
       ctx.clearRect(0, 0, cv.width, cv.height);
-      // Animate actively when selected, or gently cycle iconic keyframe for crystal readability
-      const phase = isActive
-        ? (this.previewTime * 0.85) % 1
-        : act.id === 'left' || act.id === 'right' || act.id === 'both'
-          ? 0.44
-          : act.id === 'volume'
-            ? 0.42
-            : act.id === 'hard'
-              ? 0.56
-              : act.id === 'gentle'
-                ? (this.previewTime * 0.42) % 1
-                : (this.previewTime * 0.35) % 1;
-
+      // Match original: inactive icons stay calm on iconic readable keyframes, active icon animates!
+      const phase = isActive ? (this.previewTime * 0.9) % 1 : act.iconPhase;
       const pose = evaluatePose(act.clip, phase, sp);
+
       renderPet(ctx, {
         x: cv.width * 0.5,
-        y: cv.height * 0.78,
-        scale: cv.width * 0.25,
+        y: act.id === 'hard' ? cv.height * 0.84 : cv.height * 0.82,
+        scale: cv.height * 0.44, // Big lush ~60-68 CSS px tall icons filling the 124x92 dock cleanly!
         yaw: act.yaw,
         species: sp,
         pose,
         showShadow: !isActive,
-        outlinePx: 3.4,
-        vfxScale: 0.92,
+        outlinePx: 4.5,
+        vfxScale: 0.95,
       });
     }
   }

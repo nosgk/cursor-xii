@@ -38,7 +38,7 @@ export type ActionId =
   | 'hard'
   | 'rest';
 
-export type EyeStyle = 'open' | 'blink' | 'happy' | 'sleep' | 'dizzy' | 'wide';
+export type EyeStyle = 'open' | 'blink' | 'squint' | 'happy' | 'sleep' | 'dizzy' | 'wide';
 
 export interface Vec2 {
   x: number;
