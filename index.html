@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en" class="live play">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cat cursor — Windows 11 Desktop Pet &amp; Playground</title>
+    <meta
+      name="description"
+      content="A 3D-projected procedural cat cursor pet for Windows 11 with interactive playground, 16-clip sprite sheet rig inspector, and 7 playable animals."
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 32'%3E%3Cpath fill='%23050505' d='M5 24c0-7 1-14 2-20l8 7h6l8-7c1 6 2 13 2 20 0 4-3 7-13 7S5 28 5 24z'/%3E%3Ccircle cx='13.5' cy='18.5' r='3.1' fill='none' stroke='%23e9b53a' stroke-width='1.9'/%3E%3Ccircle cx='22.5' cy='18.5' r='3.1' fill='none' stroke='%23e9b53a' stroke-width='1.9'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Figtree:wght@500;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <!-- Shared SVG Symbol Definitions -->
+    <svg aria-hidden="true" style="position: absolute; width: 0; height: 0; overflow: hidden">
+      <defs>
+        <g id="cat-logo-mark">
+          <path
+            fill="#050505"
+            d="M4.5 22.8c0-6.2.9-13.2 2-19.2a1.1 1.1 0 0 1 1.8-.65L15 9.2h6l6.7-6.25a1.1 1.1 0 0 1 1.8.65c1.1 6 2 13 2 19.2 0 4.2-3.5 6.9-13.5 6.9S4.5 27 4.5 22.8Z"
+          />
+          <path
+            fill="none"
+            stroke="#050505"
+            stroke-width="3.2"
+            stroke-linecap="round"
+            d="M27.5 27.6c3.2 1.6 6.1 1.2 6.8-.9"
+          />
+          <circle cx="13.2" cy="18.2" r="3.1" fill="none" stroke="#e9b53a" stroke-width="2" />
+          <circle cx="22.8" cy="18.2" r="3.1" fill="none" stroke="#e9b53a" stroke-width="2" />
+        </g>
+      </defs>
+    </svg>
+
+    <!-- Global Live Pet & Hotspot Overlay Canvas for Play & Sheet -->
+    <canvas id="cat" aria-hidden="true"></canvas>
+    <canvas id="over" aria-hidden="true"></canvas>
+
+    <div id="app">
+      <!-- Top Header -->
+      <header id="topbar">
+        <a href="#play" class="brand" aria-label="Cat cursor home">
+          <svg class="logo-mark" viewBox="0 0 38 34" width="32" height="29" aria-hidden="true">
+            <use href="#cat-logo-mark"></use>
+          </svg>
+          <h1 class="brand-title">Cat cursor</h1>
+        </a>
+
+        <div class="header-right">
+          <nav aria-label="Views" id="main-nav">
+            <a href="#play" class="nav-pill active" data-view="play">Play</a>
+            <a href="#sheet" class="nav-pill" data-view="sheet">
+              <span class="label-full">Sprite sheet</span>
+              <span class="label-short">Sprite</span>
+            </a>
+            <a href="#desktop" class="nav-pill" data-view="desktop">Win11</a>
+          </nav>
+
+          <button
+            id="sound"
+            type="button"
+            class="icon-btn"
+            aria-pressed="true"
+            title="Sound on/off"
+            aria-label="Toggle sound"
+          ></button>
+
+          <div id="cats-wrap">
+            <button
+              id="cats-trigger"
+              type="button"
+              class="coat-trigger"
+              aria-expanded="false"
+              aria-label="Choose pet"
+            ></button>
+            <div id="cats" role="radiogroup" aria-label="Choose pet species"></div>
+          </div>
+        </div>
+      </header>
+
+      <!-- View 1: Play Playground -->
+      <main id="view-play" class="view active">
+        <!-- Vertical Floating Volume Slider (revealed on Volume action) -->
+        <div id="vol" class="vol-pill" aria-hidden="true" role="slider" aria-label="Volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="72" tabindex="0">
+          <div class="vol-track">
+            <div class="vol-fill"></div>
+          </div>
+          <div class="vol-icon" aria-hidden="true"></div>
+        </div>
+
+        <!-- Simulated Desktop Files Layer (meow.txt + duplicated/compressed files + windows) -->
+        <div id="desktop-files" aria-label="Desktop items"></div>
+
+        <!-- Bottom 11-Action Dock -->
+        <section id="moves" aria-label="Pet actions"></section>
+      </main>
+
+      <!-- View 2: Sprite Sheet & 3D Rig Inspector -->
+      <main id="view-sheet" class="view">
+        <section id="player" aria-label="Interactive animation rig player">
+          <div class="stage-wrap">
+            <canvas id="view" width="520" height="440"></canvas>
+          </div>
+
+          <div id="panel">
+            <div id="clips" role="group" aria-label="Animation clips"></div>
+
+            <div class="transport-row">
+              <div id="transport">
+                <button type="button" id="btn-prev" class="circle-btn" aria-label="Previous frame" title="Previous frame">
+                  <svg viewBox="0 0 16 16" width="14" height="14"><path d="M10.5 3.5L6 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <button type="button" id="btn-play" class="circle-btn" aria-label="Play or pause" title="Play / Pause">
+                  <svg viewBox="0 0 16 16" width="14" height="14" id="icon-play-pause"><rect x="4.5" y="3.5" width="2.4" height="9" rx="1" fill="currentColor"/><rect x="9.1" y="3.5" width="2.4" height="9" rx="1" fill="currentColor"/></svg>
+                </button>
+                <button type="button" id="btn-next" class="circle-btn" aria-label="Next frame" title="Next frame">
+                  <svg viewBox="0 0 16 16" width="14" height="14"><path d="M5.5 3.5L10 8l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+              </div>
+              <span id="frame-readout" class="frame-readout">Frame 1 of 32</span>
+            </div>
+
+            <div class="scrub-wrap">
+              <input id="scrub" type="range" min="0" max="31" value="0" step="1" aria-label="Timeline scrubber" />
+            </div>
+
+            <div class="rig-controls">
+              <div id="dirs" role="group" aria-label="8-way direction compass"></div>
+              <div class="rig-controls-right">
+                <div id="speed" class="pill-group" role="group" aria-label="Playback speed">
+                  <button type="button" class="pill-btn" data-speed="0.25">0.25x</button>
+                  <button type="button" class="pill-btn" data-speed="0.5">0.5x</button>
+                  <button type="button" class="pill-btn active" data-speed="1">1x</button>
+                </div>
+                <button type="button" id="btn-bones" class="pill-btn bones-btn" aria-pressed="false">
+                  Show bones
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="rows" aria-label="All animation sprite strips"></section>
+      </main>
+
+      <!-- View 3: Windows 11 Desktop Pet Control Panel -->
+      <main id="view-desktop" class="view"></main>
+
+      <!-- View 4: Hidden 1:1 Square Showcase Mode (#x / #x-sheet / #x-mechanism) -->
+      <main id="view-square" class="view">
+        <div id="square">
+          <div id="tabs" role="tablist">
+            <button type="button" class="tab-pill active" data-sq="play">Playground</button>
+            <button type="button" class="tab-pill" data-sq="sheet">Sprite sheet</button>
+            <button type="button" class="tab-pill" data-sq="mechanism">Mechanism</button>
+          </div>
+          <div id="sq-content"></div>
+        </div>
+      </main>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Default capability for Cat cursor Control Center and Desktop Overlay windows","local":true,"windows":["main","overlay"],"permissions":["core:default","core:event:default","core:window:default"]}}

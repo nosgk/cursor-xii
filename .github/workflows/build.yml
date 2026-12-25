@@ -1,0 +1,500 @@
+name: Windows 11 构建与发布
+
+# 手动触发：中文选择菜单，支持 预发布 / 正式发布 与 安装包+便携版 / 全套正式包(NSIS+MSI) / debug 调试包。
+# 版本号按 SemVer 随构建自动递增（从 v1.0.0 起步），仅基于 Git Tag 管理，不回写分支提交。
+# 私有仓库 Actions 分钟数与存储额度有限，仅保留手动 workflow_dispatch 触发。
+on:
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: "发布类型（默认：预发布）"
+        required: false
+        type: choice
+        default: "预发布 (pre-release)"
+        options:
+          - "预发布 (pre-release)"
+          - "正式发布 (release)"
+      build_type:
+        description: "构建变体（默认：安装包 + 便携版）"
+        required: false
+        type: choice
+        default: "正式安装包 + 便携版 (nsis + portable)"
+        options:
+          - "正式安装包 + 便携版 (nsis + portable)"
+          - "全套正式包 (nsis + msi + portable)"
+          - "调试包 (debug)"
+      version_bump:
+        description: "版本号递增级别（存在未转正预发布时沿用当前目标版本）"
+        required: false
+        type: choice
+        default: "修订号 (patch)"
+        options:
+          - "修订号 (patch)"
+          - "次版本 (minor)"
+          - "主版本 (major)"
+      release_title:
+        description: "发布标题（留空默认使用版本号标签）"
+        required: false
+        type: string
+        default: ""
+      extra_note:
+        description: "附加重要说明（如升级提示，留空不显示）"
+        required: false
+        type: string
+        default: ""
+      ref:
+        description: "构建分支 / 标签 / 提交（留空默认当前分支）"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "试运行（仅构建并上传产物，不创建标签与 GitHub Release）"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+# 串行化发布任务，避免并发构建读取到相同旧 Tag 导致版本号冲突。
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Windows 11 构建与发布 (${{ inputs.release_type || '预发布 (pre-release)' }} / ${{ inputs.build_type || '正式安装包 + 便携版 (nsis + portable)' }})
+    # 钉住当前 Windows 最新镜像（Windows Server 2025 / Windows 11 核心）
+    runs-on: windows-2025
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref != '' && inputs.ref || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: 解析构建参数与同步标签
+        id: meta
+        env:
+          INPUT_RELEASE_TYPE: ${{ inputs.release_type }}
+          INPUT_BUILD_TYPE: ${{ inputs.build_type }}
+          INPUT_VERSION_BUMP: ${{ inputs.version_bump }}
+        run: |
+          set -euo pipefail
+          START_EPOCH=$(date +%s)
+
+          INPUT_RELEASE_TYPE="${INPUT_RELEASE_TYPE:-预发布 (pre-release)}"
+          INPUT_BUILD_TYPE="${INPUT_BUILD_TYPE:-正式安装包 + 便携版 (nsis + portable)}"
+          INPUT_VERSION_BUMP="${INPUT_VERSION_BUMP:-修订号 (patch)}"
+
+          case "$INPUT_RELEASE_TYPE" in
+            *pre-release*|*预发布*) release_type="pre-release" ;;
+            *release*|*正式发布*) release_type="release" ;;
+            *) echo "::error::未知的发布类型: $INPUT_RELEASE_TYPE"; exit 1 ;;
+          esac
+
+          case "$INPUT_BUILD_TYPE" in
+            *debug*|*调试*) build_type="debug" ;;
+            *msi*|*全套*) build_type="full" ;;
+            *nsis*|*便携*|*正式*) build_type="nsis" ;;
+            *) echo "::error::未知的构建变体: $INPUT_BUILD_TYPE"; exit 1 ;;
+          esac
+
+          case "$INPUT_VERSION_BUMP" in
+            *major*|*主版本*) version_bump="major" ;;
+            *minor*|*次版本*) version_bump="minor" ;;
+            *patch*|*修订*) version_bump="patch" ;;
+            *) echo "::error::未知的版本递增级别: $INPUT_VERSION_BUMP"; exit 1 ;;
+          esac
+
+          git fetch --tags --force origin
+          COMMIT_SHA=$(git rev-parse HEAD)
+          SHORT_SHA=$(git rev-parse --short HEAD)
+
+          {
+            echo "start_epoch=$START_EPOCH"
+            echo "release_type=$release_type"
+            echo "build_type=$build_type"
+            echo "version_bump=$version_bump"
+            echo "commit_sha=$COMMIT_SHA"
+            echo "short_sha=$SHORT_SHA"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 配置 Python 环境
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 计算语义化版本号
+        id: version
+        env:
+          RELEASE_TYPE: ${{ steps.meta.outputs.release_type }}
+          VERSION_BUMP: ${{ steps.meta.outputs.version_bump }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          python ./.github/workflows/next_version.py --self-test
+          python ./.github/workflows/next_version.py \
+            --release-type "$RELEASE_TYPE" \
+            --bump "$VERSION_BUMP" \
+            --run-number "$RUN_NUMBER" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: 配置 Node.js 环境
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: 配置 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 配置 Rust 缓存
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: 安装前端依赖
+        run: |
+          set -euo pipefail
+          npm ci
+
+      - name: 单元测试与前端校验
+        run: |
+          set -euo pipefail
+          npm test
+          npm run build
+
+      - name: 注入构建版本号（不回写仓库）
+        env:
+          BUILD_TYPE: ${{ steps.meta.outputs.build_type }}
+          BUILD_NAME: ${{ steps.version.outputs.build_name }}
+          WIX_VERSION: ${{ steps.version.outputs.wix_version }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os, re
+          from pathlib import Path
+
+          build_type = os.environ["BUILD_TYPE"]
+          build_name = os.environ["BUILD_NAME"]
+          wix_version = os.environ["WIX_VERSION"]
+
+          # WiX MSI 仅接受纯数字 SemVer（major.minor.patch 或 major.minor.patch+numeric）；NSIS 支持完整 SemVer
+          tauri_ver = wix_version if build_type == "full" else build_name
+
+          pkg_path = Path("package.json")
+          pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+          pkg["version"] = build_name
+          pkg_path.write_text(json.dumps(pkg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+          conf_path = Path("src-tauri/tauri.conf.json")
+          conf = json.loads(conf_path.read_text(encoding="utf-8"))
+          conf["version"] = tauri_ver
+          conf_path.write_text(json.dumps(conf, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+          cargo_path = Path("src-tauri/Cargo.toml")
+          cargo_text = cargo_path.read_text(encoding="utf-8")
+          cargo_text = re.sub(
+              r'(?m)^version\s*=\s*"[^"]+"',
+              f'version = "{build_name}"',
+              cargo_text,
+              count=1,
+          )
+          cargo_path.write_text(cargo_text, encoding="utf-8")
+          print(f"Injected versions -> package/Cargo: {build_name}, tauri.conf: {tauri_ver}")
+          PY
+
+      - name: 构建 Windows 11 应用
+        env:
+          BUILD_TYPE: ${{ steps.meta.outputs.build_type }}
+        run: |
+          set -euo pipefail
+          if [ "$BUILD_TYPE" = "debug" ]; then
+            npm run tauri:build -- --debug --no-bundle
+          elif [ "$BUILD_TYPE" = "full" ]; then
+            npm run tauri:build -- --bundles nsis,msi
+          else
+            npm run tauri:build -- --bundles nsis
+          fi
+
+      - name: 打包并校验 Windows 产物
+        id: package
+        env:
+          BUILD_TYPE: ${{ steps.meta.outputs.build_type }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          DIST_DIR="dist-release"
+          rm -rf "$DIST_DIR"
+          mkdir -p "$DIST_DIR"
+
+          verify_pe_header() {
+            python - "$1" <<'PY'
+          import sys
+          p = sys.argv[1]
+          with open(p, "rb") as f:
+              head = f.read(2)
+          assert head == b"MZ", f"Invalid Windows PE header in {p}: {head!r}"
+          PY
+          }
+
+          verify_msi_header() {
+            python - "$1" <<'PY'
+          import sys
+          p = sys.argv[1]
+          with open(p, "rb") as f:
+              head = f.read(8)
+          assert head == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", f"Invalid MSI header in {p}: {head!r}"
+          PY
+          }
+
+          primary_file=""
+          assets_md=""
+
+          if [ "$BUILD_TYPE" = "debug" ]; then
+            src_exe="src-tauri/target/debug/cursor-xii.exe"
+            if [ ! -f "$src_exe" ]; then
+              echo "::error::未找到调试构建产物: $src_exe"
+              exit 1
+            fi
+            out_exe="CatCursor-${TAG}-win64-debug.exe"
+            cp "$src_exe" "${DIST_DIR}/${out_exe}"
+            verify_pe_header "${DIST_DIR}/${out_exe}"
+            primary_file="$out_exe"
+            artifact_name="CatCursor-${TAG}-win64-debug"
+          else
+            src_exe="src-tauri/target/release/cursor-xii.exe"
+            if [ ! -f "$src_exe" ]; then
+              echo "::error::未找到正式可执行文件: $src_exe"
+              exit 1
+            fi
+            out_portable="CatCursor-${TAG}-win64-portable.exe"
+            cp "$src_exe" "${DIST_DIR}/${out_portable}"
+            verify_pe_header "${DIST_DIR}/${out_portable}"
+
+            src_nsis=$(find src-tauri/target/release/bundle/nsis -maxdepth 1 -name '*-setup.exe' -print | sort | tail -n 1)
+            if [ -z "$src_nsis" ] || [ ! -f "$src_nsis" ]; then
+              echo "::error::未找到 NSIS 安装包产物"
+              exit 1
+            fi
+            out_nsis="CatCursor-${TAG}-win64-setup.exe"
+            cp "$src_nsis" "${DIST_DIR}/${out_nsis}"
+            verify_pe_header "${DIST_DIR}/${out_nsis}"
+            primary_file="$out_nsis"
+
+            if [ "$BUILD_TYPE" = "full" ]; then
+              src_msi=$(find src-tauri/target/release/bundle/msi -maxdepth 1 -name '*.msi' -print | sort | tail -n 1)
+              if [ -z "$src_msi" ] || [ ! -f "$src_msi" ]; then
+                echo "::error::未找到 MSI 安装包产物"
+                exit 1
+              fi
+              out_msi="CatCursor-${TAG}-win64.msi"
+              cp "$src_msi" "${DIST_DIR}/${out_msi}"
+              verify_msi_header "${DIST_DIR}/${out_msi}"
+              artifact_name="CatCursor-${TAG}-win64-full"
+            else
+              artifact_name="CatCursor-${TAG}-win64"
+            fi
+          fi
+
+          # 生成各产物独立 .sha256 及汇总 SHA256SUMS.txt
+          (
+            cd "$DIST_DIR"
+            rm -f SHA256SUMS.txt *.sha256
+            for f in CatCursor-*; do
+              [ -f "$f" ] || continue
+              sha256sum "$f" > "${f}.sha256"
+              cat "${f}.sha256" >> SHA256SUMS.txt
+            done
+          )
+
+          primary_sha256=$(awk '{print $1}' "${DIST_DIR}/${primary_file}.sha256")
+          primary_size=$(du -h "${DIST_DIR}/${primary_file}" | awk '{print $1}')
+
+          {
+            echo "primary_file=$primary_file"
+            echo "primary_sha256=$primary_sha256"
+            echo "primary_size=$primary_size"
+            echo "artifact_name=$artifact_name"
+          } >> "$GITHUB_OUTPUT"
+
+          ls -lh "$DIST_DIR"
+
+      - name: 上传构建产物
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.artifact_name }}
+          path: dist-release/*
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: 生成发布说明
+        id: notes
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          FULL_VERSION: ${{ steps.version.outputs.full_version }}
+          RELEASE_TYPE: ${{ steps.meta.outputs.release_type }}
+          RELEASE_TYPE_LABEL: ${{ inputs.release_type || '预发布 (pre-release)' }}
+          BUILD_TYPE: ${{ steps.meta.outputs.build_type }}
+          RELEASE_TITLE: ${{ inputs.release_title }}
+          EXTRA_NOTE: ${{ inputs.extra_note }}
+          PREV_TAG: ${{ steps.version.outputs.previous_tag }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          START_EPOCH: ${{ steps.meta.outputs.start_epoch }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          PRIMARY_FILE: ${{ steps.package.outputs.primary_file }}
+          PRIMARY_SIZE: ${{ steps.package.outputs.primary_size }}
+          PRIMARY_SHA256: ${{ steps.package.outputs.primary_sha256 }}
+        run: |
+          set -euo pipefail
+          if [ -n "$RELEASE_TITLE" ]; then
+            title=$(printf '%s' "$RELEASE_TITLE" | tr '\r\n' ' ')
+          elif [ "$BUILD_TYPE" = "debug" ]; then
+            title="Cat Cursor ${TAG} (debug)"
+          else
+            title="Cat Cursor ${TAG}"
+          fi
+          echo "title=$title" >> "$GITHUB_OUTPUT"
+
+          variant_label="Windows 11 x64 正式包（NSIS 安装包 + 绿色便携版）"
+          if [ "$BUILD_TYPE" = "full" ]; then
+            variant_label="Windows 11 x64 全套正式包（NSIS 安装包 + MSI 安装包 + 绿色便携版）"
+          elif [ "$BUILD_TYPE" = "debug" ]; then
+            variant_label="Windows 11 x64 调试包（debug 便携可执行文件，含调试符号）"
+          fi
+
+          build_time=$(python -c "from datetime import datetime, timezone, timedelta; print(datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M:%S (UTC+8)'))")
+          end_epoch=$(date +%s)
+          elapsed=$((end_epoch - START_EPOCH))
+          if [ "$elapsed" -ge 60 ]; then
+            build_duration="$((elapsed / 60))m $((elapsed % 60))s"
+          else
+            build_duration="${elapsed}s"
+          fi
+
+          workflow_run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          compare_target="$TAG"
+          if [ "$DRY_RUN" = "true" ]; then
+            compare_target="$SHORT_SHA"
+          fi
+
+          if [ -n "$PREV_TAG" ]; then
+            full_changelog_url=$(COMPARE_TARGET="$compare_target" python -c "import os, urllib.parse; base = os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY']; print(base + '/compare/' + urllib.parse.quote(os.environ['PREV_TAG'], safe='.-_~') + '...' + urllib.parse.quote(os.environ['COMPARE_TARGET'], safe='.-_~'))")
+          else
+            full_changelog_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commits/${compare_target}"
+          fi
+
+          commits=""
+          if [ -n "$PREV_TAG" ] && git rev-parse --verify "${PREV_TAG}^{commit}" >/dev/null 2>&1; then
+            commits=$(git log --no-merges --pretty=format:'- %s (`%h`)' "${PREV_TAG}..HEAD" -n 50 || true)
+          fi
+          if [ -z "$commits" ]; then
+            commits=$(git log -1 --pretty=format:'- %s (`%h`)')
+          fi
+
+          {
+            echo "## ${title}"
+            echo ""
+            if [ -n "$EXTRA_NOTE" ]; then
+              echo "> [!IMPORTANT]"
+              while IFS= read -r note_line; do
+                echo "> ${note_line}"
+              done <<< "$EXTRA_NOTE"
+              echo ""
+            fi
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            echo "| 版本号 | \`${FULL_VERSION}\` |"
+            echo "| 发布类型 | ${RELEASE_TYPE_LABEL} |"
+            echo "| 构建变体 | ${variant_label} |"
+            echo "| 目标平台 | Windows 11 x64（内置 WebView2） |"
+            echo "| 提交 | \`${SHORT_SHA}\` |"
+            echo "| 构建时间 | ${build_time}（耗时 ${build_duration}） |"
+            echo "| 主产物 | \`${PRIMARY_FILE}\` (${PRIMARY_SIZE}) |"
+            echo "| SHA-256 | \`${PRIMARY_SHA256}\` |"
+            echo ""
+            echo "### 产物清单"
+            echo ""
+            echo "| 文件 | 大小 | SHA-256 |"
+            echo "| --- | --- | --- |"
+            for f in dist-release/CatCursor-*.exe dist-release/CatCursor-*.msi; do
+              [ -f "$f" ] || continue
+              fname=$(basename "$f")
+              fsize=$(du -h "$f" | awk '{print $1}')
+              fsha=$(awk '{print $1}' "${f}.sha256")
+              echo "| \`${fname}\` | ${fsize} | \`${fsha}\` |"
+            done
+            echo ""
+            echo "### 变更摘要"
+            echo ""
+            if [ -n "$PREV_TAG" ]; then
+              echo "自 \`${PREV_TAG}\` 以来的提交："
+              echo ""
+            fi
+            echo "$commits"
+            echo ""
+            echo "---"
+            echo ""
+            echo "- **Workflow Run**: ${workflow_run_url}"
+            echo "- **Full Changelog**: ${full_changelog_url}"
+            echo "- **构建时间**：${build_time}（耗时 ${build_duration}）"
+          } > release_notes.md
+
+      - name: 发布 GitHub Release
+        if: ${{ !inputs.dry_run }}
+        uses: softprops/action-gh-release@v3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ steps.meta.outputs.commit_sha }}
+          name: ${{ steps.notes.outputs.title }}
+          body_path: release_notes.md
+          prerelease: ${{ steps.meta.outputs.release_type == 'pre-release' }}
+          make_latest: ${{ steps.meta.outputs.release_type == 'release' && 'true' || 'false' }}
+          fail_on_unmatched_files: true
+          files: dist-release/*
+
+      - name: 覆盖清理旧 Pre-Release（仅保留单个预发布窗口）
+        if: ${{ !inputs.dry_run && steps.meta.outputs.release_type == 'pre-release' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_TAG: ${{ steps.version.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # 仅清理旧的 Pre-Release Release 窗口，保留 Git Tag 以维持 SemVer 递增与 Changelog 对比链路。
+          # 在新 Pre-Release 成功上传后再删除旧窗口，确保发布中断时不会出现空窗。
+          old_releases=$(gh api --paginate "repos/${REPO}/releases?per_page=100" \
+            | jq -r --arg current "$CURRENT_TAG" '.[] | select(.prerelease == true and .tag_name != $current) | "\(.id)\t\(.tag_name)"')
+          if [ -z "$old_releases" ]; then
+            echo "没有需要覆盖清理的旧 Pre-Release 窗口。"
+            exit 0
+          fi
+          removed=0
+          while IFS=$'\t' read -r rel_id rel_tag; do
+            [ -z "$rel_id" ] && continue
+            echo "删除旧 Pre-Release 窗口: ${rel_tag} (release_id=${rel_id})"
+            gh api -X DELETE "repos/${REPO}/releases/${rel_id}"
+            removed=$((removed + 1))
+          done <<< "$old_releases"
+          echo "已覆盖清理 ${removed} 个旧 Pre-Release 窗口，当前仅保留 ${CURRENT_TAG}。"
+
+      - name: 写入运行摘要
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          {
+            cat release_notes.md
+            if [ "$DRY_RUN" = "true" ]; then
+              echo ""
+              echo "> ℹ️ Dry run 模式：仅上传了 Actions Artifact，未创建 Tag 与 GitHub Release。"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
