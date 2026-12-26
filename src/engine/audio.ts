@@ -100,14 +100,18 @@ export class PetAudio {
   registerCustomAudio(
     animalId: string,
     opts: {
-      preset?: 'cat' | 'dog' | 'wolf';
+      preset?: 'cat' | 'dog' | 'wolf' | 'fox' | 'dragon';
       voicePitch?: number;
       clips?: Partial<Record<SoundClipName, Uint8Array>>;
     }
   ): void {
+    const rawPreset = opts.preset ?? 'cat';
+    const mappedPreset: 'cat' | 'dog' | 'wolf' =
+      rawPreset === 'dragon' ? 'wolf' : rawPreset === 'fox' ? 'dog' : rawPreset;
+    const defaultPitch = rawPreset === 'dragon' ? 0.62 : rawPreset === 'fox' ? 1.28 : 1.0;
     this.customPresets.set(animalId, {
-      preset: opts.preset ?? 'cat',
-      pitch: opts.voicePitch ?? 1.0,
+      preset: mappedPreset,
+      pitch: opts.voicePitch ?? defaultPitch,
     });
     if (opts.clips && Object.keys(opts.clips).length > 0) {
       this.customRawAudio.set(animalId, opts.clips);

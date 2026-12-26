@@ -15,7 +15,8 @@ import type {
 } from './catcursor/catcursor.d.ts';
 import type { ActionId, BuiltInSpeciesId, CustomColors, PetConfig, SpeciesId } from './types';
 import { animalRegistry, type AnimalRegistrySummary, type LoadedAnimalPack } from './animalStore';
-import { drawSpriteAnimal, renderSpriteAvatar, type SpriteDrawOptions } from './spriteRenderer';
+import { drawRig3DAnimal, renderRig3DAvatar, type Rig3DDrawOptions } from './rig3dRenderer';
+import { MALIKETH_3D_MODEL } from './maliketh3dModel';
 
 const g = globalThis as unknown as {
   CatPose: CatPoseApi;
@@ -35,7 +36,7 @@ export interface CoatMeta {
   label: string;
   shortName: string;
   voicePitch: number;
-  kind: 'builtin-coat' | 'sprite' | 'coat';
+  kind: 'builtin-coat' | 'rig3d' | 'coat';
   source: 'builtin' | 'bundled' | 'imported';
   description?: string;
   author?: string;
@@ -127,6 +128,8 @@ animalRegistry.setCoatRegistrar((id, spec) => {
   CatRig.COATS[id] = spec;
 });
 
+export const MALIKETH_SPECIES_ID = 'maliketh-black-blade' as const;
+
 export const COAT_ORDER: BuiltInSpeciesId[] = [
   'black-cat',
   'orange-cat',
@@ -137,12 +140,29 @@ export const COAT_ORDER: BuiltInSpeciesId[] = [
   'ivory-cat',
 ];
 
+/** All 8 built-in 3D pets (7 classic 3D procedural cats + 3D Maliketh the Black Blade). */
+export const BUILTIN_PET_ORDER: SpeciesId[] = [...COAT_ORDER, MALIKETH_SPECIES_ID];
+
+const MALIKETH_META: CoatMeta = {
+  id: MALIKETH_SPECIES_ID,
+  coatKey: MALIKETH_SPECIES_ID,
+  label: '玛利喀斯 · 黑剑大狗狗 (Maliketh)',
+  shortName: '玛利喀斯',
+  voicePitch: 0.74,
+  kind: 'rig3d',
+  source: 'bundled',
+  author: 'Cursor XII 3D Rig',
+  description:
+    '艾尔登法环「黑剑」玛利喀斯 — 真 3D 骨骼建模大狗狗，黑金甲冑与蓬松白鬃、金环白尾、背负 3D 黑剑与命定之死黑红剑气。',
+  spec: CatRig.COATS.black,
+};
+
 const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
   'black-cat': {
     id: 'black-cat',
     coatKey: 'black',
-    label: 'Black cat',
-    shortName: 'Black cat',
+    label: '黑猫 · Black cat',
+    shortName: '黑猫',
     voicePitch: 1.0,
     kind: 'builtin-coat',
     source: 'builtin',
@@ -151,8 +171,8 @@ const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
   'orange-cat': {
     id: 'orange-cat',
     coatKey: 'orange',
-    label: 'Orange striped cat',
-    shortName: 'Orange cat',
+    label: '橘猫 · Orange striped cat',
+    shortName: '橘猫',
     voicePitch: 1.12,
     kind: 'builtin-coat',
     source: 'builtin',
@@ -161,8 +181,8 @@ const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
   'silver-cat': {
     id: 'silver-cat',
     coatKey: 'silver',
-    label: 'Silver tabby',
-    shortName: 'Silver tabby',
+    label: '银渐层 · Silver tabby',
+    shortName: '银渐层',
     voicePitch: 1.06,
     kind: 'builtin-coat',
     source: 'builtin',
@@ -171,8 +191,8 @@ const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
   'blue-cat': {
     id: 'blue-cat',
     coatKey: 'blue',
-    label: 'Russian blue',
-    shortName: 'Russian blue',
+    label: '俄蓝猫 · Russian blue',
+    shortName: '俄蓝猫',
     voicePitch: 0.94,
     kind: 'builtin-coat',
     source: 'builtin',
@@ -181,8 +201,8 @@ const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
   'cream-cat': {
     id: 'cream-cat',
     coatKey: 'cream',
-    label: 'Cream tabby',
-    shortName: 'Cream cat',
+    label: '奶油猫 · Cream tabby',
+    shortName: '奶油猫',
     voicePitch: 1.18,
     kind: 'builtin-coat',
     source: 'builtin',
@@ -191,8 +211,8 @@ const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
   'mocha-cat': {
     id: 'mocha-cat',
     coatKey: 'mocha',
-    label: 'Mocha tabby',
-    shortName: 'Mocha cat',
+    label: '摩卡猫 · Mocha tabby',
+    shortName: '摩卡猫',
     voicePitch: 0.92,
     kind: 'builtin-coat',
     source: 'builtin',
@@ -201,8 +221,8 @@ const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
   'ivory-cat': {
     id: 'ivory-cat',
     coatKey: 'ivory',
-    label: 'Snow cat',
-    shortName: 'Snow cat',
+    label: '雪猫 · Snow cat',
+    shortName: '雪猫',
     voicePitch: 1.24,
     kind: 'builtin-coat',
     source: 'builtin',
@@ -220,17 +240,19 @@ const LEGACY_SPECIES_ALIAS: Record<string, BuiltInSpeciesId> = {
   rabbit: 'ivory-cat',
 };
 
-export function isBuiltInSpecies(id: string | undefined): id is BuiltInSpeciesId {
-  return Boolean(id && id in COAT_META_MAP);
+export function isBuiltInSpecies(id: string | undefined): boolean {
+  return Boolean(id && (id in COAT_META_MAP || id === MALIKETH_SPECIES_ID));
 }
 
 /**
  * Returns all selectable species IDs in display order:
- * built-in procedural cats followed by bundled featured pets (e.g. Maliketh) and imported `.zip` pets.
+ * all 8 built-in 3D pets (7 procedural cats + 3D Maliketh the Black Blade) followed by user-imported `.zip` 3D pets.
  */
 export function getAllSpeciesOrder(): SpeciesId[] {
-  const customIds = animalRegistry.listIds().filter((id) => !(id in COAT_META_MAP));
-  return [...COAT_ORDER, ...customIds];
+  const customIds = animalRegistry
+    .listIds()
+    .filter((id) => !(id in COAT_META_MAP) && id !== MALIKETH_SPECIES_ID);
+  return [...BUILTIN_PET_ORDER, ...customIds];
 }
 
 export function listAllAnimalSummaries(): AnimalRegistrySummary[] {
@@ -245,25 +267,53 @@ export function listAllAnimalSummaries(): AnimalRegistrySummary[] {
     };
   });
 
-  const customs: AnimalRegistrySummary[] = animalRegistry.listLoaded().map((loaded) => ({
-    id: loaded.pack.id,
-    name: loaded.pack.manifest.name,
-    shortName: loaded.pack.manifest.shortName,
-    author: loaded.pack.manifest.author,
-    description: loaded.pack.manifest.description,
-    kind: loaded.pack.manifest.kind,
-    source: loaded.pack.source,
-    report: loaded.pack.report,
-    filename: loaded.pack.filename,
-  }));
+  const malikethLoaded = animalRegistry.get(MALIKETH_SPECIES_ID);
+  const malikethSummary: AnimalRegistrySummary = malikethLoaded
+    ? {
+        id: malikethLoaded.pack.id,
+        name: malikethLoaded.pack.manifest.name,
+        shortName: malikethLoaded.pack.manifest.shortName,
+        author: malikethLoaded.pack.manifest.author,
+        description: malikethLoaded.pack.manifest.description,
+        kind: malikethLoaded.pack.manifest.kind,
+        source: 'bundled',
+        report: malikethLoaded.pack.report,
+        filename: malikethLoaded.pack.filename,
+      }
+    : {
+        id: MALIKETH_SPECIES_ID,
+        name: MALIKETH_META.label,
+        shortName: MALIKETH_META.shortName,
+        author: MALIKETH_META.author,
+        description: MALIKETH_META.description,
+        kind: 'rig3d',
+        source: 'bundled',
+        filename: 'maliketh-black-blade.zip',
+      };
 
-  return [...builtins, ...customs];
+  const imported: AnimalRegistrySummary[] = animalRegistry
+    .listLoaded()
+    .filter((l) => l.pack.id !== MALIKETH_SPECIES_ID)
+    .map((loaded) => ({
+      id: loaded.pack.id,
+      name: loaded.pack.manifest.name,
+      shortName: loaded.pack.manifest.shortName,
+      author: loaded.pack.manifest.author,
+      description: loaded.pack.manifest.description,
+      kind: loaded.pack.manifest.kind,
+      source: loaded.pack.source,
+      report: loaded.pack.report,
+      filename: loaded.pack.filename,
+    }));
+
+  return [...builtins, malikethSummary, ...imported];
 }
 
 export function normalizeSpeciesId(id: string | undefined, preservePendingCustom = true): SpeciesId {
   if (!id || !id.trim()) return 'black-cat';
   const trimmed = id.trim();
   if (trimmed in COAT_META_MAP) return trimmed as BuiltInSpeciesId;
+  if (trimmed === MALIKETH_SPECIES_ID) return MALIKETH_SPECIES_ID;
   if (trimmed in LEGACY_SPECIES_ALIAS) return LEGACY_SPECIES_ALIAS[trimmed];
   if (animalRegistry.has(trimmed)) return trimmed;
   if (preservePendingCustom && /^[a-z0-9\u4e00-\u9fff_-]{2,48}$/i.test(trimmed)) {
@@ -277,9 +327,10 @@ export function getCustomAnimalPack(id: string | undefined): LoadedAnimalPack | 
   return animalRegistry.get(id);
 }
 
-export function isSpriteAnimal(id: string | undefined): boolean {
+export function isRig3DAnimal(id: string | undefined): boolean {
+  if (id === MALIKETH_SPECIES_ID) return true;
   const loaded = getCustomAnimalPack(id);
-  return Boolean(loaded && loaded.pack.manifest.kind === 'sprite');
+  return Boolean(loaded && loaded.pack.manifest.kind === 'rig3d');
 }
 
 export function getCoatMeta(id: string | undefined): CoatMeta {
@@ -302,6 +353,9 @@ export function getCoatMeta(id: string | undefined): CoatMeta {
       author: m.author,
       spec: m.coat ?? CatRig.COATS.black,
     };
+  }
+  if (norm === MALIKETH_SPECIES_ID) {
+    return MALIKETH_META;
   }
   return COAT_META_MAP['black-cat'];
 }
@@ -329,7 +383,7 @@ function luminance(hex: string): number {
 export function resolveCoatKey(species: string | undefined, custom?: CustomColors): string {
   const loaded = getCustomAnimalPack(species);
   if (loaded) {
-    if (loaded.pack.manifest.kind === 'sprite') {
+    if (loaded.pack.manifest.kind === 'rig3d') {
       return loaded.pack.id;
     }
     if (loaded.pack.manifest.coat && !custom?.enabled) {
@@ -339,7 +393,7 @@ export function resolveCoatKey(species: string | undefined, custom?: CustomColor
   }
 
   const meta = getCoatMeta(species);
-  if (!custom || !custom.enabled) return meta.coatKey;
+  if (meta.kind === 'rig3d' || !custom || !custom.enabled) return meta.coatKey;
 
   const isDark = luminance(custom.primary) < 0.25;
   const hasStripe = custom.secondary.toLowerCase() !== custom.primary.toLowerCase();
@@ -366,15 +420,17 @@ export function getActiveCoatKey(cfg: Pick<PetConfig, 'species' | 'customColors'
   return resolveCoatKey(cfg.species, cfg.customColors);
 }
 
-export interface PetDrawOptions extends SpriteDrawOptions {
+export interface PetDrawOptions extends Rig3DDrawOptions {
   species?: SpeciesId;
   customColors?: CustomColors;
+  coat?: string;
 }
 
 /**
- * Unified pet renderer: renders either a multi-view custom sprite animal pack
- * (such as Maliketh the Black Blade or any user-imported `.zip` pet) or the
- * 3D isometric SDF procedural cat rig.
+ * Unified 3D pet renderer:
+ * - For `rig3d` 3D skeletal models (Maliketh the Black Blade + user/AI imported 3D `.zip` / `.obj` / `.glb` pets):
+ *   renders via the true 3D cel-shaded skeletal renderer (`drawRig3DAnimal`).
+ * - For built-in 3D cats and custom coat packs: renders via `CatRig.draw`.
  */
 export function drawPet(
   ctx: CanvasRenderingContext2D,
@@ -383,9 +439,28 @@ export function drawPet(
 ): CatSkeleton {
   const speciesId = opts.species ?? opts.coat;
   const customPack = getCustomAnimalPack(speciesId);
-  if (customPack && customPack.pack.manifest.kind === 'sprite' && customPack.sprites.size > 0) {
-    const sk = drawSpriteAnimal(ctx, customPack, pose, opts, (p) => CatRig.solve(p));
-    return sk ?? CatRig.solve(pose);
+  if (customPack && customPack.pack.manifest.kind === 'rig3d' && customPack.pack.manifest.rig3d) {
+    return drawRig3DAnimal(
+      ctx,
+      customPack.pack.manifest.rig3d,
+      customPack.meshes,
+      pose,
+      opts,
+      (p) => CatRig.solve(p),
+      (c, p, o, sk) => CatRig.drawFx(c, p, o, sk)
+    );
+  }
+
+  if (speciesId === MALIKETH_SPECIES_ID) {
+    return drawRig3DAnimal(
+      ctx,
+      MALIKETH_3D_MODEL,
+      new Map(),
+      pose,
+      opts,
+      (p) => CatRig.solve(p),
+      (c, p, o, sk) => CatRig.drawFx(c, p, o, sk)
+    );
   }
 
   const coatKey = opts.species
@@ -397,17 +472,35 @@ export function drawPet(
 }
 
 /**
- * Renders a circular close-up avatar of any CatRig coat matching the header badges
- * on cat-cursor-xi.vercel.app.
+ * Renders a circular live-3D close-up portrait avatar of any built-in or imported 3D pet.
  */
 export function renderCoatAvatar(
   ctx: CanvasRenderingContext2D,
   size: number,
   coatKey: string
 ): void {
-  const spritePack = getCustomAnimalPack(coatKey);
-  if (spritePack && spritePack.pack.manifest.kind === 'sprite' && spritePack.sprites.size > 0) {
-    renderSpriteAvatar(ctx, size, spritePack);
+  const rigPack = getCustomAnimalPack(coatKey);
+  if (rigPack && rigPack.pack.manifest.kind === 'rig3d' && rigPack.pack.manifest.rig3d) {
+    renderRig3DAvatar(
+      ctx,
+      size,
+      rigPack.pack.manifest.rig3d,
+      rigPack.meshes,
+      CatClips.clips.sit.pose(0.08),
+      (p) => CatRig.solve(p)
+    );
+    return;
+  }
+
+  if (coatKey === MALIKETH_SPECIES_ID) {
+    renderRig3DAvatar(
+      ctx,
+      size,
+      MALIKETH_3D_MODEL,
+      new Map(),
+      CatClips.clips.sit.pose(0.08),
+      (p) => CatRig.solve(p)
+    );
     return;
   }
 

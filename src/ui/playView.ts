@@ -314,7 +314,9 @@ export class PlayView {
     const volLevel = clamp(cfg.volume, 0, 1);
     const volBucket = volLevel <= 0.01 ? '0' : volLevel > 0.5 ? '2' : '1';
     const loadedPack = animalRegistry.get(cfg.species);
-    const packStamp = loadedPack ? `${loadedPack.pack.id}:${loadedPack.sprites.size}` : '';
+    const packStamp = loadedPack
+      ? `${loadedPack.pack.id}:${loadedPack.pack.report.partCount}:${loadedPack.meshes.size}`
+      : '';
     const staticKey = `${cfg.species}:${coatKey}:${packStamp}:${volBucket}:${cfg.customColors.enabled ? cfg.customColors.primary + cfg.customColors.secondary + cfg.customColors.eye : ''}`;
 
     const fullRedraw = staticKey !== this.lastStaticKey;

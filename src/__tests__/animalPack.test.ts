@@ -5,35 +5,95 @@ import { strToU8, zipSync } from 'fflate';
 import {
   AnimalPackError,
   buildAnimalZip,
+  createMaliketh3DZip,
   createStarterTemplateZip,
   parseAnimalZip,
   type AnimalPackManifest,
 } from '../engine/animalPack';
 import {
   animalRegistry,
+  BUILTIN_PET_ORDER,
   CatClips,
   CatRig,
   getAllSpeciesOrder,
+  MALIKETH_SPECIES_ID,
   resolveCoatKey,
 } from '../engine/catRuntime';
-import { inferClipFromPose, selectDirectionalView } from '../engine/spriteRenderer';
+import { inferRig3DState } from '../engine/rig3dRenderer';
 import { createCursorXIIPublicApi } from '../engine/publicApi';
 
-const TINY_PNG = new Uint8Array([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
-  0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-  0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
-  0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
-  0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
-  0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-]);
+/** Build a genuine minimal valid binary glTF 2.0 (.glb) single-triangle 3D mesh for testing. */
+function makeMinimalGlb(nodeName: string, rgba: [number, number, number, number]): Uint8Array {
+  const positions = new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]);
+  const indices = new Uint16Array([0, 1, 2, 0]); // padded to 4-byte boundary (8 bytes)
+  const binLen = positions.byteLength + indices.byteLength; // 36 + 8 = 44
+  const bin = new Uint8Array(binLen);
+  bin.set(new Uint8Array(positions.buffer), 0);
+  bin.set(new Uint8Array(indices.buffer), positions.byteLength);
+
+  const gltfJson = {
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ name: nodeName, mesh: 0 }],
+    materials: [{ name: 'mat0', pbrMetallicRoughness: { baseColorFactor: rgba } }],
+    meshes: [
+      {
+        name: nodeName,
+        primitives: [{ attributes: { POSITION: 0 }, indices: 1, material: 0, mode: 4 }],
+      },
+    ],
+    buffers: [{ byteLength: binLen }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: positions.byteLength },
+      { buffer: 0, byteOffset: positions.byteLength, byteLength: 6 },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
+      { bufferView: 1, componentType: 5123, count: 3, type: 'SCALAR' },
+    ],
+  };
+
+  const jsonRaw = strToU8(JSON.stringify(gltfJson));
+  const jsonPad = (4 - (jsonRaw.byteLength % 4)) % 4;
+  const jsonChunkLen = jsonRaw.byteLength + jsonPad;
+  const totalLen = 12 + 8 + jsonChunkLen + 8 + binLen;
+  const out = new Uint8Array(totalLen);
+  const dv = new DataView(out.buffer);
+
+  // Header
+  dv.setUint32(0, 0x46546c67, true); // 'glTF'
+  dv.setUint32(4, 2, true);
+  dv.setUint32(8, totalLen, true);
+  // JSON chunk
+  dv.setUint32(12, jsonChunkLen, true);
+  dv.setUint32(16, 0x4e4f534a, true); // 'JSON'
+  out.set(jsonRaw, 20);
+  for (let i = 0; i < jsonPad; i++) out[20 + jsonRaw.byteLength + i] = 0x20;
+  // BIN chunk
+  const binOff = 20 + jsonChunkLen;
+  dv.setUint32(binOff, binLen, true);
+  dv.setUint32(binOff + 4, 0x004e4942, true); // 'BIN\0'
+  out.set(bin, binOff + 8);
+  return out;
+}
 
 afterEach(() => {
   animalRegistry.clearImportedForTest();
 });
 
-describe('Open Custom Animal ZIP Pack parser & auto-discovery', () => {
-  it('parses the bundled Maliketh the Black Blade .zip pack cleanly with zero warnings', async () => {
+describe('Open Custom 3D Animal ZIP Pack parser, 3D Maliketh, & OBJ/GLB loaders', () => {
+  it('registers all 8 built-in 3D pets synchronously including 3D Maliketh', () => {
+    expect(BUILTIN_PET_ORDER).toHaveLength(8);
+    expect(BUILTIN_PET_ORDER).toContain(MALIKETH_SPECIES_ID);
+    const order = getAllSpeciesOrder();
+    expect(order.slice(0, 8)).toEqual(BUILTIN_PET_ORDER);
+    const loadedMaliketh = animalRegistry.get(MALIKETH_SPECIES_ID);
+    expect(loadedMaliketh).toBeDefined();
+    expect(loadedMaliketh?.pack.manifest.kind).toBe('rig3d');
+  });
+
+  it('parses the bundled 3D Maliketh .zip pack cleanly with back-slung Black Blade and zero warnings', () => {
     const zipPath = resolve(process.cwd(), 'public/animals/maliketh-black-blade.zip');
     const bytes = new Uint8Array(readFileSync(zipPath));
     const parsed = parseAnimalZip(bytes, {
@@ -42,96 +102,79 @@ describe('Open Custom Animal ZIP Pack parser & auto-discovery', () => {
     });
 
     expect(parsed.id).toBe('maliketh-black-blade');
-    expect(parsed.manifest.kind).toBe('sprite');
+    expect(parsed.manifest.kind).toBe('rig3d');
+    expect(parsed.manifest.name).toContain('玛利喀斯');
     expect(parsed.manifest.name).toContain('黑剑大狗狗');
-    expect(parsed.manifest.speech).toEqual({ loud: 'AWOO!', soft: 'WOOF' });
     expect(parsed.manifest.audio?.preset).toBe('wolf');
-    expect(parsed.manifest.fxTheme?.style).toBe('destined-death');
-    expect(parsed.manifest.props?.weapon).toBe('sprites/blade.png');
+    expect(parsed.manifest.rig3d?.face?.speech).toEqual({ loud: 'AWOO!', soft: 'WOOF' });
+    expect(parsed.manifest.rig3d?.fxTheme?.style).toBe('destined-death');
+    expect(parsed.manifest.rig3d?.weapon?.defaultMount).toBe('back');
+    expect(parsed.manifest.rig3d?.weapon?.drawOnAttack).toBe(true);
+    expect(parsed.manifest.rig3d?.weapon?.dropOnStates).toEqual(['sleep', 'lieDown', 'spinFall']);
+    expect(parsed.manifest.rig3d?.skeleton.tailStyle).toBe('tied-plume');
+    expect(parsed.files['AI_PROMPT.md']).toBeDefined();
     expect(parsed.report.mode).toBe('manifest');
     expect(parsed.report.warnings).toHaveLength(0);
-    expect(parsed.report.clipCount).toBe(16);
-    expect(parsed.files['avatar.png']).toBeDefined();
-    expect(parsed.files['sprites/idle.png']).toBeDefined();
-    expect(parsed.files['sprites/back.png']).toBeDefined();
-    expect(parsed.files['sprites/walk.png']).toBeDefined();
-    expect(parsed.files['sprites/walk_2.png']).toBeDefined();
-    expect(parsed.files['sprites/run.png']).toBeDefined();
-    expect(parsed.files['sprites/run_2.png']).toBeDefined();
-    expect(parsed.files['sprites/sit.png']).toBeDefined();
-    expect(parsed.files['sprites/sleep.png']).toBeDefined();
-    expect(parsed.files['sprites/roll.png']).toBeDefined();
-    expect(parsed.files['sprites/slash.png']).toBeDefined();
-    expect(parsed.files['sprites/rune_paw.png']).toBeDefined();
-    expect(parsed.files['sprites/slam.png']).toBeDefined();
-    expect(parsed.files['sprites/howl.png']).toBeDefined();
-    expect(parsed.files['sprites/happy.png']).toBeDefined();
-    expect(parsed.files['sprites/dizzy.png']).toBeDefined();
-    expect(parsed.files['sprites/blade.png']).toBeDefined();
+    expect(parsed.report.partCount).toBeGreaterThanOrEqual(20);
+    expect(parsed.report.triangleCount).toBeGreaterThan(200);
 
-    // Verify 8-way directional selection & automatic horizontal mirroring
-    const loaded = await animalRegistry.registerParsedPack(parsed, { persist: false });
-    const leftView = selectDirectionalView(loaded, 'walk', -Math.PI * 0.5);
-    const rightView = selectDirectionalView(loaded, 'walk', Math.PI * 0.5);
-    const backRightView = selectDirectionalView(loaded, 'walk', Math.PI * 0.75);
-    const backLeftView = selectDirectionalView(loaded, 'walk', -Math.PI * 0.75);
-
-    expect(leftView?.spec.frames[0]).toBe('sprites/walk.png');
-    expect(leftView?.flipX).toBe(false);
-    expect(rightView?.spec.frames[0]).toBe('sprites/walk.png');
-    expect(rightView?.flipX).toBe(true);
-    expect(backRightView?.spec.frames[0]).toBe('sprites/back.png');
-    expect(backRightView?.flipX).toBe(false);
-    expect(backLeftView?.spec.frames[0]).toBe('sprites/back.png');
-    expect(backLeftView?.flipX).toBe(true);
+    // Matches createMaliketh3DZip() spec cleanly
+    const fresh = parseAnimalZip(createMaliketh3DZip());
+    expect(fresh.id).toBe(parsed.id);
+    expect(fresh.report.partCount).toBe(parsed.report.partCount);
   });
 
-  it('auto-discovers sprites, directions, sprite sheets, and audio from a zero-manifest ZIP with nested folder & macOS metadata', () => {
+  it('auto-discovers external .obj + .mtl and binary .glb 3D meshes in zero-manifest ZIPs and binds bones', () => {
+    const objText = [
+      'mtllib fox.mtl',
+      'o head_mask',
+      'usemtl red_gold',
+      'v 0 0 0',
+      'v 12 0 0',
+      'v 12 12 0',
+      'v 0 12 0',
+      'f 1 2 3 4',
+    ].join('\n');
+    const mtlText = 'newmtl red_gold\nKd 0.85 0.25 0.2\n';
+    const glbSword = makeMinimalGlb('weapon_blade', [0.9, 0.72, 0.24, 1.0]);
+
     const rawZip = zipSync({
-      '__MACOSX/shiba/._idle.png': strToU8('junk'),
-      'shiba/.DS_Store': strToU8('junk'),
-      'shiba/avatar.png': TINY_PNG,
-      'shiba/idle_front_left.png': TINY_PNG,
-      'shiba/walk_left_1.png': TINY_PNG,
-      'shiba/walk_left_2.png': TINY_PNG,
-      'shiba/run_4x1.png': TINY_PNG,
-      'shiba/sit.png': TINY_PNG,
-      'shiba/sleep.png': TINY_PNG,
-      'shiba/back_right.png': TINY_PNG,
-      'shiba/slash.png': TINY_PNG,
-      'shiba/sounds/bark1.wav': strToU8('RIFFWAVE'),
+      '__MACOSX/fox/._head.obj': strToU8('junk'),
+      'fox/.DS_Store': strToU8('junk'),
+      'fox/head.obj': strToU8(objText),
+      'fox/fox.mtl': strToU8(mtlText),
+      'fox/sword.glb': glbSword,
+      'fox/sounds/bark1.wav': strToU8('RIFFWAVE'),
     });
 
-    const parsed = parseAnimalZip(rawZip, { filename: 'my-shiba.zip' });
+    const parsed = parseAnimalZip(rawZip, { filename: 'my-3d-fox.zip' });
     expect(parsed.report.mode).toBe('auto-discovered');
-    expect(parsed.id).toBe('shiba');
-    expect(parsed.manifest.avatar).toBe('avatar.png');
-    expect(parsed.manifest.clips?.walk?.views.left?.frames).toEqual([
-      'walk_left_1.png',
-      'walk_left_2.png',
-    ]);
-    expect(parsed.manifest.clips?.run?.views.frontLeft?.sheet).toEqual({
-      file: 'run_4x1.png',
-      cols: 4,
-      rows: 1,
-    });
-    expect(parsed.manifest.clips?.pawLeft?.views.frontLeft?.frames).toEqual(['slash.png']);
-    expect(parsed.manifest.views?.backRight?.frames).toEqual(['back_right.png']);
+    expect(parsed.manifest.kind).toBe('rig3d');
+    expect(parsed.id).toBe('fox');
+    expect(parsed.report.meshFileCount).toBe(2);
+    expect(parsed.report.triangleCount).toBe(3); // 2 tris from quad OBJ + 1 tri from GLB
+    expect(parsed.manifest.rig3d?.parts.some((p) => p.type === 'meshFile' && p.bone === 'head')).toBe(true);
+    expect(parsed.manifest.rig3d?.weapon?.parts.some((p) => p.type === 'meshFile' && p.bone === 'weapon')).toBe(true);
+    expect(parsed.meshes.get('head.obj')?.[0].materials[0].fill).toBe('#d94033');
+    expect(parsed.meshes.get('sword.glb')?.[0].materials[0].fill).toBe('#e6b83d');
     expect(parsed.manifest.audio?.clips?.meow1).toBe('sounds/bark1.wav');
     expect(parsed.report.soundCount).toBe(1);
   });
 
-  it('supports procedural 3D coat packs, template ZIP round-trip, and window.CursorXII public API lifecycle', async () => {
-    // 1. Starter template round-trip
+  it('supports starter 3D template round-trip, procedural 3D coats, and window.CursorXII v2 API + AI prompt', async () => {
+    // 1. Starter 3D template (procedural rig3d + external crown.obj + AI_PROMPT.md)
     const tplZip = createStarterTemplateZip();
     const tplParsed = parseAnimalZip(tplZip, { filename: 'template.zip' });
-    expect(tplParsed.id).toBe('starter-shiba-template');
+    expect(tplParsed.id).toBe('starter-shiba-knight');
+    expect(tplParsed.manifest.kind).toBe('rig3d');
+    expect(tplParsed.report.meshFileCount).toBe(1);
+    expect(tplParsed.files['AI_PROMPT.md']).toBeDefined();
     expect(tplParsed.report.warnings).toHaveLength(0);
 
-    // 2. Custom procedural coat ZIP
+    // 2. Custom procedural 3D coat ZIP
     const coatManifest: AnimalPackManifest = {
       format: 'cursor-xii-animal',
-      version: 1,
+      version: 2,
       id: 'golden-wolf-coat',
       name: 'Golden Wolf Coat',
       shortName: 'Golden Wolf',
@@ -160,6 +203,9 @@ describe('Open Custom Animal ZIP Pack parser & auto-discovery', () => {
       },
     });
 
+    expect(api.getAiPrompt()).toContain('cursor-xii-animal');
+    expect(api.getAiPrompt()).toContain('rig3d');
+
     const imported = await api.importAnimalZip(coatZip, { filename: 'golden-wolf.zip' });
     expect(imported.id).toBe('golden-wolf-coat');
     expect(selected).toBe('golden-wolf-coat');
@@ -174,11 +220,11 @@ describe('Open Custom Animal ZIP Pack parser & auto-discovery', () => {
     expect(api.getAnimal('golden-wolf-coat')).toBeNull();
   });
 
-  it('rejects non-ZIP inputs, empty archives, and path-traversal entries safely', () => {
+  it('rejects non-ZIP inputs, path-traversal entries, broken JSON, and legacy 2D sprite packs safely', () => {
     expect(() => parseAnimalZip(strToU8('not a zip file at all'))).toThrow(AnimalPackError);
 
     const traversalZip = zipSync({
-      '../escape.png': TINY_PNG,
+      '../escape.obj': strToU8('v 0 0 0'),
     });
     expect(() => parseAnimalZip(traversalZip)).toThrow(AnimalPackError);
 
@@ -186,15 +232,20 @@ describe('Open Custom Animal ZIP Pack parser & auto-discovery', () => {
       'manifest.json': strToU8('{ broken json'),
     });
     expect(() => parseAnimalZip(badJsonZip)).toThrow(AnimalPackError);
+
+    const legacy2dZip = zipSync({
+      'manifest.json': strToU8(JSON.stringify({ id: 'old', name: 'Old 2D', kind: 'sprite' })),
+    });
+    expect(() => parseAnimalZip(legacy2dZip)).toThrow(AnimalPackError);
   });
 
-  it('infers core animation clips accurately from live CatClips poses', () => {
-    expect(inferClipFromPose(CatClips.clips.sleep.pose(0.4))).toBe('sleep');
-    expect(inferClipFromPose(CatClips.clips.loading.pose(0.3))).toBe('loading');
-    expect(inferClipFromPose(CatClips.clips.spinFall.pose(0.5))).toBe('spinFall');
-    expect(inferClipFromPose(CatClips.clips.purr360.pose(0.4))).toBe('purr360');
-    expect(inferClipFromPose(CatClips.clips.sit.pose(0.2))).toBe('sit');
-    expect(inferClipFromPose(CatClips.clips.roll.pose(0.5))).toBe('roll');
-    expect(inferClipFromPose(CatClips.clips.meow.pose(0.4))).toBe('meow');
+  it('infers core animation states accurately from live 3D CatClips poses', () => {
+    expect(inferRig3DState(CatClips.clips.sleep.pose(0.4))).toBe('sleep');
+    expect(inferRig3DState(CatClips.clips.loading.pose(0.3))).toBe('loading');
+    expect(inferRig3DState(CatClips.clips.spinFall.pose(0.5))).toBe('spinFall');
+    expect(inferRig3DState(CatClips.clips.purr360.pose(0.4))).toBe('purr360');
+    expect(inferRig3DState(CatClips.clips.sit.pose(0.2))).toBe('sit');
+    expect(inferRig3DState(CatClips.clips.roll.pose(0.5))).toBe('roll');
+    expect(inferRig3DState(CatClips.clips.meow.pose(0.4))).toBe('meow');
   });
 });

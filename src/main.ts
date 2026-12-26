@@ -19,6 +19,7 @@ import { HeaderController } from './ui/header';
 import { DesktopFileLayer } from './ui/desktopFile';
 import { PlayView } from './ui/playView';
 import { SpriteSheetView } from './ui/sheetView';
+import { PetsView } from './ui/petsView';
 import { DesktopView } from './ui/desktopView';
 import { SquareView } from './ui/squareView';
 import {
@@ -30,7 +31,7 @@ import {
   triggerNativePauseToggle,
 } from './ui/tauriBridge';
 
-type AppView = 'play' | 'sheet' | 'desktop' | 'square';
+type AppView = 'play' | 'sheet' | 'pets' | 'desktop' | 'square';
 
 const TAU = Math.PI * 2;
 const SE = Math.sin(CatRig.ELEVATION);
@@ -81,6 +82,7 @@ const navPills = document.querySelectorAll<HTMLAnchorElement>('#main-nav .nav-pi
 const viewEls: Record<AppView, HTMLElement> = {
   play: document.getElementById('view-play') as HTMLElement,
   sheet: document.getElementById('view-sheet') as HTMLElement,
+  pets: document.getElementById('view-pets') as HTMLElement,
   desktop: document.getElementById('view-desktop') as HTMLElement,
   square: document.getElementById('view-square') as HTMLElement,
 };
@@ -302,15 +304,21 @@ async function handleImportZipFile(file: File) {
   try {
     const res = await publicApi.importAnimalZip(file, { select: true });
     const r = res.report;
-    const modeLabel = r.mode === 'manifest' ? 'Manifest' : '自动解析';
-    const msg = `已导入「${res.name}」（${modeLabel}：${r.clipCount || 1} 动作 / ${r.viewCount || 1} 视图）`;
+    const modeLabel = r.mode === 'manifest' ? '3D 模型清单' : '自动解析 3D 网格';
+    const detail =
+      res.kind === 'rig3d'
+        ? `${r.partCount} 部件 / ${r.triangleCount} 三角面${r.meshFileCount > 0 ? ` / ${r.meshFileCount} 网格文件` : ''}`
+        : '3D 涂装';
+    const msg = `已导入 3D 宠物「${res.name}」（${modeLabel}：${detail}）`;
     showToast(msg, false);
     desktopView.setImportStatus(true, msg);
+    petsView.setImportStatus(true, msg);
     return { ok: true, message: msg, report: r };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : '导入 .zip 动物包失败';
+    const msg = err instanceof Error ? err.message : '导入 3D .zip 宠物包失败';
     showToast(msg, true);
     desktopView.setImportStatus(false, msg);
+    petsView.setImportStatus(false, msg);
     return { ok: false, message: msg };
   }
 }
@@ -391,6 +399,29 @@ const playView = new PlayView({
 
 const sheetView = new SpriteSheetView();
 
+const petsView = new PetsView({
+  onSelectSpecies: (species: SpeciesId) => {
+    audio.swapCoat();
+    applyConfigPatch({ species });
+  },
+  onGoPlay: () => {
+    window.location.hash = '#play';
+  },
+  onImportZipFile: (file) => handleImportZipFile(file),
+  onExportAnimalZip: (id) => {
+    publicApi.downloadAnimalZip(id);
+  },
+  onDownloadTemplateZip: () => {
+    publicApi.downloadTemplateZip();
+  },
+  onRemoveAnimal: async (id) => {
+    const removed = await publicApi.removeAnimal(id);
+    if (removed) {
+      showToast('已移除自定义动物包', false);
+    }
+  },
+});
+
 const desktopView = new DesktopView({
   onConfigChange: (patch) => applyConfigPatch(patch),
   onCustomColorChange: (patch) => applyCustomColorPatch(patch),
@@ -440,6 +471,8 @@ function onConfigUpdated(syncNative: boolean): void {
   sheetView.markDirty();
   if (currentView === 'desktop') {
     desktopView.sync(config);
+  } else if (currentView === 'pets') {
+    petsView.sync(config);
   }
   const isLiveCursor = currentView === 'play' || currentView === 'sheet' || currentView === 'square';
   document.documentElement.classList.toggle('live', isLiveCursor && !config.paused);
@@ -451,6 +484,7 @@ function onConfigUpdated(syncNative: boolean): void {
 function resolveRouteFromHash(): AppView {
   const hash = window.location.hash.replace(/^#/, '').toLowerCase();
   if (hash === 'sheet') return 'sheet';
+  if (hash === 'pets' || hash === 'import' || hash === 'custom') return 'pets';
   if (hash === 'desktop' || hash === 'win11') return 'desktop';
   if (hash === 'x' || hash === 'x-sheet' || hash === 'x-mechanism') return 'square';
   return 'play';
@@ -481,6 +515,8 @@ function syncRoute(): void {
 
   if (currentView === 'desktop') {
     desktopView.sync(config);
+  } else if (currentView === 'pets') {
+    petsView.sync(config);
   } else if (currentView === 'square') {
     if (hash === 'x-sheet') squareView.setTab('sheet', config);
     else if (hash === 'x-mechanism') squareView.setTab('mechanism', config);
@@ -628,7 +664,7 @@ window.addEventListener(
     }
 
     if (fileDragging || playView.isVolumeDragging) return;
-    if (currentView === 'desktop') return;
+    if (currentView === 'desktop' || currentView === 'pets') return;
 
     // 2. Touch gestures on Play stage
     if (isTouch) {
@@ -698,7 +734,7 @@ window.addEventListener('pointerdown', (e) => {
     playView.setTouchMode(isTouch);
   }
 
-  if (currentView === 'desktop') return;
+  if (currentView === 'desktop' || currentView === 'pets') return;
   if (isInteractiveUiTarget(e.target)) return;
 
   // Check Yarn Ball hit on Play view:
@@ -923,7 +959,7 @@ function setGlobalDropBanner(visible: boolean): void {
     overlay = document.createElement('div');
     overlay.id = 'global-zip-drop';
     overlay.className = 'global-zip-drop';
-    overlay.innerHTML = `<div class="global-zip-drop-box"><strong>松开导入自定义动物 .zip 压缩包</strong><span>自动解析多视角精灵、动作与自定义音效</span></div>`;
+    overlay.innerHTML = `<div class="global-zip-drop-box"><strong>松开导入自定义 3D 宠物 .zip 压缩包</strong><span>自动解析 rig3d 3D 骨骼模型、.obj/.glb 3D 网格与自定义音效</span></div>`;
     document.body.appendChild(overlay);
   }
   overlay?.classList.toggle('show', visible);
@@ -966,6 +1002,8 @@ animalRegistry.onChange(() => {
   sheetView.markDirty();
   if (currentView === 'desktop') {
     desktopView.sync(config);
+  } else if (currentView === 'pets') {
+    petsView.sync(config);
   } else if (currentView === 'square') {
     squareView.rebuild(config);
   }

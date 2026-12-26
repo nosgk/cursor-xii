@@ -4,44 +4,40 @@ import {
   buildAnimalZip,
   createStarterTemplateZip,
   parseAnimalZip,
+  type AnimalPackKind,
   type AnimalPackParseReport,
   type ParsedAnimalPack,
 } from './animalPack';
-import {
-  animalRegistry,
-  type AnimalRegistrySummary,
-} from './animalStore';
-import {
-  getAllSpeciesOrder,
-  listAllAnimalSummaries,
-} from './catRuntime';
+import { AI_PET_CREATOR_PROMPT } from './aiPetPrompt';
+import { animalRegistry, type AnimalRegistrySummary } from './animalStore';
+import { getAllSpeciesOrder, listAllAnimalSummaries } from './catRuntime';
 
 export interface ImportAnimalResult {
   id: string;
   name: string;
   shortName: string;
-  kind: 'sprite' | 'coat';
+  kind: AnimalPackKind;
   report: AnimalPackParseReport;
 }
 
 export interface CursorXIIPublicApi {
   readonly version: string;
-  /** Import a custom animal from a `.zip` File, Blob, ArrayBuffer, Uint8Array, or URL. */
+  /** Import a custom 3D animal from a `.zip` File, Blob, ArrayBuffer, Uint8Array, or URL. */
   importAnimalZip(
     input: File | Blob | ArrayBuffer | Uint8Array | string,
     options?: { filename?: string; select?: boolean }
   ): Promise<ImportAnimalResult>;
-  /** Parse & validate a `.zip` animal archive without registering it. */
+  /** Parse & validate a `.zip` 3D animal archive without registering it. */
   parseAnimalZip(data: ArrayBuffer | Uint8Array, filename?: string): ParsedAnimalPack;
-  /** Build a `.zip` archive from a manifest and file map. */
+  /** Build a `.zip` archive from a manifest and optional `.obj`/`.mtl`/`.glb`/audio file map. */
   buildAnimalZip: typeof buildAnimalZip;
-  /** Export a bundled or imported custom animal pack back to `.zip` bytes. */
+  /** Export a bundled or imported custom 3D animal pack back to `.zip` bytes. */
   exportAnimalZip(id: string): Uint8Array | null;
-  /** Trigger browser download of a custom animal `.zip` pack. */
+  /** Trigger browser download of a custom 3D animal `.zip` pack. */
   downloadAnimalZip(id: string): boolean;
-  /** Trigger browser download of a starter `.zip` template for creating custom animals. */
+  /** Trigger browser download of the 3D starter `.zip` template (includes AI_PROMPT.md & .obj example). */
   downloadTemplateZip(): void;
-  /** List all built-in, bundled, and imported animals. */
+  /** List all 8 built-in 3D pets plus any user-imported 3D `.zip` pets. */
   listAnimals(): AnimalRegistrySummary[];
   /** Get metadata summary for a single animal by ID. */
   getAnimal(id: string): AnimalRegistrySummary | null;
@@ -51,8 +47,10 @@ export interface CursorXIIPublicApi {
   removeAnimal(id: string): Promise<boolean>;
   /** Subscribe to animal registry updates (import / remove / sync). */
   onAnimalsChanged(listener: (animals: AnimalRegistrySummary[]) => void): () => void;
-  /** Inspect the open `.zip` Animal Pack v1 specification. */
+  /** Inspect the open `.zip` 3D Animal Pack v2 specification. */
   getSchemaInfo(): typeof ANIMAL_PACK_SCHEMA_INFO;
+  /** Return the ready-to-copy AI prompt for generating custom 3D skeletal pets. */
+  getAiPrompt(): string;
 }
 
 function triggerBytesDownload(bytes: Uint8Array, filename: string): void {
@@ -75,7 +73,7 @@ export function createCursorXIIPublicApi(hooks: {
   onAfterRemove?: (removedId: string) => void;
 }): CursorXIIPublicApi {
   const api: CursorXIIPublicApi = {
-    version: '1.1.0',
+    version: '2.0.0',
 
     async importAnimalZip(input, options = {}) {
       const loaded = await animalRegistry.importZip(input, options.filename);
@@ -110,7 +108,7 @@ export function createCursorXIIPublicApi(hooks: {
 
     downloadTemplateZip() {
       const bytes = createStarterTemplateZip();
-      triggerBytesDownload(bytes, 'cursor-xii-animal-template.zip');
+      triggerBytesDownload(bytes, 'cursor-xii-3d-pet-template.zip');
     },
 
     listAnimals() {
@@ -144,6 +142,10 @@ export function createCursorXIIPublicApi(hooks: {
 
     getSchemaInfo() {
       return ANIMAL_PACK_SCHEMA_INFO;
+    },
+
+    getAiPrompt() {
+      return AI_PET_CREATOR_PROMPT;
     },
   };
 

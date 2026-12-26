@@ -210,11 +210,19 @@ html.post {
   display: flex;
   align-items: center;
   gap: 6px;
+  max-width: min(56vw, 560px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+#cats::-webkit-scrollbar {
+  display: none;
 }
 
 .coat-btn {
   width: 44px;
   height: 44px;
+  flex-shrink: 0;
   padding: 0;
   border-radius: 999px;
   border: 2.5px solid transparent;
@@ -1254,6 +1262,56 @@ html.post {
 }
 
 /* ==================== RESPONSIVE ==================== */
+@media (max-width: 1280px) {
+  #topbar {
+    padding: 0 18px;
+    gap: 10px;
+  }
+  .header-right {
+    gap: 8px;
+  }
+  .nav-pill {
+    padding: 0 13px;
+  }
+  #cats {
+    gap: 4px;
+  }
+  .coat-btn {
+    width: 40px;
+    height: 40px;
+  }
+  .coat-btn canvas {
+    width: 34px;
+    height: 34px;
+  }
+}
+
+@media (max-width: 1120px) {
+  .coat-trigger {
+    display: inline-flex;
+  }
+  #cats {
+    display: none;
+    position: absolute;
+    right: 0;
+    top: 52px;
+    z-index: 60;
+    padding: 10px;
+    border-radius: 22px;
+    background: var(--paper);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--line);
+    flex-wrap: wrap;
+    width: 248px;
+    max-width: none;
+    overflow: visible;
+    justify-content: center;
+    touch-action: manipulation;
+  }
+  #cats.open {
+    display: flex;
+  }
+}
+
 @media (max-width: 1080px) {
   #moves {
     width: calc(100% - 8px);
@@ -1291,27 +1349,6 @@ html.post {
 }
 
 @media (max-width: 940px) {
-  .coat-trigger {
-    display: inline-flex;
-  }
-  #cats {
-    display: none;
-    position: absolute;
-    right: 0;
-    top: 52px;
-    z-index: 60;
-    padding: 8px;
-    border-radius: 22px;
-    background: var(--paper);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--line);
-    flex-wrap: wrap;
-    width: 212px;
-    justify-content: center;
-    touch-action: manipulation;
-  }
-  #cats.open {
-    display: flex;
-  }
   #player,
   .desk-hero,
   .desk-grid-2 {
@@ -1319,19 +1356,22 @@ html.post {
   }
 }
 
+@media (max-width: 680px) {
+  .brand-title {
+    display: none;
+  }
+}
+
 @media (max-width: 520px) {
   #topbar {
     height: 60px;
-    padding: 0 8px 0 12px;
-    gap: 8px;
+    padding: 0 8px 0 10px;
+    gap: 6px;
   }
   #view-play {
     min-height: calc(100vh - 60px);
     min-height: calc(100dvh - 60px);
     padding-bottom: max(8px, env(safe-area-inset-bottom));
-  }
-  .brand-title {
-    display: none;
   }
   .header-right {
     gap: 4px;
@@ -1343,13 +1383,17 @@ html.post {
     display: inline;
   }
   .nav-pill {
-    height: 38px;
-    padding: 0 11px;
-    font-size: 13.5px;
+    height: 36px;
+    padding: 0 9px;
+    font-size: 13px;
   }
   .icon-btn {
-    width: 38px;
-    height: 38px;
+    width: 34px;
+    height: 34px;
+  }
+  .coat-trigger {
+    width: 40px;
+    height: 40px;
   }
   .vol-pill {
     left: 14px;
@@ -1357,7 +1401,148 @@ html.post {
   }
 }
 
-/* ==================== CUSTOM ANIMAL PACKS (.zip) UI ==================== */
+/* ==================== CUSTOM ANIMAL PACKS (.zip) & #pets VIEW ==================== */
+#view-pets {
+  width: min(1040px, calc(100% - 56px));
+  margin: 8px auto 48px;
+  gap: 22px;
+}
+
+.builtin-pets-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.pet-card {
+  background: var(--ground);
+  border-radius: 20px;
+  padding: 14px;
+  border: 2px solid transparent;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, transform 130ms ease, box-shadow 140ms ease;
+}
+
+.pet-card:hover {
+  background: #ffffff;
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.06);
+}
+
+.pet-card.featured {
+  background: linear-gradient(155deg, #f3ebec 0%, #eaeaea 100%);
+  border-color: rgba(217, 38, 56, 0.24);
+}
+
+.pet-card.featured:hover {
+  background: linear-gradient(155deg, #fbf4f5 0%, #ffffff 100%);
+  border-color: rgba(217, 38, 56, 0.45);
+}
+
+.pet-card.active {
+  background: #ffffff;
+  border-color: var(--amber);
+  box-shadow: 0 8px 22px rgba(233, 181, 58, 0.22);
+}
+
+.pet-card.featured.active {
+  border-color: #d92638;
+  box-shadow: 0 8px 22px rgba(217, 38, 56, 0.2);
+}
+
+.pet-card-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.pet-card-avatar {
+  width: 58px;
+  height: 58px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.pet-card-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pet-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+#pets-import-card .pill-btn:not(.active),
+#pets-ai-card .pill-btn:not(.active),
+#builtin-pets-card .pill-btn:not(.active) {
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+
+#pets-import-card .desk-card-head .pill-btn:not(.active),
+#pets-ai-card .desk-card-head .pill-btn:not(.active) {
+  background: var(--ground);
+}
+
+#pets-import-card .pill-btn:not(.active):hover,
+#pets-ai-card .pill-btn:not(.active):hover,
+#builtin-pets-card .pill-btn:not(.active):hover {
+  background: var(--dim);
+}
+
+.ai-prompt-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ai-prompt-steps span {
+  background: var(--ground);
+  border-radius: 14px;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.ai-prompt-steps strong {
+  color: var(--ink);
+}
+
+.ai-prompt-steps code {
+  background: var(--paper);
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  color: var(--ink);
+}
+
+.ai-prompt-pre {
+  margin: 0;
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: #1d1c20;
+  color: #f3f1ed;
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .coat-btn.featured-pet {
   box-shadow: inset 0 0 0 1.5px rgba(217, 38, 56, 0.35);
 }
@@ -1441,6 +1626,7 @@ html.post {
   font-size: 13px;
   color: var(--text);
   padding: 8px 4px;
+  line-height: 1.55;
 }
 
 .pack-item {
@@ -1621,13 +1807,40 @@ html.post {
   background: #b91c2c;
 }
 
+@media (max-width: 940px) {
+  .builtin-pets-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ai-prompt-steps {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 680px) {
+  #view-pets,
+  #view-desktop {
+    width: calc(100% - 24px);
+  }
+  .desk-card {
+    padding: 18px 16px;
+    border-radius: 20px;
+  }
+  .desk-card-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
   .pack-item {
     flex-direction: column;
     align-items: flex-start;
   }
   .pack-actions {
     width: 100%;
+  }
+}
+
+@media (max-width: 520px) {
+  .builtin-pets-grid {
+    grid-template-columns: 1fr;
   }
 }
 

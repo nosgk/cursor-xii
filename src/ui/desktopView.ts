@@ -76,10 +76,15 @@ export class DesktopView {
         const r = loaded.pack.report;
         const isActive = cfg.species === loaded.pack.id;
         const isBundled = loaded.pack.source === 'bundled';
-        const badgeText = isBundled ? '内置精选 · Banana 3' : r.mode === 'manifest' ? 'Manifest ZIP' : '自动解析 ZIP';
+        const badgeText = isBundled
+          ? '内置 3D 建模'
+          : r.mode === 'manifest'
+            ? '3D Rig ZIP'
+            : '自动绑骨 3D 网格';
         const stats = [
-          m.kind === 'sprite' ? `${r.clipCount || 1} 动作` : '3D 涂装',
-          m.kind === 'sprite' ? `${r.viewCount || 1} 视图` : null,
+          m.kind === 'rig3d' ? `${r.partCount} 3D 部件` : '3D 涂装',
+          m.kind === 'rig3d' && r.triangleCount > 0 ? `${r.triangleCount} 三角面` : null,
+          r.meshFileCount > 0 ? `${r.meshFileCount} OBJ/GLB` : null,
           r.soundCount > 0 ? `${r.soundCount} 音效` : null,
           formatKb(r.totalBytes),
         ]
@@ -101,7 +106,7 @@ export class DesktopView {
               <button type="button" class="pill-btn ${isActive ? 'active' : ''}" data-pack-select="${escapeHtml(loaded.pack.id)}">
                 ${isActive ? '使用中' : '切换'}
               </button>
-              <button type="button" class="pill-btn" data-pack-export="${escapeHtml(loaded.pack.id)}" title="导出 .zip 压缩包">
+              <button type="button" class="pill-btn" data-pack-export="${escapeHtml(loaded.pack.id)}" title="导出 3D .zip 压缩包">
                 导出 .zip
               </button>
               ${
@@ -121,7 +126,7 @@ export class DesktopView {
     const native = isTauriEnv();
     const meta = getCoatMeta(cfg.species);
     const speedLabel = cfg.followSpeed >= 1.98 ? 'Instant' : `${cfg.followSpeed.toFixed(2)}x`;
-    const isSprite = meta.kind === 'sprite';
+    const isRig3D = meta.kind === 'rig3d';
 
     this.root.innerHTML = `
       <section class="desk-hero">
@@ -146,7 +151,7 @@ export class DesktopView {
           </div>
 
           <div class="desk-actions">
-            <button type="button" class="primary-pill amber" id="desk-btn-meow">${isSprite ? 'Play Voice!' : 'Say MEOW!'}</button>
+            <button type="button" class="primary-pill amber" id="desk-btn-meow">${isRig3D ? 'Play Voice!' : 'Say MEOW!'}</button>
             <button type="button" class="primary-pill" id="desk-btn-pause">${cfg.paused ? 'Resume pet' : 'Pause pet'}</button>
             ${
               native
@@ -159,7 +164,7 @@ export class DesktopView {
         <div class="desk-card desk-preview-box">
           <canvas id="desk-preview-canvas" width="520" height="420"></canvas>
           <div style="text-align:center">
-            <strong style="font-size:16px">${!isSprite && cfg.customColors.enabled ? 'Custom coat' : escapeHtml(meta.label)}</strong>
+            <strong style="font-size:16px">${!isRig3D && cfg.customColors.enabled ? 'Custom coat' : escapeHtml(meta.label)}</strong>
             <div class="desk-sub" style="margin-top:2px">Scale ${cfg.scale.toFixed(2)}x · Speed ${speedLabel} · Gap ${Math.round(cfg.pointerGap)} px</div>
           </div>
         </div>
@@ -168,19 +173,19 @@ export class DesktopView {
       <section class="desk-card" id="custom-animal-card">
         <div class="desk-card-head">
           <div>
-            <h2>自定义动物包 &amp; 开放接口 · Custom Animals (.zip)</h2>
-            <p class="desk-sub">支持导入标准 <code>.zip</code> 动物压缩包（含 <code>manifest.json</code> 或无配置图片文件夹自动解析），支持多视角透明精灵、精灵表切片、自定义音效与 3D 涂装。</p>
+            <h2>内置 8 只 3D 宠物 &amp; 自定义 3D 模型导入（.zip）</h2>
+            <p class="desk-sub">应用已内置 8 只 3D 骨骼宠物（7 只经典 3D 猫咪 + 艾尔登法环 3D 建模「玛利喀斯 · 黑剑大狗狗」），并支持导入任意 <code>.zip</code> 3D 宠物包（<code>rig3d</code> JSON 骨骼建模或外部 <code>.obj</code> / <code>.glb</code> 3D 网格自动绑骨）。</p>
           </div>
           <div class="desk-actions">
-            <button type="button" class="pill-btn" id="btn-download-template">下载模板 .zip</button>
-            <button type="button" class="primary-pill amber" id="btn-import-zip">导入 .zip 动物</button>
+            <button type="button" class="pill-btn" id="btn-download-template">下载 3D 模板 .zip</button>
+            <button type="button" class="primary-pill amber" id="btn-import-zip">导入 3D .zip 宠物</button>
             <input type="file" id="inp-animal-zip" accept=".zip,application/zip,application/x-zip-compressed" style="display:none" />
           </div>
         </div>
 
-        <div class="zip-dropzone" id="zip-dropzone" tabindex="0" role="button" aria-label="拖拽或点击导入 .zip 自定义动物压缩包">
-          <strong>拖拽 .zip 动物压缩包到此处，或点击选择文件</strong>
-          <span>自动解析 <code>manifest.json</code> / <code>sprites/*.png</code>（支持 8 方向与 16 动作自动映射）/ <code>sounds/*</code> 自定义音效</span>
+        <div class="zip-dropzone" id="zip-dropzone" tabindex="0" role="button" aria-label="拖拽或点击导入 .zip 自定义 3D 宠物压缩包">
+          <strong>拖拽 3D 宠物 .zip 压缩包到此处，或点击选择文件</strong>
+          <span>自动解析 <code>manifest.json (kind: "rig3d")</code>、外部 <code>.obj/.mtl</code> 与 <code>.glb</code> 3D 网格以及 <code>sounds/*</code> 音效</span>
         </div>
 
         ${
@@ -197,7 +202,7 @@ export class DesktopView {
           <strong>开放接口 (Open JS &amp; Tauri API)：</strong>
           <code>await window.CursorXII.importAnimalZip(zipFile)</code> ·
           <code>window.CursorXII.parseAnimalZip(uint8Array)</code> ·
-          <code>window.CursorXII.exportAnimalZip(id)</code> ·
+          <code>window.CursorXII.getAiPrompt()</code> ·
           <code>window.CursorXII.listAnimals()</code>
         </div>
       </section>

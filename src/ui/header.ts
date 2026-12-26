@@ -132,8 +132,8 @@ export class HeaderController {
       addBtn.type = 'button';
       addBtn.id = 'btn-import-animal-top';
       addBtn.className = 'coat-btn coat-import-btn';
-      addBtn.title = '导入自定义动物 (.zip)';
-      addBtn.setAttribute('aria-label', '导入自定义动物压缩包 (.zip)');
+      addBtn.title = '导入自定义 3D 宠物 (.zip)';
+      addBtn.setAttribute('aria-label', '导入自定义 3D 宠物压缩包 (.zip)');
       addBtn.innerHTML = IMPORT_PLUS_SVG;
       addBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -164,7 +164,7 @@ export class HeaderController {
 
     const customIdsKey = animalRegistry
       .listLoaded()
-      .map((l) => `${l.pack.id}:${l.sprites.size}`)
+      .map((l) => `${l.pack.id}:${l.pack.report.partCount}:${l.meshes.size}`)
       .join('|');
     const renderKey = `${cfg.species}:${cfg.customColors.enabled}:${cfg.customColors.primary}:${cfg.customColors.secondary}:${cfg.customColors.eye}:${cfg.customColors.accent}:${customIdsKey}`;
     if (renderKey === this.lastRenderKey) return;

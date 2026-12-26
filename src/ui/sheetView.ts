@@ -285,7 +285,9 @@ export class SpriteSheetView {
     }
 
     const loadedPack = animalRegistry.get(cfg.species);
-    const packStamp = loadedPack ? `${loadedPack.pack.id}:${loadedPack.sprites.size}` : '';
+    const packStamp = loadedPack
+      ? `${loadedPack.pack.id}:${loadedPack.pack.report.partCount}:${loadedPack.meshes.size}`
+      : '';
     const spKey = `${cfg.species}:${packStamp}:${JSON.stringify(cfg.customColors)}:${this.showBones}:${this.yaw.toFixed(2)}`;
     if (spKey !== this.lastSpeciesKey) {
       this.lastSpeciesKey = spKey;

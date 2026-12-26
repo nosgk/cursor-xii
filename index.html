@@ -6,13 +6,13 @@
     <title>Cat cursor — Windows 11 Desktop Pet &amp; Playground</title>
     <meta
       name="description"
-      content="A 3D isometric SDF-skinned cat cursor pet for Windows 11 with interactive playground, 16-clip sprite sheet rig inspector, and full desktop overlay."
+      content="Cursor XII — 内置 8 只 3D 骨骼宠物（含艾尔登法环黑剑大狗狗玛利喀斯），支持 .zip 自定义 3D 骨骼与 .obj/.glb 模型导入解析、精灵表检视与 Windows 11 桌面宠物。"
     />
     <meta property="og:type" content="website" />
-    <meta property="og:title" content="Cat cursor — Interactive Playground & Windows 11 Desktop Pet" />
+    <meta property="og:title" content="Cat cursor — 内置 8 只 3D 宠物 &amp; 自定义 3D .zip 桌面宠物游乐场" />
     <meta
       property="og:description"
-      content="Interactive 3D isometric cat cursor playground, 16 skeletal animation clips, touch & mobile gesture support, and Windows 11 transparent desktop pet."
+      content="内置 8 只 3D 骨骼宠物（含 3D 建模黑剑大狗狗玛利喀斯），支持 .zip 压缩包自定义 3D 模型与 .obj/.glb 导入自动绑骨、16 组骨骼动画精灵表与 Windows 11 透明桌面宠物。"
     />
     <link
       rel="icon"
@@ -69,6 +69,10 @@
               <span class="label-full">Sprite sheet</span>
               <span class="label-short">Sprites</span>
             </a>
+            <a href="#pets" class="nav-pill" data-view="pets">
+              <span class="label-full">导入宠物</span>
+              <span class="label-short">导入</span>
+            </a>
             <a href="#desktop" class="nav-pill" data-view="desktop">Win11</a>
           </nav>
 
@@ -87,9 +91,10 @@
               type="button"
               class="coat-trigger"
               aria-expanded="false"
-              aria-label="Choose pet"
+              aria-label="选择内置 8 只宠物或导入自定义宠物"
+              title="内置 8 只宠物 / 导入自定义宠物"
             ></button>
-            <div id="cats" role="radiogroup" aria-label="Choose pet species"></div>
+            <div id="cats" role="radiogroup" aria-label="选择内置 8 只宠物或自定义宠物"></div>
           </div>
         </div>
       </header>
@@ -159,7 +164,10 @@
         <section id="rows" aria-label="All animation sprite strips"></section>
       </main>
 
-      <!-- View 3: Windows 11 Desktop Pet Control Panel -->
+      <!-- View 3: Built-in 8 Pets & Custom Animal ZIP Import Workshop (#pets) -->
+      <main id="view-pets" class="view"></main>
+
+      <!-- View 4: Windows 11 Desktop Pet Control Panel -->
       <main id="view-desktop" class="view"></main>
 
       <!-- View 4: Hidden 1:1 Square Showcase Mode (#x / #x-sheet / #x-mechanism) -->

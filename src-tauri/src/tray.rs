@@ -11,7 +11,7 @@ const SPECIES_MENU: &[(&str, &str)] = &[
     ("species:cream-cat", "Cream tabby"),
     ("species:mocha-cat", "Mocha tabby"),
     ("species:ivory-cat", "Snow cat"),
-    ("species:maliketh-black-blade", "Maliketh · 黑剑大狗狗"),
+    ("species:maliketh-black-blade", "玛利喀斯 · 黑剑大狗狗 (Maliketh)"),
 ];
 
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {

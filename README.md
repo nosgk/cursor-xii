@@ -18,16 +18,18 @@
 - **系统托盘 & 全局快捷键**：Windows 11 托盘右键菜单一键切换角色/开关覆盖层/暂停/退出，支持全局 `Ctrl + Alt + P` 随时暂停与恢复，以及 `HKCU\...\Run` 开机自启。
 
 ### 2. 1:1 Play 游乐场 & Sprite Sheet 3D 骨骼检视器
-- **7 种内置 3D 骨骼猫咪 + 精选「艾尔登法环·黑剑大狗狗（玛利喀斯）」+ 自定义 `.zip` 动物导入系统**：
-  - 内置 7 种 3D SDF 骨骼猫咪与自定义毛色工坊（黑猫 / 橘猫 / 银渐层 / 俄蓝 / 奶油 / 摩卡 / 雪猫）。
-  - **精选宠物「黑剑大狗狗 · 玛利喀斯」（`public/animals/maliketh-black-blade.zip`）**：基于艾尔登法环「黑剑」玛利喀斯风格使用 Banana 3 制作多视角透明精灵（3/4 正面站姿、背面视角、四足行走、命定之死黑红奔跑、黑剑挥斩、死亡卢恩爪击、乖巧端坐、蜷缩打盹、团球翻滚、独立黑剑掉落道具与专属狼嚎音效）。
-- **开放自定义动物 `.zip` 接口**：
-  - 支持直接拖拽 `.zip` 到窗口、点击顶部 `+` 按钮、在 `#desktop` 面板导入/导出/下载模板，或通过开放 JS 接口调用：
+- **内置 8 只 3D 骨骼宠物 + 自定义 3D `.zip` 宠物导入系统**：
+  - **7 只经典 3D 骨骼猫咪**（黑猫 / 橘猫 / 银渐层 / 俄蓝猫 / 奶油猫 / 摩卡猫 / 雪猫，支持自定义毛色工坊）。
+  - **第 8 只内置宠物「玛利喀斯 · 黑剑大狗狗」（3D 骨骼建模，`public/animals/maliketh-black-blade.zip`）**：完全基于项目实时 3D 骨骼系统建模（非 2D 贴图），保留厚实卡通粗描边 + 暖灰粉手绘影质感，包含多层蓬松 3D 白鬃、黑金 V 形战盔与装甲狼耳、波浪金边胸甲与露出的白毛小肚子、飘逸黑金腰摆、菱形护膝腿甲、金环白毛大尾、粉肉垫，以及**默认背在背上的 3D 黑剑**（拍爪攻击时抽出挥斩并释放命定之死黑红剑气，睡觉/仰摔时掉落在旁侧 3D 地面），完整支持 360° 旋转、16 组骨骼动画与 `Show bones` 骨骼透视。
+- **开放自定义 3D 宠物 `.zip` 接口 & AI 建宠提示词**：
+  - 支持两种真 3D 导入格式：
+    1. **程序化 3D 骨骼模型包（`manifest.json`, `kind: "rig3d"`）**：声明式定义 3D 骨骼比例、毛发尖簇、盔甲环、飘带、自定义多边形网格与背负武器；
+    2. **外部 3D 网格包（`.obj + .mtl` 或二进制 glTF 2.0 `.glb`）**：自动解析顶点与材质并按文件/节点名绑定到 3D 骨骼节点。
+  - 可通过顶部 **「导入宠物」(`#pets`)** 页面（内置一键复制 **AI 生成自建 3D 宠物提示词**）、顶部 `+` 按钮、拖拽 `.zip` 到窗口或开放 JS 接口调用：
     - `await window.CursorXII.importAnimalZip(fileOrBytesOrUrl)`
     - `window.CursorXII.parseAnimalZip(uint8Array)`
     - `window.CursorXII.exportAnimalZip(id)` / `window.CursorXII.downloadTemplateZip()`
-    - `window.CursorXII.listAnimals()` / `selectAnimal(id)` / `removeAnimal(id)`
-  - 支持 `manifest.json` 完整配置与**零配置自动解析**（自动识别图片目录/文件名中的 8 方向与 16 动作、精灵表 `colsxrows` 切片、以及 `sounds/` 自定义音效），并支持 Windows 11 Tauri 控制中心与桌面覆盖层跨窗口持久同步。
+    - `window.CursorXII.getAiPrompt()` / `listAnimals()` / `selectAnimal(id)` / `removeAnimal(id)`
 - **Play 游乐场（`#play`）**：可拖拽物理毛线球（Verlet 拖尾毛线）、拟真桌面文件 `meow.txt`（支持拖拽、右键菜单、打开窗口、重命名、压缩 `.zip`、复制、别名、7 色标签、移至废纸篓与恢复）、左侧浮出式音量滑条、底部 11 项实时动态动作栏。
 - **Sprite Sheet 检视器（`#sheet`）**：16 组完整 3D 骨骼动画片段、8 方向罗盘与刻度圆盘、逐帧播放/进度条、`0.25x / 0.5x / 1x` 倍速、`Show bones` 分色 3D 骨骼透视（琥珀脊柱 / 翠绿头耳 / 青蓝左肢 / 珊瑚粉右肢 / 薰衣草紫 12 节样条尾），以及下方 16 条完整可点击精灵带。
 
