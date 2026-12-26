@@ -7,7 +7,14 @@ import {
   renderCoatAvatar,
 } from '../engine/catRuntime';
 import type { AnimalPackParseReport } from '../engine/animalPack';
-import { AI_PET_CREATOR_PROMPT } from '../engine/aiPetPrompt';
+import { getAiPetCreatorPrompt } from '../engine/aiPetPrompt';
+import {
+  getLocale,
+  getLocalizedSpeciesLabel,
+  getLocalizedSpeciesShortName,
+  onLocaleChange,
+  t,
+} from '../i18n';
 
 export interface PetsViewCallbacks {
   onSelectSpecies: (species: SpeciesId) => void;
@@ -52,6 +59,12 @@ export class PetsView {
         this.renderDom(this.lastConfig);
       }
     });
+
+    onLocaleChange(() => {
+      if (this.built && this.lastConfig) {
+        this.renderDom(this.lastConfig);
+      }
+    });
   }
 
   setImportStatus(ok: boolean, text: string): void {
@@ -62,36 +75,40 @@ export class PetsView {
   }
 
   private renderBuiltInGridHtml(cfg: PetConfig): string {
+    const locale = getLocale();
+    const s = t(locale);
+    const p = s.pets;
+
     return BUILTIN_PET_ORDER.map((id, index) => {
       const meta = getCoatMeta(id);
       const isActive = cfg.species === id;
       const isMaliketh = id === MALIKETH_SPECIES_ID;
       const malikethLoaded = isMaliketh ? animalRegistry.get(MALIKETH_SPECIES_ID) : null;
-      const badge = isMaliketh ? '艾尔登法环 · 3D 建模' : '3D 骨骼';
-      const subText = isMaliketh
-        ? '真 3D 骨骼建模 · 背负黑剑 · 命定之死特效'
-        : `内置 #${index + 1} · 3D 投影骨骼模型`;
+      const shortName = getLocalizedSpeciesShortName(id, meta.shortName, locale);
+      const fullLabel = getLocalizedSpeciesLabel(id, meta.label, locale);
+      const badge = isMaliketh ? s.maliketh.badge : p.builtinBadge;
+      const subText = isMaliketh ? s.maliketh.subText : p.builtinSubText(index);
 
       return `
-        <div class="pet-card ${isActive ? 'active' : ''} ${isMaliketh ? 'featured' : ''}" data-pet-card="${escapeHtml(id)}">
+        <div class="pet-card ${isActive ? 'active' : ''} ${isMaliketh ? 'featured' : ''}" data-pet-card="${escapeHtml(id)}" style="--card-index: ${index}">
           <div class="pet-card-top">
             <canvas class="pet-card-avatar" width="112" height="112" data-pet-avatar="${escapeHtml(id)}"></canvas>
             <div class="pet-card-info">
               <div class="pack-title-row">
-                <strong>${escapeHtml(meta.shortName)}</strong>
+                <strong>${escapeHtml(shortName)}</strong>
                 <span class="pack-badge ${isMaliketh ? 'featured' : ''}">${escapeHtml(badge)}</span>
               </div>
-              <div class="pack-desc">${escapeHtml(meta.label)}</div>
+              <div class="pack-desc">${escapeHtml(fullLabel)}</div>
               <div class="pack-meta">${escapeHtml(subText)}</div>
             </div>
           </div>
           <div class="pet-card-actions">
             <button type="button" class="pill-btn ${isActive ? 'active' : ''}" data-pet-use="${escapeHtml(id)}" data-pet-active="${isActive ? '1' : '0'}">
-              ${isActive ? '使用中 · 去互动' : '切换宠物'}
+              ${isActive ? escapeHtml(p.activeGoPlay) : escapeHtml(p.switchPet)}
             </button>
             ${
               isMaliketh && malikethLoaded
-                ? `<button type="button" class="pill-btn" data-pet-export="${escapeHtml(id)}">导出 3D .zip</button>`
+                ? `<button type="button" class="pill-btn" data-pet-export="${escapeHtml(id)}">${escapeHtml(p.export3dZip)}</button>`
                 : ''
             }
           </div>
@@ -101,12 +118,13 @@ export class PetsView {
   }
 
   private renderImportedHtml(cfg: PetConfig): string {
+    const p = t().pets;
     const imported = animalRegistry
       .listLoaded()
       .filter((l) => l.pack.source === 'imported');
 
     if (imported.length === 0) {
-      return `<div class="pack-empty">尚未导入自定义 3D 宠物。可拖入任意 <code>rig3d</code> JSON 3D 骨骼模型包或 <code>.obj / .glb</code> 3D 网格压缩包，也可点击「下载 3D 模板 .zip」立刻试玩，或使用下方 AI 提示词让 AI 帮你生成！</div>`;
+      return `<div class="pack-empty">${p.emptyImported}</div>`;
     }
 
     return imported
@@ -114,12 +132,12 @@ export class PetsView {
         const m = loaded.pack.manifest;
         const r = loaded.pack.report;
         const isActive = cfg.species === loaded.pack.id;
-        const badgeText = r.mode === 'manifest' ? '3D Rig ZIP' : '自动绑骨 3D 网格';
+        const badgeText = r.mode === 'manifest' ? p.badgeRigZip : p.badgeAutoMesh;
         const stats = [
-          m.kind === 'rig3d' ? `${r.partCount} 3D 部件` : '3D 涂装',
-          m.kind === 'rig3d' && r.triangleCount > 0 ? `${r.triangleCount} 三角面` : null,
-          r.meshFileCount > 0 ? `${r.meshFileCount} OBJ/GLB` : null,
-          r.soundCount > 0 ? `${r.soundCount} 音效` : null,
+          m.kind === 'rig3d' ? p.statParts(r.partCount) : p.statCoat,
+          m.kind === 'rig3d' && r.triangleCount > 0 ? p.statTriangles(r.triangleCount) : null,
+          r.meshFileCount > 0 ? p.statMeshes(r.meshFileCount) : null,
+          r.soundCount > 0 ? p.statSounds(r.soundCount) : null,
           formatKb(r.totalBytes),
         ]
           .filter(Boolean)
@@ -138,10 +156,10 @@ export class PetsView {
             </div>
             <div class="pack-actions">
               <button type="button" class="pill-btn ${isActive ? 'active' : ''}" data-pet-use="${escapeHtml(loaded.pack.id)}" data-pet-active="${isActive ? '1' : '0'}">
-                ${isActive ? '使用中 · 去互动' : '切换'}
+                ${isActive ? escapeHtml(p.activeGoPlay) : escapeHtml(p.switchShort)}
               </button>
-              <button type="button" class="pill-btn" data-pet-export="${escapeHtml(loaded.pack.id)}">导出 .zip</button>
-              <button type="button" class="pill-btn pack-del-btn" data-pet-delete="${escapeHtml(loaded.pack.id)}">删除</button>
+              <button type="button" class="pill-btn" data-pet-export="${escapeHtml(loaded.pack.id)}">${escapeHtml(p.exportZip)}</button>
+              <button type="button" class="pill-btn pack-del-btn" data-pet-delete="${escapeHtml(loaded.pack.id)}">${escapeHtml(p.deleteBtn)}</button>
             </div>
           </div>
         `;
@@ -151,27 +169,36 @@ export class PetsView {
 
   private renderDom(cfg: PetConfig): void {
     this.lastConfig = cfg;
+    const locale = getLocale();
+    const p = t(locale).pets;
+    const aiPrompt = getAiPetCreatorPrompt(locale);
     const importedCount = animalRegistry
       .listLoaded()
       .filter((l) => l.pack.source === 'imported').length;
 
     this.root.innerHTML = `
-      <section class="desk-card" id="pets-import-card">
+      <header class="view-intro">
+        <span class="view-eyebrow">${escapeHtml(p.eyebrow)}</span>
+        <h2 class="view-heading">${escapeHtml(p.title)}</h2>
+        <p class="view-subtitle">${escapeHtml(p.subtitle)}</p>
+      </header>
+
+      <section class="desk-card stagger-card" style="--stagger: 0" id="pets-import-card">
         <div class="desk-card-head">
           <div>
-            <h2>导入自定义 3D 宠物（.zip 压缩包）</h2>
-            <p class="desk-sub">与内置 3D 猫咪同源的<strong>真 3D 骨骼建模</strong>导入接口：支持程序化 3D 骨骼模型（<code>manifest.json</code> <code>kind: "rig3d"</code>）与外部 3D 网格（<code>.obj + .mtl</code> / <code>.glb</code> 自动绑骨），导入后自动支持 360° 实时旋转与全部 16 组骨骼动画。</p>
+            <h3>${escapeHtml(p.importTitle)}</h3>
+            <p class="desk-sub">${p.importSub}</p>
           </div>
           <div class="desk-actions">
-            <button type="button" class="pill-btn" id="pets-btn-template">下载 3D 模板 .zip</button>
-            <button type="button" class="primary-pill amber" id="pets-btn-import">选择 .zip 导入 3D 宠物</button>
+            <button type="button" class="pill-btn" id="pets-btn-template">${escapeHtml(p.downloadTemplate)}</button>
+            <button type="button" class="primary-pill amber" id="pets-btn-import">${escapeHtml(p.chooseZip)}</button>
             <input type="file" id="pets-inp-zip" accept=".zip,application/zip,application/x-zip-compressed" style="display:none" />
           </div>
         </div>
 
-        <div class="zip-dropzone" id="pets-dropzone" tabindex="0" role="button" aria-label="拖拽或点击导入 .zip 自定义 3D 宠物压缩包">
-          <strong>拖拽 3D 宠物 .zip 压缩包到此处，或点击选择文件</strong>
-          <span>自动解析 <code>manifest.json (rig3d)</code> / 外部 <code>.obj + .mtl</code> 与 <code>.glb</code> 3D 网格 / <code>sounds/*</code> 音效</span>
+        <div class="zip-dropzone" id="pets-dropzone" tabindex="0" role="button" aria-label="${escapeHtml(p.dropzoneAria)}">
+          <strong>${escapeHtml(p.dropzoneStrong)}</strong>
+          <span>${p.dropzoneSpan}</span>
         </div>
 
         ${
@@ -185,7 +212,7 @@ export class PetsView {
         </div>
 
         <div class="api-hint">
-          <strong>开放接口（Open JS / Tauri API）：</strong>
+          <strong>${escapeHtml(p.apiHintLabel)}</strong>
           <code>await window.CursorXII.importAnimalZip(zipFile)</code> ·
           <code>window.CursorXII.parseAnimalZip(uint8Array)</code> ·
           <code>window.CursorXII.getAiPrompt()</code> ·
@@ -193,36 +220,36 @@ export class PetsView {
         </div>
       </section>
 
-      <section class="desk-card" id="pets-ai-card">
+      <section class="desk-card stagger-card" style="--stagger: 1" id="pets-ai-card">
         <div class="desk-card-head">
           <div>
-            <h2>AI 生成自建 3D 宠物提示词</h2>
-            <p class="desk-sub">一键复制下方提示词发给任意 AI（Gemini / ChatGPT / Claude），在末尾写下你想要的宠物描述，即可生成可直接打包为 <code>.zip</code> 导入的 <code>rig3d</code> 3D 骨骼模型或 Blender <code>.obj / .glb</code> 导出脚本。</p>
+            <h3>${escapeHtml(p.aiTitle)}</h3>
+            <p class="desk-sub">${p.aiSub}</p>
           </div>
           <div class="desk-actions">
-            <button type="button" class="pill-btn" id="pets-btn-toggle-prompt">${this.promptExpanded ? '收起提示词' : '展开查看提示词'}</button>
-            <button type="button" class="primary-pill ${this.copySuccess ? 'amber' : ''}" id="pets-btn-copy-prompt">${this.copySuccess ? '已复制提示词 ✓' : '一键复制 AI 提示词'}</button>
+            <button type="button" class="pill-btn" id="pets-btn-toggle-prompt">${escapeHtml(this.promptExpanded ? p.collapsePrompt : p.expandPrompt)}</button>
+            <button type="button" class="primary-pill ${this.copySuccess ? 'amber' : ''}" id="pets-btn-copy-prompt">${escapeHtml(this.copySuccess ? p.copiedPrompt : p.copyPrompt)}</button>
           </div>
         </div>
 
         ${
           this.promptExpanded
-            ? `<pre class="ai-prompt-pre">${escapeHtml(AI_PET_CREATOR_PROMPT)}</pre>`
+            ? `<pre class="ai-prompt-pre prompt-reveal">${escapeHtml(aiPrompt)}</pre>`
             : `<div class="ai-prompt-steps">
-                <span><strong>1.</strong> 点击「一键复制 AI 提示词」</span>
-                <span><strong>2.</strong> 粘贴给 AI 并把末尾【】改成你想做的 3D 宠物</span>
-                <span><strong>3.</strong> 将 AI 输出的 <code>manifest.json</code>（或 <code>.obj/.glb</code>）压缩成 <code>.zip</code> 拖入上方即可互动</span>
+                <span><strong>1.</strong> ${p.aiStep1}</span>
+                <span><strong>2.</strong> ${p.aiStep2}</span>
+                <span><strong>3.</strong> ${p.aiStep3}</span>
               </div>`
         }
       </section>
 
-      <section class="desk-card" id="builtin-pets-card">
+      <section class="desk-card stagger-card" style="--stagger: 2" id="builtin-pets-card">
         <div class="desk-card-head">
           <div>
-            <h2>内置 8 只宠物${importedCount > 0 ? ` · 已额外导入 ${importedCount} 只` : ''}</h2>
-            <p class="desk-sub">包含 7 只经典 3D 骨骼猫咪与艾尔登法环 3D 骨骼建模「玛利喀斯 · 黑剑大狗狗」，点击任意宠物卡片即可切换并前往游乐场互动。</p>
+            <h3>${escapeHtml(p.builtinTitle(importedCount))}</h3>
+            <p class="desk-sub">${escapeHtml(p.builtinSub)}</p>
           </div>
-          <button type="button" class="primary-pill" id="pets-btn-go-play">返回 Play 互动</button>
+          <button type="button" class="primary-pill" id="pets-btn-go-play">${escapeHtml(p.backToPlay)}</button>
         </div>
 
         <div class="builtin-pets-grid">
@@ -254,12 +281,13 @@ export class PetsView {
   }
 
   private async copyAiPrompt(): Promise<void> {
+    const promptText = getAiPetCreatorPrompt(getLocale());
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(AI_PET_CREATOR_PROMPT);
+        await navigator.clipboard.writeText(promptText);
       } else {
         const ta = document.createElement('textarea');
-        ta.value = AI_PET_CREATOR_PROMPT;
+        ta.value = promptText;
         ta.style.position = 'fixed';
         ta.style.opacity = '0';
         document.body.appendChild(ta);

@@ -22,7 +22,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Figtree:wght@500;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Figtree:wght@500;600;700&family=Noto+Sans+SC:wght@400;500;700&display=swap"
       rel="stylesheet"
     />
   </head>
@@ -55,34 +55,45 @@
     <div id="app">
       <!-- Top Header -->
       <header id="topbar">
-        <a href="#play" class="brand" aria-label="Cat cursor home">
+        <a href="#play" class="brand" id="brand-link" aria-label="猫咪光标首页">
           <svg class="logo-mark" viewBox="0 0 38 34" width="32" height="29" aria-hidden="true">
             <use href="#cat-logo-mark"></use>
           </svg>
-          <h1 class="brand-title">Cat cursor</h1>
+          <h1 class="brand-title" id="brand-title">猫咪光标</h1>
         </a>
 
         <div class="header-right">
-          <nav aria-label="Views" id="main-nav">
-            <a href="#play" class="nav-pill active" data-view="play">Play</a>
+          <nav aria-label="页面导航" id="main-nav">
+            <a href="#play" class="nav-pill active" data-view="play">
+              <span class="nav-label" data-nav-key="play">游乐场</span>
+            </a>
             <a href="#sheet" class="nav-pill" data-view="sheet">
-              <span class="label-full">Sprite sheet</span>
-              <span class="label-short">Sprites</span>
+              <span class="label-full" data-nav-key="sheetFull">精灵表</span>
+              <span class="label-short" data-nav-key="sheetShort">精灵</span>
             </a>
             <a href="#pets" class="nav-pill" data-view="pets">
-              <span class="label-full">导入宠物</span>
-              <span class="label-short">导入</span>
+              <span class="label-full" data-nav-key="petsFull">导入宠物</span>
+              <span class="label-short" data-nav-key="petsShort">宠物</span>
             </a>
-            <a href="#desktop" class="nav-pill" data-view="desktop">Win11</a>
+            <a href="#desktop" class="nav-pill" data-view="desktop">
+              <span class="label-full" data-nav-key="desktopFull">桌面版</span>
+              <span class="label-short" data-nav-key="desktopShort">桌面</span>
+            </a>
           </nav>
+
+          <div class="lang-switch" id="lang-switch" role="group" aria-label="切换界面语言" data-locale="zh">
+            <span class="lang-thumb" aria-hidden="true"></span>
+            <button type="button" class="lang-btn active" data-lang="zh" aria-pressed="true">中文</button>
+            <button type="button" class="lang-btn" data-lang="en" aria-pressed="false">EN</button>
+          </div>
 
           <button
             id="sound"
             type="button"
             class="icon-btn"
             aria-pressed="true"
-            title="Sound on/off"
-            aria-label="Toggle sound"
+            title="声音已开启（点击静音）"
+            aria-label="切换声音开关"
           ></button>
 
           <div id="cats-wrap">
@@ -102,7 +113,7 @@
       <!-- View 1: Play Playground -->
       <main id="view-play" class="view active">
         <!-- Vertical Floating Volume Slider (revealed on Volume action) -->
-        <div id="vol" class="vol-pill" aria-hidden="true" role="slider" aria-label="Volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="72" tabindex="0">
+        <div id="vol" class="vol-pill" aria-hidden="true" role="slider" aria-label="音量滑块" aria-valuemin="0" aria-valuemax="100" aria-valuenow="72" tabindex="0">
           <div class="vol-track">
             <div class="vol-fill"></div>
           </div>
@@ -110,58 +121,66 @@
         </div>
 
         <!-- Simulated Desktop Files Layer (meow.txt + duplicated/compressed files + windows) -->
-        <div id="desktop-files" aria-label="Desktop items"></div>
+        <div id="desktop-files" aria-label="桌面模拟文件"></div>
 
         <!-- Bottom 11-Action Dock -->
-        <section id="moves" aria-label="Pet actions"></section>
+        <section id="moves" aria-label="宠物互动动作栏"></section>
       </main>
 
       <!-- View 2: Sprite Sheet & 3D Rig Inspector -->
       <main id="view-sheet" class="view">
-        <section id="player" aria-label="Interactive animation rig player">
+        <header class="view-intro" id="sheet-intro">
+          <span class="view-eyebrow" id="sheet-eyebrow">3D 骨骼动画检视器</span>
+          <h2 class="view-heading" id="sheet-heading">动作精灵表</h2>
+          <p class="view-subtitle" id="sheet-subtitle">逐帧检视全部 16 组程序化 3D 骨骼动画，支持 8 方向实时旋转、倍速调节与骨骼线框透视。</p>
+        </header>
+
+        <section id="player" aria-label="交互式 3D 骨骼动画播放器">
           <div class="stage-wrap">
             <canvas id="view" width="520" height="440"></canvas>
           </div>
 
           <div id="panel">
-            <div id="clips" role="group" aria-label="Animation clips"></div>
+            <div id="clips" role="group" aria-label="动画片段列表"></div>
 
-            <div class="transport-row">
-              <div id="transport">
-                <button type="button" id="btn-prev" class="circle-btn" aria-label="Previous frame" title="Previous frame">
-                  <svg viewBox="0 0 16 16" width="14" height="14"><path d="M10.5 3.5L6 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                </button>
-                <button type="button" id="btn-play" class="circle-btn" aria-label="Play or pause" title="Play / Pause">
-                  <svg viewBox="0 0 16 16" width="14" height="14" id="icon-play-pause"><rect x="4.5" y="3.5" width="2.4" height="9" rx="1" fill="currentColor"/><rect x="9.1" y="3.5" width="2.4" height="9" rx="1" fill="currentColor"/></svg>
-                </button>
-                <button type="button" id="btn-next" class="circle-btn" aria-label="Next frame" title="Next frame">
-                  <svg viewBox="0 0 16 16" width="14" height="14"><path d="M5.5 3.5L10 8l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                </button>
+            <div class="transport-card">
+              <div class="transport-row">
+                <div id="transport">
+                  <button type="button" id="btn-prev" class="circle-btn" aria-label="上一帧" title="上一帧">
+                    <svg viewBox="0 0 16 16" width="14" height="14"><path d="M10.5 3.5L6 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <button type="button" id="btn-play" class="circle-btn" aria-label="播放 / 暂停" title="播放 / 暂停">
+                    <svg viewBox="0 0 16 16" width="14" height="14" id="icon-play-pause"><rect x="4.5" y="3.5" width="2.4" height="9" rx="1" fill="currentColor"/><rect x="9.1" y="3.5" width="2.4" height="9" rx="1" fill="currentColor"/></svg>
+                  </button>
+                  <button type="button" id="btn-next" class="circle-btn" aria-label="下一帧" title="下一帧">
+                    <svg viewBox="0 0 16 16" width="14" height="14"><path d="M5.5 3.5L10 8l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                </div>
+                <span id="frame-readout" class="frame-readout">第 1 / 32 帧</span>
               </div>
-              <span id="frame-readout" class="frame-readout">Frame 1 of 32</span>
-            </div>
 
-            <div class="scrub-wrap">
-              <input id="scrub" type="range" min="0" max="31" value="0" step="1" aria-label="Timeline scrubber" />
+              <div class="scrub-wrap">
+                <input id="scrub" type="range" min="0" max="31" value="0" step="1" aria-label="动画时间轴滑块" />
+              </div>
             </div>
 
             <div class="rig-controls">
-              <div id="dirs" role="group" aria-label="8-way direction compass"></div>
+              <div id="dirs" role="group" aria-label="八方向朝向罗盘"></div>
               <div class="rig-controls-right">
-                <div id="speed" class="pill-group" role="group" aria-label="Playback speed">
+                <div id="speed" class="pill-group" role="group" aria-label="播放倍速">
                   <button type="button" class="pill-btn" data-speed="0.25">0.25x</button>
                   <button type="button" class="pill-btn" data-speed="0.5">0.5x</button>
                   <button type="button" class="pill-btn active" data-speed="1">1x</button>
                 </div>
                 <button type="button" id="btn-bones" class="pill-btn bones-btn" aria-pressed="false">
-                  Show bones
+                  显示骨骼
                 </button>
               </div>
             </div>
           </div>
         </section>
 
-        <section id="rows" aria-label="All animation sprite strips"></section>
+        <section id="rows" aria-label="全部动画精灵序列帧"></section>
       </main>
 
       <!-- View 3: Built-in 8 Pets & Custom Animal ZIP Import Workshop (#pets) -->
@@ -170,13 +189,13 @@
       <!-- View 4: Windows 11 Desktop Pet Control Panel -->
       <main id="view-desktop" class="view"></main>
 
-      <!-- View 4: Hidden 1:1 Square Showcase Mode (#x / #x-sheet / #x-mechanism) -->
+      <!-- View 5: Hidden 1:1 Square Showcase Mode (#x / #x-sheet / #x-mechanism) -->
       <main id="view-square" class="view">
         <div id="square">
           <div id="tabs" role="tablist">
-            <button type="button" class="tab-pill active" data-sq="play">Playground</button>
-            <button type="button" class="tab-pill" data-sq="sheet">Sprite sheet</button>
-            <button type="button" class="tab-pill" data-sq="mechanism">Mechanism</button>
+            <button type="button" class="tab-pill active" data-sq="play">游乐场</button>
+            <button type="button" class="tab-pill" data-sq="sheet">精灵表</button>
+            <button type="button" class="tab-pill" data-sq="mechanism">骨骼原理</button>
           </div>
           <div id="sq-content"></div>
         </div>

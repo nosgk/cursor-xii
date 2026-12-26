@@ -8,6 +8,7 @@ import {
   getCoatMeta,
   type CatClipName,
 } from '../engine/catRuntime';
+import { getLocale, getLocalizedSpeciesShortName, onLocaleChange, t } from '../i18n';
 import { DOCK_ACTIONS } from './playView';
 
 type SqTab = 'play' | 'sheet' | 'mechanism';
@@ -28,14 +29,32 @@ export class SquareView {
   private animAccum = 0;
   private mechCanvas: HTMLCanvasElement | null = null;
   private dockCanvases = new Map<ActionId, HTMLCanvasElement>();
+  private lastConfig: PetConfig | undefined;
 
   constructor(private callbacks: SquareViewCallbacks) {
     this.contentEl = document.getElementById('sq-content') as HTMLElement;
     this.tabBtns = document.querySelectorAll('#tabs .tab-pill');
     this.tabBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.setTab((btn.dataset.sq as SqTab) || 'play');
+        this.setTab((btn.dataset.sq as SqTab) || 'play', this.lastConfig);
       });
+    });
+
+    this.syncTabLabels();
+    onLocaleChange(() => {
+      this.syncTabLabels();
+      if (this.lastConfig) {
+        this.rebuild(this.lastConfig);
+      }
+    });
+  }
+
+  private syncTabLabels(): void {
+    const sq = t().square;
+    this.tabBtns.forEach((btn) => {
+      if (btn.dataset.sq === 'play') btn.textContent = sq.tabPlay;
+      else if (btn.dataset.sq === 'sheet') btn.textContent = sq.tabSheet;
+      else if (btn.dataset.sq === 'mechanism') btn.textContent = sq.tabMechanism;
     });
   }
 
@@ -46,8 +65,13 @@ export class SquareView {
   }
 
   rebuild(cfg?: PetConfig): void {
+    if (cfg) this.lastConfig = cfg;
     this.dockCanvases.clear();
     this.mechCanvas = null;
+
+    const locale = getLocale();
+    const s = t(locale);
+    const sq = s.square;
 
     if (this.activeTab === 'play') {
       const grid = document.createElement('div');
@@ -64,7 +88,7 @@ export class SquareView {
         cv.style.width = '78px';
         cv.style.height = '64px';
         const lbl = document.createElement('span');
-        lbl.textContent = act.label;
+        lbl.textContent = s.dock[act.id].label;
         lbl.style.fontSize = '11.5px';
         btn.append(cv, lbl);
         btn.addEventListener('click', (e) => {
@@ -81,9 +105,10 @@ export class SquareView {
       swapBtn.className = 'move-btn';
       swapBtn.style.height = '102px';
       const order = getAllSpeciesOrder();
-      const nextName = cfg
-        ? getCoatMeta(order[(order.indexOf(cfg.species) + 1) % order.length]).shortName
-        : 'Next pet';
+      const nextId = cfg ? order[(order.indexOf(cfg.species) + 1) % order.length] : null;
+      const nextName = nextId
+        ? getLocalizedSpeciesShortName(nextId, getCoatMeta(nextId).shortName, locale)
+        : sq.nextPet;
       swapBtn.innerHTML = `<span style="background:var(--paper);padding:8px 12px;border-radius:999px;font-weight:700;color:var(--ink)">${nextName}</span>`;
       swapBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -99,7 +124,8 @@ export class SquareView {
         const card = document.createElement('button');
         card.type = 'button';
         card.className = 'sq-clip-card';
-        card.innerHTML = `<span>${clip.label}</span><span style="font-weight:500;color:var(--text);font-size:12px">${clip.frames}f · ${clip.duration}s</span>`;
+        const clipLabel = s.clips[clip.name] ?? clip.label;
+        card.innerHTML = `<span>${clipLabel}</span><span style="font-weight:500;color:var(--text);font-size:12px">${sq.clipMeta(clip.frames, clip.duration)}</span>`;
         card.addEventListener('click', () => {
           this.mechClip = clip.name;
           this.setTab('mechanism', cfg);
@@ -131,16 +157,17 @@ export class SquareView {
       const bonesBtn = document.createElement('button');
       bonesBtn.type = 'button';
       bonesBtn.className = `pill-btn${this.mechBones ? ' active' : ''}`;
-      bonesBtn.textContent = 'Show bones';
+      bonesBtn.textContent = this.mechBones ? sq.hideBones : sq.showBones;
       bonesBtn.addEventListener('click', () => {
         this.mechBones = !this.mechBones;
         bonesBtn.classList.toggle('active', this.mechBones);
+        bonesBtn.textContent = this.mechBones ? sq.hideBones : sq.showBones;
       });
 
       const rotBtn = document.createElement('button');
       rotBtn.type = 'button';
       rotBtn.className = 'pill-btn';
-      rotBtn.textContent = 'Rotate 45°';
+      rotBtn.textContent = sq.rotate45;
       rotBtn.addEventListener('click', () => {
         this.mechYaw += Math.PI * 0.25;
       });
@@ -150,7 +177,7 @@ export class SquareView {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = `pill-btn${c.name === this.mechClip ? ' active' : ''}`;
-        b.textContent = c.label;
+        b.textContent = s.clips[c.name] ?? c.label;
         b.addEventListener('click', () => {
           this.mechClip = c.name;
           this.rebuild(cfg);

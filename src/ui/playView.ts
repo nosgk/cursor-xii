@@ -6,6 +6,7 @@ import {
   getActiveCoatKey,
   type CatClipName,
 } from '../engine/catRuntime';
+import { onLocaleChange, t } from '../i18n';
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
@@ -82,6 +83,11 @@ export class PlayView {
 
     this.buildDock();
     this.bindVolumeBar();
+    this.syncLocale();
+
+    onLocaleChange(() => {
+      this.syncLocale();
+    });
   }
 
   get isVolumeOpen(): boolean {
@@ -92,19 +98,31 @@ export class PlayView {
     return this.volDragging;
   }
 
-  setTouchMode(isTouch: boolean): void {
-    if (this.touchMode === isTouch) return;
-    this.touchMode = isTouch;
+  syncLocale(): void {
+    const s = t();
+    this.volPill.setAttribute('aria-label', s.play.volumeAria);
+    this.movesEl.setAttribute('aria-label', s.play.petActionsAria);
+    const desktopFilesEl = document.getElementById('desktop-files');
+    if (desktopFilesEl) desktopFilesEl.setAttribute('aria-label', s.play.desktopItemsAria);
+
     for (const act of DOCK_ACTIONS) {
       const span = this.labels.get(act.id);
       if (span) {
-        span.textContent = isTouch && act.touchLabel ? act.touchLabel : act.label;
+        const entry = s.dock[act.id];
+        span.textContent = this.touchMode && entry.touchLabel ? entry.touchLabel : entry.label;
       }
     }
   }
 
+  setTouchMode(isTouch: boolean): void {
+    if (this.touchMode === isTouch) return;
+    this.touchMode = isTouch;
+    this.syncLocale();
+  }
+
   private buildDock(): void {
     this.movesEl.innerHTML = '';
+    const s = t();
     for (const act of DOCK_ACTIONS) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -128,7 +146,8 @@ export class PlayView {
       cv.height = 176;
 
       const label = document.createElement('span');
-      label.textContent = act.label;
+      const entry = s.dock[act.id];
+      label.textContent = this.touchMode && entry.touchLabel ? entry.touchLabel : entry.label;
 
       btn.append(pad, cv, label);
 

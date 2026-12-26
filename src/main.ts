@@ -30,6 +30,23 @@ import {
   subscribeNativeConfig,
   triggerNativePauseToggle,
 } from './ui/tauriBridge';
+import { applyDocumentMeta, onLocaleChange, t } from './i18n';
+
+applyDocumentMeta();
+
+let localeFadeTimer = 0;
+onLocaleChange(() => {
+  const appEl = document.getElementById('app');
+  if (appEl) {
+    appEl.classList.remove('locale-switching');
+    void appEl.offsetWidth;
+    appEl.classList.add('locale-switching');
+    window.clearTimeout(localeFadeTimer);
+    localeFadeTimer = window.setTimeout(() => {
+      appEl.classList.remove('locale-switching');
+    }, 260);
+  }
+});
 
 type AppView = 'play' | 'sheet' | 'pets' | 'desktop' | 'square';
 
@@ -301,21 +318,22 @@ const publicApi = createCursorXIIPublicApi({
 });
 
 async function handleImportZipFile(file: File) {
+  const tr = t().toast;
   try {
     const res = await publicApi.importAnimalZip(file, { select: true });
     const r = res.report;
-    const modeLabel = r.mode === 'manifest' ? '3D 模型清单' : '自动解析 3D 网格';
+    const modeLabel = r.mode === 'manifest' ? tr.modeManifest : tr.modeAutoMesh;
     const detail =
       res.kind === 'rig3d'
-        ? `${r.partCount} 部件 / ${r.triangleCount} 三角面${r.meshFileCount > 0 ? ` / ${r.meshFileCount} 网格文件` : ''}`
-        : '3D 涂装';
-    const msg = `已导入 3D 宠物「${res.name}」（${modeLabel}：${detail}）`;
+        ? tr.detailRig(r.partCount, r.triangleCount, r.meshFileCount)
+        : tr.detailCoat;
+    const msg = tr.imported(res.name, modeLabel, detail);
     showToast(msg, false);
     desktopView.setImportStatus(true, msg);
     petsView.setImportStatus(true, msg);
     return { ok: true, message: msg, report: r };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : '导入 3D .zip 宠物包失败';
+    const msg = err instanceof Error ? err.message : tr.importFailed;
     showToast(msg, true);
     desktopView.setImportStatus(false, msg);
     petsView.setImportStatus(false, msg);
@@ -417,7 +435,7 @@ const petsView = new PetsView({
   onRemoveAnimal: async (id) => {
     const removed = await publicApi.removeAnimal(id);
     if (removed) {
-      showToast('已移除自定义动物包', false);
+      showToast(t().toast.removedCustom, false);
     }
   },
 });
@@ -446,7 +464,7 @@ const desktopView = new DesktopView({
   onRemoveAnimal: async (id) => {
     const removed = await publicApi.removeAnimal(id);
     if (removed) {
-      showToast('已移除自定义动物包', false);
+      showToast(t().toast.removedCustom, false);
     }
   },
 });
@@ -959,8 +977,15 @@ function setGlobalDropBanner(visible: boolean): void {
     overlay = document.createElement('div');
     overlay.id = 'global-zip-drop';
     overlay.className = 'global-zip-drop';
-    overlay.innerHTML = `<div class="global-zip-drop-box"><strong>松开导入自定义 3D 宠物 .zip 压缩包</strong><span>自动解析 rig3d 3D 骨骼模型、.obj/.glb 3D 网格与自定义音效</span></div>`;
+    overlay.innerHTML = `<div class="global-zip-drop-box"><strong></strong><span></span></div>`;
     document.body.appendChild(overlay);
+  }
+  if (overlay && visible) {
+    const gd = t().globalDrop;
+    const titleEl = overlay.querySelector('strong');
+    const subEl = overlay.querySelector('span');
+    if (titleEl) titleEl.textContent = gd.title;
+    if (subEl) subEl.textContent = gd.subtitle;
   }
   overlay?.classList.toggle('show', visible);
 }

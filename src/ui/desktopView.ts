@@ -16,6 +16,13 @@ import {
   drawSystemArrowPreview,
   PointerFeedbackController,
 } from '../engine/pointerFeedback';
+import {
+  getLocale,
+  getLocalizedSpeciesDescription,
+  getLocalizedSpeciesLabel,
+  onLocaleChange,
+  t,
+} from '../i18n';
 import { isTauriEnv } from './tauriBridge';
 
 const TAU = Math.PI * 2;
@@ -73,6 +80,11 @@ export class DesktopView {
         this.renderDom(this.lastConfig);
       }
     });
+    onLocaleChange(() => {
+      if (this.built && this.lastConfig) {
+        this.renderDom(this.lastConfig);
+      }
+    });
   }
 
   setImportStatus(ok: boolean, text: string): void {
@@ -83,9 +95,13 @@ export class DesktopView {
   }
 
   private renderCustomPacksHtml(cfg: PetConfig): string {
+    const locale = getLocale();
+    const s = t(locale);
+    const d = s.desktop;
+    const p = s.pets;
     const loadedPacks = animalRegistry.listLoaded();
     if (loadedPacks.length === 0) {
-      return `<div class="pack-empty">暂未导入自定义动物包。拖入任意 <code>.zip</code> 动物压缩包即可自动解析。</div>`;
+      return `<div class="pack-empty">${d.packsEmpty}</div>`;
     }
 
     return loadedPacks
@@ -94,16 +110,20 @@ export class DesktopView {
         const r = loaded.pack.report;
         const isActive = cfg.species === loaded.pack.id;
         const isBundled = loaded.pack.source === 'bundled';
+        const displayName = getLocalizedSpeciesLabel(loaded.pack.id, m.name, locale);
+        const displayDesc =
+          getLocalizedSpeciesDescription(loaded.pack.id, m.description, locale) ||
+          `ID: ${loaded.pack.id}`;
         const badgeText = isBundled
-          ? '内置 3D 建模'
+          ? p.badgeBundled
           : r.mode === 'manifest'
-            ? '3D Rig ZIP'
-            : '自动绑骨 3D 网格';
+            ? p.badgeRigZip
+            : p.badgeAutoMesh;
         const stats = [
-          m.kind === 'rig3d' ? `${r.partCount} 3D 部件` : '3D 涂装',
-          m.kind === 'rig3d' && r.triangleCount > 0 ? `${r.triangleCount} 三角面` : null,
-          r.meshFileCount > 0 ? `${r.meshFileCount} OBJ/GLB` : null,
-          r.soundCount > 0 ? `${r.soundCount} 音效` : null,
+          m.kind === 'rig3d' ? p.statParts(r.partCount) : p.statCoat,
+          m.kind === 'rig3d' && r.triangleCount > 0 ? p.statTriangles(r.triangleCount) : null,
+          r.meshFileCount > 0 ? p.statMeshes(r.meshFileCount) : null,
+          r.soundCount > 0 ? p.statSounds(r.soundCount) : null,
           formatKb(r.totalBytes),
         ]
           .filter(Boolean)
@@ -114,23 +134,23 @@ export class DesktopView {
             <canvas class="pack-avatar" width="96" height="96" data-pack-avatar="${escapeHtml(loaded.pack.id)}"></canvas>
             <div class="pack-info">
               <div class="pack-title-row">
-                <strong>${escapeHtml(m.name)}</strong>
+                <strong>${escapeHtml(displayName)}</strong>
                 <span class="pack-badge ${isBundled ? 'featured' : ''}">${escapeHtml(badgeText)}</span>
               </div>
-              <div class="pack-desc">${escapeHtml(m.description || `ID: ${loaded.pack.id}`)}</div>
+              <div class="pack-desc">${escapeHtml(displayDesc)}</div>
               <div class="pack-meta">${escapeHtml(stats)}</div>
             </div>
             <div class="pack-actions">
               <button type="button" class="pill-btn ${isActive ? 'active' : ''}" data-pack-select="${escapeHtml(loaded.pack.id)}">
-                ${isActive ? '使用中' : '切换'}
+                ${isActive ? escapeHtml(d.inUse) : escapeHtml(p.switchShort)}
               </button>
-              <button type="button" class="pill-btn" data-pack-export="${escapeHtml(loaded.pack.id)}" title="导出 3D .zip 压缩包">
-                导出 .zip
+              <button type="button" class="pill-btn" data-pack-export="${escapeHtml(loaded.pack.id)}" title="${escapeHtml(d.exportZipTitle)}">
+                ${escapeHtml(p.exportZip)}
               </button>
               ${
                 isBundled
                   ? ''
-                  : `<button type="button" class="pill-btn pack-del-btn" data-pack-delete="${escapeHtml(loaded.pack.id)}" title="移除此动物">删除</button>`
+                  : `<button type="button" class="pill-btn pack-del-btn" data-pack-delete="${escapeHtml(loaded.pack.id)}" title="${escapeHtml(d.deletePetTitle)}">${escapeHtml(p.deleteBtn)}</button>`
               }
             </div>
           </div>
@@ -141,120 +161,115 @@ export class DesktopView {
 
   private renderDom(cfg: PetConfig): void {
     this.lastConfig = cfg;
+    const locale = getLocale();
+    const s = t(locale);
+    const d = s.desktop;
+    const p = s.pets;
     const native = isTauriEnv();
     const meta = getCoatMeta(cfg.species);
-    const speedLabel = cfg.followSpeed >= 1.98 ? 'Instant' : `${cfg.followSpeed.toFixed(2)}x`;
+    const localizedPetName = getLocalizedSpeciesLabel(cfg.species, meta.label, locale);
+    const speedLabel = cfg.followSpeed >= 1.98 ? d.speedInstant : `${cfg.followSpeed.toFixed(2)}x`;
     const isRig3D = meta.kind === 'rig3d';
     const dotMode = cfg.hideSystemCursor;
     const diameter = Math.min(8, Math.max(4, Math.round(cfg.dotDiameter || 6)));
-    const pointerLabel = dotMode ? `小黑点 ${diameter}px` : '系统光标';
+    const pointerLabel = dotMode ? d.pointerSummaryDot(diameter) : d.pointerSummarySystem;
 
     this.root.innerHTML = `
+      <header class="view-intro">
+        <span class="view-eyebrow">${escapeHtml(d.eyebrow)}</span>
+        <h2 class="view-heading">${escapeHtml(d.title)}</h2>
+        <p class="view-subtitle">${escapeHtml(d.subtitle)}</p>
+      </header>
+
       <section class="desk-hero">
-        <div class="desk-card">
+        <div class="desk-card stagger-card" style="--stagger: 0">
           <div class="desk-card-head">
             <div>
-              <h2>Windows 11 Desktop Pet</h2>
-              <p class="desk-sub">透明穿透多屏覆盖层，集成可配置小黑点、交互光标形态反馈、静止 1 秒按球入睡、任务栏与操作区避让以及原生 Win32 鼠标/音量联动。</p>
+              <h3>${escapeHtml(d.cardTitle)}</h3>
+              <p class="desk-sub">${escapeHtml(d.cardSub)}</p>
             </div>
             <span class="env-badge">
               <span class="env-dot ${native ? 'native' : ''}"></span>
-              ${native ? 'Win11 Native' : 'Web Preview'}
+              ${escapeHtml(native ? d.envNative : d.envWeb)}
             </span>
           </div>
 
           <div class="setting-list">
-            ${this.switchHtml('overlayEnabled', 'Desktop pet overlay', 'Show your pet roaming across all Windows 11 monitors', cfg.overlayEnabled)}
-            ${this.switchHtml('paused', 'Pause pet (Ctrl + Alt + P)', 'Freeze overlay and immediately restore native system cursor', cfg.paused)}
+            ${this.switchHtml('overlayEnabled', d.overlayTitle, d.overlayDesc, cfg.overlayEnabled)}
+            ${this.switchHtml('paused', d.pauseTitle, d.pauseDesc, cfg.paused)}
 
             <div class="setting-row">
               <div class="setting-label">
-                <strong>光标样式 · Pointer style</strong>
-                <span>选择保留系统箭头，或使用低延迟精准小黑点</span>
+                <strong>${escapeHtml(d.pointerStyleTitle)}</strong>
+                <span>${escapeHtml(d.pointerStyleDesc)}</span>
               </div>
-              <div class="seg-group" role="radiogroup" aria-label="Pointer style">
-                <button type="button" class="seg-btn ${!dotMode ? 'active' : ''}" data-pointer-style="system" aria-checked="${!dotMode}">系统光标</button>
-                <button type="button" class="seg-btn ${dotMode ? 'active' : ''}" data-pointer-style="dot" aria-checked="${dotMode}">小黑点</button>
+              <div class="seg-group" role="radiogroup" aria-label="${escapeHtml(d.pointerStyleAria)}">
+                <button type="button" class="seg-btn ${!dotMode ? 'active' : ''}" data-pointer-style="system" aria-checked="${!dotMode}">${escapeHtml(d.pointerSystem)}</button>
+                <button type="button" class="seg-btn ${dotMode ? 'active' : ''}" data-pointer-style="dot" aria-checked="${dotMode}">${escapeHtml(d.pointerDot)}</button>
               </div>
             </div>
 
             <div class="setting-row ${!dotMode ? 'disabled' : ''}">
               <div class="setting-label">
-                <strong>黑点大小 · Dot size</strong>
-                <span>仅在「小黑点」模式下生效（4px / 6px / 8px）</span>
+                <strong>${escapeHtml(d.dotSizeTitle)}</strong>
+                <span>${escapeHtml(d.dotSizeDesc)}</span>
               </div>
-              <div class="seg-group" role="radiogroup" aria-label="Dot size">
-                <button type="button" class="seg-btn ${diameter <= 4 ? 'active' : ''}" data-dot-size="4" ${!dotMode ? 'disabled' : ''}>小</button>
-                <button type="button" class="seg-btn ${diameter > 4 && diameter < 8 ? 'active' : ''}" data-dot-size="6" ${!dotMode ? 'disabled' : ''}>中</button>
-                <button type="button" class="seg-btn ${diameter >= 8 ? 'active' : ''}" data-dot-size="8" ${!dotMode ? 'disabled' : ''}>大</button>
+              <div class="seg-group" role="radiogroup" aria-label="${escapeHtml(d.dotSizeAria)}">
+                <button type="button" class="seg-btn ${diameter <= 4 ? 'active' : ''}" data-dot-size="4" ${!dotMode ? 'disabled' : ''}>${escapeHtml(d.sizeSmall)}</button>
+                <button type="button" class="seg-btn ${diameter > 4 && diameter < 8 ? 'active' : ''}" data-dot-size="6" ${!dotMode ? 'disabled' : ''}>${escapeHtml(d.sizeMedium)}</button>
+                <button type="button" class="seg-btn ${diameter >= 8 ? 'active' : ''}" data-dot-size="8" ${!dotMode ? 'disabled' : ''}>${escapeHtml(d.sizeLarge)}</button>
               </div>
             </div>
 
-            ${this.switchHtml(
-              'pointerFeedback',
-              '交互提示 · Pointer feedback',
-              '点击时回弹，悬停链接放大，选字（I-Beam）、缩放或调整窗口时改变黑点形状',
-              cfg.pointerFeedback,
-              !dotMode
-            )}
-            ${this.switchHtml(
-              'hidePointerOnIdle',
-              '静止 1 秒后隐藏光标 · Hide pointer after 1s idle',
-              '停下 1 秒后小猫按住小黑点并拨到身下入睡；轻挪低头找球，快移立刻追赶',
-              cfg.hidePointerOnIdle
-            )}
-            ${this.switchHtml(
-              'keepControlsClear',
-              '避让操作区域 · Keep controls clear',
-              '让小猫避开光标、窗口控制按钮、任务栏图标与文本选区',
-              cfg.keepControlsClear
-            )}
-            ${this.switchHtml('launchAtStartup', 'Launch on Windows startup', 'Start minimized in the Windows 11 system tray on sign-in', cfg.launchAtStartup)}
+            ${this.switchHtml('pointerFeedback', d.feedbackTitle, d.feedbackDesc, cfg.pointerFeedback, !dotMode)}
+            ${this.switchHtml('hidePointerOnIdle', d.idleHideTitle, d.idleHideDesc, cfg.hidePointerOnIdle)}
+            ${this.switchHtml('keepControlsClear', d.keepClearTitle, d.keepClearDesc, cfg.keepControlsClear)}
+            ${this.switchHtml('launchAtStartup', d.startupTitle, d.startupDesc, cfg.launchAtStartup)}
           </div>
 
           <div class="desk-actions">
-            <button type="button" class="primary-pill amber" id="desk-btn-meow">${isRig3D ? 'Play Voice!' : 'Say MEOW!'}</button>
-            <button type="button" class="primary-pill" id="desk-btn-pause">${cfg.paused ? 'Resume pet' : 'Pause pet'}</button>
+            <button type="button" class="primary-pill amber" id="desk-btn-meow">${escapeHtml(isRig3D ? d.playVoice : d.sayMeow)}</button>
+            <button type="button" class="primary-pill" id="desk-btn-pause">${escapeHtml(cfg.paused ? d.resumePet : d.pausePet)}</button>
             ${
               native
                 ? ''
-                : `<a class="primary-pill" href="https://github.com/nosgk/cursor-xii/releases" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;text-decoration:none">Download for Windows 11</a>`
+                : `<a class="primary-pill" href="https://github.com/nosgk/cursor-xii/releases" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;text-decoration:none">${escapeHtml(d.downloadWin11)}</a>`
             }
           </div>
         </div>
 
-        <div class="desk-card desk-preview-box">
-          <canvas id="desk-preview-canvas" width="520" height="420" title="点击测试小黑点按压回弹"></canvas>
+        <div class="desk-card desk-preview-box stagger-card" style="--stagger: 1">
+          <canvas id="desk-preview-canvas" width="520" height="420" title="${escapeHtml(d.previewCanvasTitle)}"></canvas>
           <div style="text-align:center">
-            <strong style="font-size:16px">${!isRig3D && cfg.customColors.enabled ? 'Custom coat' : escapeHtml(meta.label)}</strong>
-            <div class="desk-sub" style="margin-top:2px">${escapeHtml(pointerLabel)} · Scale ${cfg.scale.toFixed(2)}x · Speed ${speedLabel} · Gap ${Math.round(cfg.pointerGap)} px</div>
+            <strong style="font-size:16px">${escapeHtml(!isRig3D && cfg.customColors.enabled ? d.customCoatName : localizedPetName)}</strong>
+            <div class="desk-sub" style="margin-top:4px">${escapeHtml(d.previewMeta(pointerLabel, `${cfg.scale.toFixed(2)}x`, speedLabel, Math.round(cfg.pointerGap)))}</div>
           </div>
-          <div class="preview-demo-bar" role="group" aria-label="Pointer preview cues">
-            <button type="button" class="pill-btn ${this.previewMode === 'static' ? 'active' : ''}" data-preview-mode="static">常规</button>
-            <button type="button" class="pill-btn ${this.previewMode === 'text' ? 'active' : ''}" data-preview-mode="text">选字</button>
-            <button type="button" class="pill-btn ${this.previewMode === 'zoom' ? 'active' : ''}" data-preview-mode="zoom">缩放</button>
-            <button type="button" class="pill-btn ${this.previewMode === 'resize' ? 'active' : ''}" data-preview-mode="resize">调窗</button>
-            <button type="button" class="pill-btn ${this.previewMode === 'catch' ? 'active' : ''}" data-preview-mode="catch">演示抓点</button>
+          <div class="preview-demo-bar" role="group" aria-label="${escapeHtml(d.previewCuesAria)}">
+            <button type="button" class="pill-btn ${this.previewMode === 'static' ? 'active' : ''}" data-preview-mode="static">${escapeHtml(d.demoStatic)}</button>
+            <button type="button" class="pill-btn ${this.previewMode === 'text' ? 'active' : ''}" data-preview-mode="text">${escapeHtml(d.demoText)}</button>
+            <button type="button" class="pill-btn ${this.previewMode === 'zoom' ? 'active' : ''}" data-preview-mode="zoom">${escapeHtml(d.demoZoom)}</button>
+            <button type="button" class="pill-btn ${this.previewMode === 'resize' ? 'active' : ''}" data-preview-mode="resize">${escapeHtml(d.demoResize)}</button>
+            <button type="button" class="pill-btn ${this.previewMode === 'catch' ? 'active' : ''}" data-preview-mode="catch">${escapeHtml(d.demoCatch)}</button>
           </div>
         </div>
       </section>
 
-      <section class="desk-card" id="custom-animal-card">
+      <section class="desk-card stagger-card" style="--stagger: 2" id="custom-animal-card">
         <div class="desk-card-head">
           <div>
-            <h2>内置 8 只 3D 宠物 &amp; 自定义 3D 模型导入（.zip）</h2>
-            <p class="desk-sub">应用已内置 8 只 3D 骨骼宠物（7 只经典 3D 猫咪 + 艾尔登法环 3D 建模「玛利喀斯 · 黑剑大狗狗」），并支持导入任意 <code>.zip</code> 3D 宠物包（<code>rig3d</code> JSON 骨骼建模或外部 <code>.obj</code> / <code>.glb</code> 3D 网格自动绑骨）。</p>
+            <h3>${escapeHtml(d.packsTitle)}</h3>
+            <p class="desk-sub">${d.packsSub}</p>
           </div>
           <div class="desk-actions">
-            <button type="button" class="pill-btn" id="btn-download-template">下载 3D 模板 .zip</button>
-            <button type="button" class="primary-pill amber" id="btn-import-zip">导入 3D .zip 宠物</button>
+            <button type="button" class="pill-btn" id="btn-download-template">${escapeHtml(p.downloadTemplate)}</button>
+            <button type="button" class="primary-pill amber" id="btn-import-zip">${escapeHtml(d.importZipBtn)}</button>
             <input type="file" id="inp-animal-zip" accept=".zip,application/zip,application/x-zip-compressed" style="display:none" />
           </div>
         </div>
 
-        <div class="zip-dropzone" id="zip-dropzone" tabindex="0" role="button" aria-label="拖拽或点击导入 .zip 自定义 3D 宠物压缩包">
-          <strong>拖拽 3D 宠物 .zip 压缩包到此处，或点击选择文件</strong>
-          <span>自动解析 <code>manifest.json (kind: "rig3d")</code>、外部 <code>.obj/.mtl</code> 与 <code>.glb</code> 3D 网格以及 <code>sounds/*</code> 音效</span>
+        <div class="zip-dropzone" id="zip-dropzone" tabindex="0" role="button" aria-label="${escapeHtml(p.dropzoneAria)}">
+          <strong>${escapeHtml(d.dropzoneStrong)}</strong>
+          <span>${d.dropzoneSpan}</span>
         </div>
 
         ${
@@ -268,7 +283,7 @@ export class DesktopView {
         </div>
 
         <div class="api-hint">
-          <strong>开放接口 (Open JS &amp; Tauri API)：</strong>
+          <strong>${escapeHtml(p.apiHintLabel)}</strong>
           <code>await window.CursorXII.importAnimalZip(zipFile)</code> ·
           <code>window.CursorXII.parseAnimalZip(uint8Array)</code> ·
           <code>window.CursorXII.getAiPrompt()</code> ·
@@ -277,55 +292,55 @@ export class DesktopView {
       </section>
 
       <section class="desk-grid-2">
-        <div class="desk-card">
-          <h2>Size, Physics &amp; Triggers</h2>
+        <div class="desk-card stagger-card" style="--stagger: 3">
+          <h3>${escapeHtml(d.physicsTitle)}</h3>
           <div class="setting-list">
             <div class="range-row">
-              <div class="range-head"><strong>Pet size</strong><span id="val-scale">${cfg.scale.toFixed(2)}x</span></div>
+              <div class="range-head"><strong>${escapeHtml(d.petSize)}</strong><span id="val-scale">${cfg.scale.toFixed(2)}x</span></div>
               <input class="clean-range" type="range" id="rng-scale" min="0.5" max="2.0" step="0.05" value="${cfg.scale}" />
             </div>
             <div class="range-row">
-              <div class="range-head"><strong>Follow speed</strong><span id="val-speed">${speedLabel}</span></div>
+              <div class="range-head"><strong>${escapeHtml(d.followSpeed)}</strong><span id="val-speed">${escapeHtml(speedLabel)}</span></div>
               <input class="clean-range" type="range" id="rng-speed" min="0.5" max="2.0" step="0.05" value="${cfg.followSpeed}" />
             </div>
             <div class="range-row">
-              <div class="range-head"><strong>Pointer clearance (gap)</strong><span id="val-gap">${Math.round(cfg.pointerGap)} px</span></div>
+              <div class="range-head"><strong>${escapeHtml(d.pointerGap)}</strong><span id="val-gap">${Math.round(cfg.pointerGap)} px</span></div>
               <input class="clean-range" type="range" id="rng-gap" min="0" max="60" step="2" value="${cfg.pointerGap}" />
             </div>
             <div class="range-row">
-              <div class="range-head"><strong>Sound volume</strong><span id="val-vol">${Math.round(cfg.volume * 100)}%</span></div>
+              <div class="range-head"><strong>${escapeHtml(d.soundVolume)}</strong><span id="val-vol">${Math.round(cfg.volume * 100)}%</span></div>
               <input class="clean-range" type="range" id="rng-vol" min="0" max="1" step="0.02" value="${cfg.volume}" />
             </div>
 
-            ${this.switchHtml('reactClicks', 'React to global clicks', 'Left, right & middle clicks swat paws anywhere in Windows', cfg.reactClicks)}
-            ${this.switchHtml('reactScroll', 'React to scroll wheel', 'Curl into a rolling ball when scrolling any window', cfg.reactScroll)}
-            ${this.switchHtml('reactBusyCursor', 'Detect Windows loading cursor', 'Sit with spinning forehead dots when Windows shows busy ring', cfg.reactBusyCursor)}
-            ${this.switchHtml('reactSystemVolume', 'React to system volume keys', 'Speak when Windows master audio volume changes', cfg.reactSystemVolume)}
+            ${this.switchHtml('reactClicks', d.reactClicksTitle, d.reactClicksDesc, cfg.reactClicks)}
+            ${this.switchHtml('reactScroll', d.reactScrollTitle, d.reactScrollDesc, cfg.reactScroll)}
+            ${this.switchHtml('reactBusyCursor', d.reactBusyTitle, d.reactBusyDesc, cfg.reactBusyCursor)}
+            ${this.switchHtml('reactSystemVolume', d.reactVolumeTitle, d.reactVolumeDesc, cfg.reactSystemVolume)}
           </div>
         </div>
 
-        <div class="desk-card">
+        <div class="desk-card stagger-card" style="--stagger: 4">
           <div class="desk-card-head">
             <div>
-              <h2>Custom Coat Palette</h2>
-              <p class="desk-sub">Paint the 3D SDF cat rig with your own fur, tabby stripes, eyes, and accent colours.</p>
+              <h3>${escapeHtml(d.paletteTitle)}</h3>
+              <p class="desk-sub">${escapeHtml(d.paletteSub)}</p>
             </div>
-            <button type="button" class="pill-btn" id="btn-reset-colors">Reset</button>
+            <button type="button" class="pill-btn" id="btn-reset-colors">${escapeHtml(d.resetBtn)}</button>
           </div>
 
           <div class="setting-list">
-            ${this.switchHtml('customColorsEnabled', 'Enable custom colours', 'Apply custom palette across Play, Sprite sheet, and Windows 11 overlay', cfg.customColors.enabled)}
+            ${this.switchHtml('customColorsEnabled', d.enableCustomTitle, d.enableCustomDesc, cfg.customColors.enabled)}
           </div>
 
           <div class="color-swatches">
-            <label class="color-item"><span>Fur colour</span><input type="color" id="col-primary" value="${cfg.customColors.primary}" /></label>
-            <label class="color-item"><span>Tabby stripes</span><input type="color" id="col-secondary" value="${cfg.customColors.secondary}" /></label>
-            <label class="color-item"><span>Eye colour</span><input type="color" id="col-eye" value="${cfg.customColors.eye}" /></label>
-            <label class="color-item"><span>Mouth accent</span><input type="color" id="col-accent" value="${cfg.customColors.accent}" /></label>
+            <label class="color-item"><span>${escapeHtml(d.furColor)}</span><input type="color" id="col-primary" value="${cfg.customColors.primary}" /></label>
+            <label class="color-item"><span>${escapeHtml(d.tabbyStripes)}</span><input type="color" id="col-secondary" value="${cfg.customColors.secondary}" /></label>
+            <label class="color-item"><span>${escapeHtml(d.eyeColor)}</span><input type="color" id="col-eye" value="${cfg.customColors.eye}" /></label>
+            <label class="color-item"><span>${escapeHtml(d.mouthAccent)}</span><input type="color" id="col-accent" value="${cfg.customColors.accent}" /></label>
           </div>
 
-          <div style="margin-top:auto;padding-top:8px;border-top:1px solid var(--line);font-size:12.5px;color:var(--text);line-height:1.5">
-            <strong>Windows 11 Safety Guarantee:</strong> 当开启「小黑点」或「静止 1 秒后隐藏光标」时，退出、暂停（<code>Ctrl+Alt+P</code>）、关闭覆盖层或切换至系统弹窗/开始菜单都会自动通过 <code>SPI_SETCURSORS</code> 即时恢复原版 Windows 光标。
+          <div class="safety-note">
+            <strong>${escapeHtml(d.safetyTitle)}</strong> ${d.safetyBody}
           </div>
         </div>
       </section>
@@ -358,10 +373,10 @@ export class DesktopView {
     return `
       <div class="setting-row ${disabled ? 'disabled' : ''}">
         <div class="setting-label">
-          <strong>${title}</strong>
-          <span>${desc}</span>
+          <strong>${escapeHtml(title)}</strong>
+          <span>${escapeHtml(desc)}</span>
         </div>
-        <button type="button" class="switch" role="switch" data-switch="${key}" aria-checked="${checked}" aria-label="${title}" ${disabled ? 'disabled' : ''}></button>
+        <button type="button" class="switch" role="switch" data-switch="${key}" aria-checked="${checked}" aria-label="${escapeHtml(title)}" ${disabled ? 'disabled' : ''}></button>
       </div>
     `;
   }
@@ -439,7 +454,7 @@ export class DesktopView {
     bindRange('#rng-scale', '#val-scale', (v) => `${v.toFixed(2)}x`, (v) =>
       this.callbacks.onConfigChange({ scale: v })
     );
-    bindRange('#rng-speed', '#val-speed', (v) => (v >= 1.98 ? 'Instant' : `${v.toFixed(2)}x`), (v) =>
+    bindRange('#rng-speed', '#val-speed', (v) => (v >= 1.98 ? t().desktop.speedInstant : `${v.toFixed(2)}x`), (v) =>
       this.callbacks.onConfigChange({ followSpeed: v })
     );
     bindRange('#rng-gap', '#val-gap', (v) => `${Math.round(v)} px`, (v) =>

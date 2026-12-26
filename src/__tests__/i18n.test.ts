@@ -1,0 +1,77 @@
+import { describe, expect, it } from 'vitest';
+import { getAiPetCreatorPrompt } from '../engine/aiPetPrompt';
+import {
+  getLocale,
+  getLocalizedSpeciesLabel,
+  onLocaleChange,
+  setLocale,
+  t,
+} from '../i18n';
+
+const CJK_RE = /[\u4e00-\u9fff]/;
+
+function collectStringValues(obj: unknown, prefix = ''): [string, string][] {
+  const out: [string, string][] = [];
+  if (typeof obj === 'string') {
+    out.push([prefix, obj]);
+  } else if (typeof obj === 'function') {
+    // Invoke formatter functions with sample arguments to verify their outputs too
+    const sample = (obj as (...args: unknown[]) => unknown)('Sample', 4, 16, 2);
+    if (typeof sample === 'string') {
+      out.push([prefix, sample]);
+    }
+  } else if (obj && typeof obj === 'object') {
+    for (const [k, v] of Object.entries(obj)) {
+      out.push(...collectStringValues(v, prefix ? `${prefix}.${k}` : k));
+    }
+  }
+  return out;
+}
+
+describe('Bilingual i18n coverage (zh / en)', () => {
+  it('has zero Chinese characters in the English dictionary and English AI prompt', () => {
+    const enStrings = collectStringValues(t('en'));
+    expect(enStrings.length).toBeGreaterThan(100);
+    for (const [key, val] of enStrings) {
+      expect(val.trim().length, `EN key "${key}" should not be empty`).toBeGreaterThan(0);
+      expect(CJK_RE.test(val), `EN key "${key}" must not contain CJK: ${val}`).toBe(false);
+    }
+
+    const enPrompt = getAiPetCreatorPrompt('en');
+    expect(CJK_RE.test(enPrompt), 'English AI prompt must not contain CJK').toBe(false);
+  });
+
+  it('has non-empty Chinese translations and Chinese AI prompt', () => {
+    const zhStrings = collectStringValues(t('zh'));
+    const enStrings = collectStringValues(t('en'));
+    expect(zhStrings.length).toBe(enStrings.length);
+    for (const [key, val] of zhStrings) {
+      expect(val.trim().length, `ZH key "${key}" should not be empty`).toBeGreaterThan(0);
+    }
+
+    const zhPrompt = getAiPetCreatorPrompt('zh');
+    expect(CJK_RE.test(zhPrompt)).toBe(true);
+  });
+
+  it('switches locale cleanly and notifies subscribers', () => {
+    const seen: string[] = [];
+    const unsub = onLocaleChange((loc) => seen.push(loc));
+
+    setLocale('en');
+    expect(getLocale()).toBe('en');
+    expect(getLocalizedSpeciesLabel('black-cat', 'fallback', 'en')).toBe('Black Cat');
+    expect(getLocalizedSpeciesLabel('maliketh-black-blade', 'fallback', 'en')).toBe(
+      'Maliketh, the Black Blade'
+    );
+
+    setLocale('zh');
+    expect(getLocale()).toBe('zh');
+    expect(getLocalizedSpeciesLabel('black-cat', 'fallback', 'zh')).toBe('黑猫');
+    expect(getLocalizedSpeciesLabel('maliketh-black-blade', 'fallback', 'zh')).toBe(
+      '玛利喀斯 · 黑剑大狗狗'
+    );
+
+    unsub();
+    expect(seen.length).toBeGreaterThanOrEqual(1);
+  });
+});

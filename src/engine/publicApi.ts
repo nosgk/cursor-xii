@@ -8,7 +8,8 @@ import {
   type AnimalPackParseReport,
   type ParsedAnimalPack,
 } from './animalPack';
-import { AI_PET_CREATOR_PROMPT } from './aiPetPrompt';
+import { getAiPetCreatorPrompt } from './aiPetPrompt';
+import { getLocale } from '../i18n';
 import { animalRegistry, type AnimalRegistrySummary } from './animalStore';
 import { getAllSpeciesOrder, listAllAnimalSummaries } from './catRuntime';
 
@@ -50,7 +51,7 @@ export interface CursorXIIPublicApi {
   /** Inspect the open `.zip` 3D Animal Pack v2 specification. */
   getSchemaInfo(): typeof ANIMAL_PACK_SCHEMA_INFO;
   /** Return the ready-to-copy AI prompt for generating custom 3D skeletal pets. */
-  getAiPrompt(): string;
+  getAiPrompt(locale?: 'zh' | 'en'): string;
 }
 
 function triggerBytesDownload(bytes: Uint8Array, filename: string): void {
@@ -144,8 +145,8 @@ export function createCursorXIIPublicApi(hooks: {
       return ANIMAL_PACK_SCHEMA_INFO;
     },
 
-    getAiPrompt() {
-      return AI_PET_CREATOR_PROMPT;
+    getAiPrompt(locale?: 'zh' | 'en') {
+      return getAiPetCreatorPrompt(locale ?? getLocale());
     },
   };
 

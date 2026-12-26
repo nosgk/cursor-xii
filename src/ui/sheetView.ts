@@ -9,26 +9,37 @@ import {
   getActiveCoatKey,
   type CatClipName,
 } from '../engine/catRuntime';
+import { onLocaleChange, t } from '../i18n';
 
 const TAU = Math.PI * 2;
 
+type CompassKey =
+  | 'upLeft'
+  | 'up'
+  | 'upRight'
+  | 'left'
+  | 'right'
+  | 'downLeft'
+  | 'down'
+  | 'downRight';
+
 interface CompassDir {
-  label: string;
+  key: CompassKey;
   yaw: number;
   arrow: string;
 }
 
 // CatRig coordinate system: +Z = down toward viewer (yaw = 0), +X = screen right (yaw = +PI/2)
 const COMPASS_GRID: (CompassDir | null)[] = [
-  { label: 'Facing up left', yaw: -Math.PI * 0.75, arrow: '↖' },
-  { label: 'Facing up', yaw: Math.PI, arrow: '↑' },
-  { label: 'Facing up right', yaw: Math.PI * 0.75, arrow: '↗' },
-  { label: 'Facing left', yaw: -Math.PI * 0.5, arrow: '←' },
+  { key: 'upLeft', yaw: -Math.PI * 0.75, arrow: '↖' },
+  { key: 'up', yaw: Math.PI, arrow: '↑' },
+  { key: 'upRight', yaw: Math.PI * 0.75, arrow: '↗' },
+  { key: 'left', yaw: -Math.PI * 0.5, arrow: '←' },
   null,
-  { label: 'Facing right', yaw: Math.PI * 0.5, arrow: '→' },
-  { label: 'Facing down left', yaw: -Math.PI * 0.25, arrow: '↙' },
-  { label: 'Facing down', yaw: 0, arrow: '↓' },
-  { label: 'Facing down right', yaw: Math.PI * 0.25, arrow: '↘' },
+  { key: 'right', yaw: Math.PI * 0.5, arrow: '→' },
+  { key: 'downLeft', yaw: -Math.PI * 0.25, arrow: '↙' },
+  { key: 'down', yaw: 0, arrow: '↓' },
+  { key: 'downRight', yaw: Math.PI * 0.25, arrow: '↘' },
 ];
 
 const ICON_PAUSE = `<rect x="4.5" y="3.5" width="2.4" height="9" rx="1" fill="currentColor"/><rect x="9.1" y="3.5" width="2.4" height="9" rx="1" fill="currentColor"/>`;
@@ -46,9 +57,11 @@ export class SpriteSheetView {
   private speedBtns: NodeListOf<HTMLButtonElement>;
 
   private clipButtons = new Map<CatClipName, HTMLButtonElement>();
-  private dirButtons: HTMLButtonElement[] = [];
+  private dirButtons: { btn: HTMLButtonElement; key: CompassKey }[] = [];
   private stripCanvases = new Map<CatClipName, HTMLCanvasElement[]>();
   private stripButtons = new Map<CatClipName, HTMLButtonElement[]>();
+  private stripTitles = new Map<CatClipName, HTMLElement>();
+  private stripMetas = new Map<CatClipName, HTMLElement>();
   private activeStripKey = '';
 
   clip: CatClipName = 'walk';
@@ -76,16 +89,92 @@ export class SpriteSheetView {
     this.buildCompass();
     this.buildTransport();
     this.buildSpriteStrips();
+    this.syncLocale();
     this.syncControls();
+
+    onLocaleChange(() => {
+      this.syncLocale();
+      this.syncControls();
+    });
+  }
+
+  syncLocale(): void {
+    const s = t();
+    const sh = s.sheet;
+
+    const eyebrow = document.getElementById('sheet-eyebrow');
+    const heading = document.getElementById('sheet-heading');
+    const subtitle = document.getElementById('sheet-subtitle');
+    if (eyebrow) eyebrow.textContent = sh.eyebrow;
+    if (heading) heading.textContent = sh.title;
+    if (subtitle) subtitle.textContent = sh.subtitle;
+
+    document.getElementById('player')?.setAttribute('aria-label', sh.playerAria);
+    this.clipsEl.setAttribute('aria-label', sh.clipsAria);
+    this.scrubEl.setAttribute('aria-label', sh.scrubberAria);
+    this.dirsEl.setAttribute('aria-label', sh.compassAria);
+    document.getElementById('speed')?.setAttribute('aria-label', sh.speedAria);
+    this.rowsEl.setAttribute('aria-label', sh.rowsAria);
+
+    const prevBtn = document.getElementById('btn-prev');
+    const playBtn = document.getElementById('btn-play');
+    const nextBtn = document.getElementById('btn-next');
+    if (prevBtn) {
+      prevBtn.title = sh.prevFrame;
+      prevBtn.setAttribute('aria-label', sh.prevFrame);
+    }
+    if (playBtn) {
+      playBtn.title = sh.playPause;
+      playBtn.setAttribute('aria-label', sh.playPause);
+    }
+    if (nextBtn) {
+      nextBtn.title = sh.nextFrame;
+      nextBtn.setAttribute('aria-label', sh.nextFrame);
+    }
+
+    for (const meta of SHEET_CLIPS) {
+      const clipLabel = s.clips[meta.name] ?? meta.label;
+      const btn = this.clipButtons.get(meta.name);
+      if (btn) btn.textContent = clipLabel;
+
+      const titleEl = this.stripTitles.get(meta.name);
+      if (titleEl) titleEl.textContent = clipLabel;
+
+      const metaEl = this.stripMetas.get(meta.name);
+      if (metaEl) {
+        const durStr = String(meta.duration);
+        metaEl.textContent =
+          meta.stripFrames === meta.frames
+            ? sh.stripMetaFull(meta.frames, durStr)
+            : sh.stripMetaSampled(meta.stripFrames, meta.frames, durStr);
+      }
+
+      const frameBtns = this.stripButtons.get(meta.name);
+      if (frameBtns) {
+        const count = frameBtns.length;
+        for (let i = 0; i < count; i++) {
+          const frameTitle = sh.stripFrameTitle(clipLabel, Math.round((i / count) * meta.frames) + 1);
+          frameBtns[i].title = frameTitle;
+          frameBtns[i].setAttribute('aria-label', frameTitle);
+        }
+      }
+    }
+
+    for (const item of this.dirButtons) {
+      const lbl = sh.compass[item.key];
+      item.btn.title = lbl;
+      item.btn.setAttribute('aria-label', lbl);
+    }
   }
 
   private buildClipButtons(): void {
     this.clipsEl.innerHTML = '';
+    const s = t();
     for (const meta of SHEET_CLIPS) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'pill-btn';
-      btn.textContent = meta.label;
+      btn.textContent = s.clips[meta.name] ?? meta.label;
       btn.addEventListener('click', () => {
         this.selectClip(meta.name, 0);
       });
@@ -97,6 +186,7 @@ export class SpriteSheetView {
   private buildCompass(): void {
     this.dirsEl.innerHTML = '';
     this.dirButtons = [];
+    const sh = t().sheet;
     for (const item of COMPASS_GRID) {
       if (!item) {
         const dot = document.createElement('div');
@@ -105,19 +195,20 @@ export class SpriteSheetView {
         this.dirsEl.appendChild(dot);
         continue;
       }
+      const lbl = sh.compass[item.key];
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'circle-btn';
       btn.textContent = item.arrow;
-      btn.title = item.label;
-      btn.setAttribute('aria-label', item.label);
+      btn.title = lbl;
+      btn.setAttribute('aria-label', lbl);
       btn.dataset.yaw = String(item.yaw);
       btn.addEventListener('click', () => {
         this.yaw = item.yaw;
         this.markDirty();
         this.syncControls();
       });
-      this.dirButtons.push(btn);
+      this.dirButtons.push({ btn, key: item.key });
       this.dirsEl.appendChild(btn);
     }
   }
@@ -166,19 +257,38 @@ export class SpriteSheetView {
     this.rowsEl.innerHTML = '';
     this.stripButtons.clear();
     this.stripCanvases.clear();
+    this.stripTitles.clear();
+    this.stripMetas.clear();
 
-    for (const meta of SHEET_CLIPS) {
+    const s = t();
+    const sh = s.sheet;
+
+    for (let rowIdx = 0; rowIdx < SHEET_CLIPS.length; rowIdx++) {
+      const meta = SHEET_CLIPS[rowIdx];
+      const clipLabel = s.clips[meta.name] ?? meta.label;
       const row = document.createElement('article');
       row.className = 'strip-row';
+      row.style.setProperty('--row-index', String(Math.min(rowIdx, 8)));
 
       const head = document.createElement('div');
       head.className = 'strip-head';
-      const durStr = Number.isInteger(meta.duration) ? `${meta.duration}` : `${meta.duration}`;
+      const durStr = String(meta.duration);
       const frameText =
         meta.stripFrames === meta.frames
-          ? `${meta.frames} frames, ${durStr} s`
-          : `${meta.stripFrames} of ${meta.frames} frames, ${durStr} s`;
-      head.innerHTML = `<span class="strip-title">${meta.label}</span><span class="strip-meta">${frameText}</span>`;
+          ? sh.stripMetaFull(meta.frames, durStr)
+          : sh.stripMetaSampled(meta.stripFrames, meta.frames, durStr);
+
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'strip-title';
+      titleSpan.textContent = clipLabel;
+
+      const metaSpan = document.createElement('span');
+      metaSpan.className = 'strip-meta';
+      metaSpan.textContent = frameText;
+
+      head.append(titleSpan, metaSpan);
+      this.stripTitles.set(meta.name, titleSpan);
+      this.stripMetas.set(meta.name, metaSpan);
 
       const grid = document.createElement('div');
       grid.className = 'strip-grid';
@@ -190,7 +300,7 @@ export class SpriteSheetView {
         const frameBtn = document.createElement('button');
         frameBtn.type = 'button';
         frameBtn.className = 'strip-frame';
-        frameBtn.title = `${meta.label} — Frame ${Math.round((i / count) * meta.frames) + 1}`;
+        frameBtn.title = sh.stripFrameTitle(clipLabel, Math.round((i / count) * meta.frames) + 1);
 
         const pad = document.createElement('i');
         pad.className = 'strip-pad';
@@ -248,11 +358,13 @@ export class SpriteSheetView {
 
   private syncControls(): void {
     const meta = SHEET_CLIP_MAP[this.clip];
+    const sh = t().sheet;
+
     for (const [id, btn] of this.clipButtons) {
       btn.classList.toggle('active', id === this.clip);
     }
 
-    for (const btn of this.dirButtons) {
+    for (const { btn } of this.dirButtons) {
       const y = Number(btn.dataset.yaw);
       const diff = Math.abs(Math.atan2(Math.sin(y - this.yaw), Math.cos(y - this.yaw)));
       btn.classList.toggle('active', diff < 0.05);
@@ -264,12 +376,13 @@ export class SpriteSheetView {
 
     this.bonesBtn.classList.toggle('active', this.showBones);
     this.bonesBtn.setAttribute('aria-pressed', String(this.showBones));
+    this.bonesBtn.textContent = this.showBones ? sh.hideBones : sh.showBones;
     this.playIconEl.innerHTML = this.playing ? ICON_PAUSE : ICON_PLAY;
 
     this.scrubEl.max = String(meta.frames - 1);
     const frameIdx = Math.floor(this.frameFloat) % meta.frames;
     this.scrubEl.value = String(frameIdx);
-    this.readoutEl.textContent = `Frame ${frameIdx + 1} of ${meta.frames}`;
+    this.readoutEl.textContent = sh.frameReadout(frameIdx + 1, meta.frames);
     this.syncActiveStripFrame();
   }
 
@@ -280,7 +393,7 @@ export class SpriteSheetView {
       this.frameFloat = (this.frameFloat + dt * fps * this.speed) % meta.frames;
       const frameIdx = Math.floor(this.frameFloat) % meta.frames;
       this.scrubEl.value = String(frameIdx);
-      this.readoutEl.textContent = `Frame ${frameIdx + 1} of ${meta.frames}`;
+      this.readoutEl.textContent = t().sheet.frameReadout(frameIdx + 1, meta.frames);
       this.syncActiveStripFrame();
     }
 

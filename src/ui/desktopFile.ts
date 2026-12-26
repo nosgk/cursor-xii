@@ -1,21 +1,14 @@
+import { getLocale, onLocaleChange, t } from '../i18n';
+
 const TAG_COLORS = [
-  { name: 'Red', hex: '#ff453a' },
-  { name: 'Orange', hex: '#ff9f0a' },
-  { name: 'Yellow', hex: '#ffd60a' },
-  { name: 'Green', hex: '#30d158' },
-  { name: 'Blue', hex: '#0a84ff' },
-  { name: 'Purple', hex: '#bf5af2' },
-  { name: 'Gray', hex: '#8e8e93' },
+  { key: 'Red', hex: '#ff453a' },
+  { key: 'Orange', hex: '#ff9f0a' },
+  { key: 'Yellow', hex: '#ffd60a' },
+  { key: 'Green', hex: '#30d158' },
+  { key: 'Blue', hex: '#0a84ff' },
+  { key: 'Purple', hex: '#bf5af2' },
+  { key: 'Gray', hex: '#8e8e93' },
 ];
-
-const MEOW_TXT_CONTENT = `meow
-meow meow
-meow meow meow
-
-To do
-1. Nap
-2. Catch the yarn
-3. Nap again`;
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
@@ -32,7 +25,8 @@ interface VirtualFile {
   selected: boolean;
   trashed: boolean;
   content: string;
-  createdAt: string;
+  isDefaultContent?: boolean;
+  createdDate: Date;
   el?: HTMLElement;
 }
 
@@ -73,11 +67,6 @@ export class DesktopFileLayer {
 
   constructor(private onInteraction: (ev: FileInteractionEvent) => void) {
     this.container = document.getElementById('desktop-files') as HTMLElement;
-    const nowStr = new Date().toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-    });
 
     const initial: VirtualFile = {
       id: 'meow-1',
@@ -90,12 +79,24 @@ export class DesktopFileLayer {
       tagColor: null,
       selected: false,
       trashed: false,
-      content: MEOW_TXT_CONTENT,
-      createdAt: nowStr,
+      content: t().desktopFile.meowContent,
+      isDefaultContent: true,
+      createdDate: new Date(),
     };
     this.files.push(initial);
     this.layoutFiles();
     this.renderFiles();
+
+    onLocaleChange(() => {
+      const df = t().desktopFile;
+      for (const f of this.files) {
+        if (f.isDefaultContent) f.content = df.meowContent;
+      }
+      if (this.restoreBtn) {
+        this.restoreBtn.textContent = df.restoreBtn;
+      }
+      this.closeMenu();
+    });
 
     window.addEventListener('resize', () => {
       this.layoutFiles();
@@ -355,36 +356,39 @@ export class DesktopFileLayer {
       menu.appendChild(sep);
     };
 
-    addBtn('Open', () => this.openFileWindow(file));
-    addBtn('Open With', () => this.openFileWindow(file), '›');
+    const df = t().desktopFile;
+
+    addBtn(df.open, () => this.openFileWindow(file));
+    addBtn(df.openWith, () => this.openFileWindow(file), '›');
     addSep();
-    addBtn('Move to Trash', () => this.trashFile(file));
+    addBtn(df.moveToTrash, () => this.trashFile(file));
     addSep();
-    addBtn('Get Info', () => this.openInfoWindow(file));
-    addBtn('Rename', () => this.beginRename(file));
-    addBtn(`Compress "${file.name}"`, () => this.compressFile(file));
-    addBtn('Duplicate', () => this.duplicateFile(file));
-    addBtn('Make Alias', () => this.makeAlias(file));
-    addBtn('Quick Look', () => this.openFileWindow(file));
+    addBtn(df.getInfo, () => this.openInfoWindow(file));
+    addBtn(df.rename, () => this.beginRename(file));
+    addBtn(df.compress(file.name), () => this.compressFile(file));
+    addBtn(df.duplicate, () => this.duplicateFile(file));
+    addBtn(df.makeAlias, () => this.makeAlias(file));
+    addBtn(df.quickLook, () => this.openFileWindow(file));
     addSep();
-    addBtn('Copy', () => {
+    addBtn(df.copy, () => {
       navigator.clipboard?.writeText(file.content).catch(() => {});
     });
     addSep();
 
     const tagsRow = document.createElement('div');
     tagsRow.className = 'mm-tags';
-    for (const t of TAG_COLORS) {
+    for (const tag of TAG_COLORS) {
+      const colorLabel = df.tagColors[tag.key] ?? tag.key;
       const dot = document.createElement('button');
       dot.type = 'button';
-      dot.className = `mm-tag-dot${file.tagColor === t.hex ? ' active' : ''}`;
-      dot.style.background = t.hex;
-      dot.title = t.name;
-      dot.setAttribute('aria-label', `${t.name} tag`);
+      dot.className = `mm-tag-dot${file.tagColor === tag.hex ? ' active' : ''}`;
+      dot.style.background = tag.hex;
+      dot.title = colorLabel;
+      dot.setAttribute('aria-label', df.tagAria(colorLabel));
       dot.addEventListener('click', (e) => {
         e.stopPropagation();
         this.onInteraction({ kind: 'click', side: 'left', x: e.clientX, y: e.clientY });
-        file.tagColor = file.tagColor === t.hex ? null : t.hex;
+        file.tagColor = file.tagColor === tag.hex ? null : tag.hex;
         this.updateFileVisual(file);
         this.closeMenu();
       });
@@ -419,7 +423,7 @@ export class DesktopFileLayer {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'restore-pill';
-      btn.textContent = 'Restore meow.txt';
+      btn.textContent = t().desktopFile.restoreBtn;
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         for (const f of this.files) f.trashed = false;
@@ -471,13 +475,15 @@ export class DesktopFileLayer {
   }
 
   private duplicateFile(file: VirtualFile): void {
+    const suffix = t().desktopFile.copySuffix;
     const m = /^(.+?)(\.[^.]+)?$/.exec(file.name);
-    const nextName = m ? `${m[1]} copy${m[2] ?? ''}` : `${file.name} copy`;
+    const nextName = m ? `${m[1]}${suffix}${m[2] ?? ''}` : `${file.name}${suffix}`;
     this.spawnDerivedFile(file, nextName, file.kind);
   }
 
   private makeAlias(file: VirtualFile): void {
-    this.spawnDerivedFile(file, `${file.name} alias`, 'alias');
+    const suffix = t().desktopFile.aliasSuffix;
+    this.spawnDerivedFile(file, `${file.name}${suffix}`, 'alias');
   }
 
   private spawnDerivedFile(source: VirtualFile, name: string, kind: VirtualFile['kind']): void {
@@ -496,7 +502,8 @@ export class DesktopFileLayer {
       selected: true,
       trashed: false,
       content: source.content,
-      createdAt: source.createdAt,
+      isDefaultContent: source.isDefaultContent,
+      createdDate: source.createdDate,
     };
     this.updateNormalized(nf);
     this.files.push(nf);
@@ -518,7 +525,7 @@ export class DesktopFileLayer {
     win.innerHTML = `
       <div class="mw-bar">
         <div class="mw-dots">
-          <button type="button" class="mw-dot close" aria-label="Close"></button>
+          <button type="button" class="mw-dot close" aria-label="${t().desktopFile.closeAria}"></button>
           <span class="mw-dot min"></span>
           <span class="mw-dot max"></span>
         </div>
@@ -591,21 +598,28 @@ export class DesktopFileLayer {
   }
 
   private openInfoWindow(file: VirtualFile): void {
+    const df = t().desktopFile;
+    const dateLocale = getLocale() === 'zh' ? 'zh-CN' : 'en-US';
+    const createdStr = file.createdDate.toLocaleDateString(dateLocale, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
     const kindName =
       file.kind === 'zip'
-        ? 'ZIP Archive'
+        ? df.kindZip
         : file.kind === 'alias'
-          ? 'Shortcut / Alias'
-          : 'Plain Text Document';
+          ? df.kindAlias
+          : df.kindTxt;
     const html = `
       <div class="mw-info-grid">
-        <span class="mw-info-k">Kind</span><span>${kindName}</span>
-        <span class="mw-info-k">Size</span><span>74 bytes (4 KB on disk)</span>
-        <span class="mw-info-k">Where</span><span>C:\\Users\\cat\\Desktop</span>
-        <span class="mw-info-k">Created</span><span>${file.createdAt}</span>
-        <span class="mw-info-k">Tags</span><span>${file.tagColor ? 'Tagged' : 'None'}</span>
+        <span class="mw-info-k">${df.infoKind}</span><span>${kindName}</span>
+        <span class="mw-info-k">${df.infoSize}</span><span>${df.infoSizeVal}</span>
+        <span class="mw-info-k">${df.infoWhere}</span><span>C:\\Users\\cat\\Desktop</span>
+        <span class="mw-info-k">${df.infoCreated}</span><span>${createdStr}</span>
+        <span class="mw-info-k">${df.infoTags}</span><span>${file.tagColor ? df.tagged : df.tagNone}</span>
       </div>
     `;
-    this.createWindow(`${file.name} Info`, html);
+    this.createWindow(df.infoTitle(file.name), html);
   }
 }
