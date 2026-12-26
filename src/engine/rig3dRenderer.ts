@@ -2648,7 +2648,8 @@ export function renderRig3DAvatar(
   ctx.clip();
 
   // Warm subtle medallion backdrop so white-furred 3D pets pop sharply in circular buttons
-  const bg = model.fxTheme?.style === 'destined-death' ? ['#362229', '#1b151a'] : ['#dcdad5', '#c8c5be'];
+  const useDarkBg = model.sdfRig?.armorStyle === 'maliketh' || model.fxTheme?.style === 'destined-death';
+  const bg = useDarkBg ? ['#362229', '#1b151a'] : ['#dcdad5', '#c8c5be'];
   const grad = ctx.createRadialGradient(size * 0.5, size * 0.44, size * 0.08, size * 0.5, size * 0.5, size * 0.52);
   grad.addColorStop(0, bg[0]);
   grad.addColorStop(1, bg[1]);

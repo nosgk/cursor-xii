@@ -363,6 +363,8 @@ class CustomAnimalRegistry {
           filename: rec.filename,
           source: 'imported',
         });
+        // Built-in bundled Maliketh always comes from the current app bundle so stale cached copies never mask updates
+        if (parsed.id === 'maliketh-black-blade') continue;
         keepImportedIds.add(parsed.id);
         await this.registerParsedPack(parsed, { persist: false, notify: false });
       } catch {

@@ -153,7 +153,7 @@ const MALIKETH_META: CoatMeta = {
   source: 'bundled',
   author: 'Cursor XII 3D Rig',
   description:
-    '艾尔登法环「黑剑」玛利喀斯 — 真 3D 骨骼建模大狗狗，黑金甲冑与蓬松白鬃、金环白尾、背负 3D 黑剑与命定之死黑红剑气。',
+    '艾尔登法环玛利喀斯 — 真 3D 骨骼建模大狗狗，黑金贴肤甲冑纹理、蓬松白鬃、可爱白肚皮、飘逸黑金腰带与金环白尾。',
   spec: CatRig.COATS.black,
 };
 

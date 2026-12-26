@@ -1,18 +1,14 @@
 /**
- * Real-Time WebGL2 2-Pass MRT 3D Pet Renderer Core (`WebGLPetCore`).
+ * Crisp 2x-SSAA WebGL2 2-Pass MRT 3D Pet Renderer Core (`WebGLPetCore`).
  *
- * Architecture inspired by the Luo Xiaohei CatCursor WebGL2 pipeline and upgraded for
- * comic-outlined multi-material 3D characters:
- *  - Pass 1 (3D Geometry Rasterization):
- *      Exact CatRig 22° elevation orthographic projection into an offscreen WebGL2 FBO with:
- *        * DEPTH_COMPONENT24 hardware per-pixel Z-buffer (100% eliminates painter's clipping!)
- *        * COLOR_ATTACHMENT0: crisp 2-tone / metallic cel-shaded RGBA color
- *        * COLOR_ATTACHMENT1: per-pixel G-Buffer (partId, 16-bit linear depth, materialGroup)
- *  - Pass 2 (Screen-Space Post-Process):
- *      * Crisp comic ink lines (`#242226`) along 3D depth overlaps and fur-vs-armor boundaries
- *        with seamless joint fusion at anatomical sockets (shoulders, hips, neck, mane roots)
- *      * Uniform anti-aliased outer comic ink silhouette + `#F6F6F3` paper-sticker border
- *  - Zero-GC pre-allocated dynamic VBO batching composited directly onto any 2D Canvas via `drawImage`.
+ * Combines Luo Xiaohei's hardware 24-bit Z-buffer MRT architecture with:
+ *  - Procedural per-pixel **skin-texture armor** rendered analytically in Pass 1 via GLSL `fwidth()`
+ *    (zero separate protruding armor blocks, zero armor-vs-body clipping, vector-sharp gold/ink edges!)
+ *  - Exact **2x physical-pixel integer supersampling** + pixel-snapped `drawImage` compositing
+ *    (eliminates double-bilinear blur completely!)
+ *  - Clean Pass 2 comic ink silhouette (`#242226`), unified `#F6F6F3` paper-sticker border,
+ *    and seamless anatomical joint fusion (head/body/mane/limbs melt smoothly at roots while
+ *    drawing crisp comic overlap lines only where foreground 3D parts pass in front of background parts).
  */
 
 export const CATRIG_ELEV = (22 * Math.PI) / 180;
@@ -21,21 +17,25 @@ export const COS_E = Math.cos(CATRIG_ELEV);
 const TAU = Math.PI * 2;
 
 export type Vec3 = [number, number, number];
+export type Vec4 = [number, number, number, number];
 
 export interface MatDef {
   base: [number, number, number];
   shade: [number, number, number];
-  spec?: [number, number, number];
-  /** 0 = unlit flat, 1 = 2-tone cel shaded, 2 = cel + metallic highlight */
-  litMode: 0 | 1 | 2;
-  /**
-   * 0 = facial / unlit decal (no interior ink erosion)
-   * 1 = fur
-   * 2 = gold trim / gold guard (keeps vivid gold uncluttered, ink drawn on neighboring fur)
-   * 3 = charcoal armor
-   * 4 = obsidian blade / weapon
-   */
-  matGroup: 0 | 1 | 2 | 3 | 4;
+  /** 0 = unlit flat, 1 = crisp 2-tone cel shaded */
+  litMode: 0 | 1;
+  /** 0 = decal (no post rim erosion), 1 = fur/body/skin, 2 = accessory (ear/sash) */
+  matGroup: 0 | 1 | 2;
+}
+
+export interface SkinPalette {
+  fur: [number, number, number];
+  furShade: [number, number, number];
+  armor: [number, number, number];
+  armorShade: [number, number, number];
+  gold: [number, number, number];
+  ink: [number, number, number];
+  blush: [number, number, number];
 }
 
 export interface EllipticalFrame {
@@ -45,6 +45,8 @@ export interface EllipticalFrame {
   z: Vec3;
   rx: number;
   ry: number;
+  /** Optional longitudinal parameter (e.g. spine t) for procedural skin textures */
+  u?: number;
 }
 
 interface DrawBatch {
@@ -111,6 +113,7 @@ const VS_3D = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aP;
 layout(location=1) in vec3 aN;
+layout(location=2) in vec4 aUV;
 uniform float uSE;
 uniform float uCE;
 uniform float uCamW;
@@ -118,11 +121,13 @@ uniform float uCamH;
 uniform float uUpOff;
 out vec3 vN;
 out float vDist;
+out vec4 vUV;
 void main() {
   float up = aP.y * uCE - aP.z * uSE - uUpOff;
   float camDepth = aP.z * uCE + aP.y * uSE;
   vDist = 500.0 - camDepth;
   vN = aN;
+  vUV = aUV;
   gl_Position = vec4(
     aP.x / (uCamW * 0.5),
     up / (uCamH * 0.5),
@@ -135,31 +140,306 @@ const FS_3D = `#version 300 es
 precision highp float;
 in vec3 vN;
 in float vDist;
+in vec4 vUV;
+
 uniform vec3 uBase;
 uniform vec3 uShade;
-uniform vec3 uSpec;
 uniform float uLitMode;
 uniform float uPartId;
 uniform float uMatGroup;
+uniform vec3 uFur;
+uniform vec3 uFurShade;
+uniform vec3 uArmor;
+uniform vec3 uArmorShade;
+uniform vec3 uGold;
+uniform vec3 uInk;
+uniform vec3 uBlush;
+uniform float uSitUp;
+uniform float uHappy;
+
 layout(location=0) out vec4 oC;
 layout(location=1) out vec4 oM;
+
+// Crisp fwidth-antialiased mask: returns 1 inside (d < 0), 0 outside (d > 0)
+float aaMask(float d) {
+  float fw = max(fwidth(d), 1e-4);
+  return 1.0 - smoothstep(-fw * 0.85, fw * 0.85, d);
+}
+
+// Crisp fwidth-antialiased stroke band of half-width hw around d == 0
+float aaStroke(float d, float hw) {
+  float ad = abs(d) - hw;
+  float fw = max(fwidth(d), 1e-4);
+  return 1.0 - smoothstep(-fw * 0.85, fw * 0.85, ad);
+}
+
+float helmRimEl(float az) {
+  float a = abs(az);
+  if (a < 0.78) {
+    return mix(-0.14, 0.22, pow(a / 0.78, 0.78));
+  }
+  float u = clamp((a - 0.78) / (1.72 - 0.78), 0.0, 1.0);
+  return mix(0.22, 0.64, u * u);
+}
+
 void main() {
   vec3 n = normalize(vN);
   if (!gl_FrontFacing) n = -n;
-  vec3 L = normalize(vec3(-0.36, 0.78, 0.51));
+  // Upper-left key light matching CatRig & b008b10 warm mauve cel shading
+  vec3 L = normalize(vec3(-0.42, 0.76, 0.48));
   float ndl = dot(n, L);
-  vec3 col = uBase;
-  if (uLitMode > 0.5) {
-    float lit = smoothstep(0.05, 0.16, ndl);
-    col = mix(uShade, uBase, lit);
-    if (uLitMode > 1.5) {
-      float hi = smoothstep(0.70, 0.80, ndl);
-      col = mix(col, uSpec, hi * 0.70);
+  float litFur = smoothstep(0.04, 0.16, ndl);
+  float litArm = smoothstep(0.02, 0.14, ndl);
+
+  vec3 furCol = mix(uFurShade, uFur, litFur);
+  vec3 armCol = mix(uArmorShade, uArmor, litArm);
+  vec3 goldCol = mix(uGold * 0.82, uGold, smoothstep(-0.25, 0.25, ndl));
+
+  vec3 col = uLitMode > 0.5 ? mix(uShade, uBase, litFur) : uBase;
+  float skinId = floor(vUV.x + 0.5);
+  float outMatGroup = uMatGroup;
+
+  // -------- SKIN 1: Torso & Neck (Scalloped Chest Cuirass + Sleeveless Shoulders + Belly Mark + Waist V-Armor) --------
+  if (skinId == 1.0) {
+    float t = vUV.y;
+    float cA = vUV.z; // +1 = front/ventral belly, -1 = dorsal back
+    float sA = vUV.w; // +-1 = left/right flanks
+    float ang = atan(sA, cA);
+    float frontW = max(0.0, cA);
+    float scallop = cos(ang * 6.0) * 0.046;
+    // Sleeveless armhole curve on upper-front flanks so fluffy white shoulders emerge cleanly!
+    float shoulderZone = exp(-pow((abs(sA) - 0.94) / 0.23, 2.0)) * (0.45 + 0.55 * frontW);
+
+    // 1a. Scalloped Chest Cuirass (sleeveless armholes reveal fluffy white shoulders; exposes white belly below!)
+    float tLow = 0.53 - frontW * 0.03 + scallop + shoulderZone * 0.16;
+    float tHigh = 1.04 + frontW * 0.14 - shoulderZone * 0.13;
+    float dCuirass = max(tLow - t, t - tHigh);
+    float mCuirass = aaMask(dCuirass);
+
+    // 1b. Pelvis Waist V-Armor (front V-dip, cleanly exposing white belly between chest & waist!)
+    float vDip = pow(frontW, 1.5) * 0.10;
+    float hipCut = exp(-pow((abs(sA) - 0.92) / 0.25, 2.0)) * 0.05;
+    float tWLow = -0.04 - vDip + hipCut;
+    float tWHigh = 0.22 - vDip * 0.25;
+    float dWaist = max(tWLow - t, t - tWHigh);
+    float mWaist = aaMask(dWaist);
+
+    col = furCol;
+
+    // Cute subtle belly curve mark on exposed white tummy (exact b008b10 touch!)
+    if (cA > 0.65) {
+      float bx = sA * 4.5;
+      float by = (t - 0.36) * 8.0 + 0.14 * bx * bx;
+      float bellyArc = aaStroke(by, 0.12) * (1.0 - smoothstep(0.6, 0.9, abs(bx)));
+      col = mix(col, vec3(0.66, 0.60, 0.62), bellyArc * 0.72);
+    }
+
+    // Apply Chest Cuirass skin texture + clean gold bands & comic ink hem
+    if (mCuirass > 0.001 || abs(dCuirass) < 0.05) {
+      vec3 cCol = armCol;
+      // Subtle lower gold trim near scalloped hem (matching Ref #1, #3, #4, #5!)
+      float tLowGold = mix(tLow, tHigh, 0.14);
+      cCol = mix(cCol, goldCol, aaStroke(t - tLowGold, 0.017));
+      // Refined mid-chest gold V-band
+      float tMidGold = mix(tLow, tHigh, 0.54);
+      cCol = mix(cCol, goldCol, aaStroke(t - tMidGold, 0.020));
+      // Gold neck collar trim right inside upper border
+      cCol = mix(cCol, goldCol, aaStroke(t - (tHigh - 0.026), 0.022));
+      col = mix(col, cCol, mCuirass);
+      // Razor-sharp comic ink outline along outer cuirass boundary
+      col = mix(col, uInk, aaStroke(dCuirass, 0.015) * 0.95);
+    }
+
+    // Apply Pelvis Waist V-Armor skin texture + top & lower gold trim & comic ink border
+    if (mWaist > 0.001 || abs(dWaist) < 0.05) {
+      vec3 wCol = armCol;
+      wCol = mix(wCol, goldCol, aaStroke(t - (tWHigh - 0.024), 0.020));
+      wCol = mix(wCol, goldCol, aaStroke(t - (tWLow + 0.028), 0.015));
+      col = mix(col, wCol, mWaist);
+      col = mix(col, uInk, aaStroke(dWaist, 0.015) * 0.95);
     }
   }
+
+  // -------- SKIN 2: Forelimb (Clean White Shoulder/Elbow/Paw + Flush Striped Forearm Bracer & Subtle Upper Cuff) --------
+  else if (skinId == 2.0) {
+    float t = vUV.y; // 0 = scapula, 0.25 = shoulder, 0.52 = elbow, 0.88 = wrist, 1.0 = paw
+    col = furCol;
+
+    // Main forearm bracer (elbow -> wrist), clean dual thin gold cuffs matching b008b10 & Ref #1-4
+    float dBracer = max(0.56 - t, t - 0.84);
+    float mBracer = aaMask(dBracer);
+    if (mBracer > 0.001 || abs(dBracer) < 0.05) {
+      vec3 bCol = armCol;
+      bCol = mix(bCol, goldCol, aaStroke(t - 0.615, 0.016));
+      bCol = mix(bCol, goldCol, aaStroke(t - 0.785, 0.016));
+      col = mix(col, bCol, mBracer);
+      col = mix(col, uInk, aaStroke(dBracer, 0.013) * 0.95);
+    }
+
+    // Subtle upper-arm charcoal-gold wrap (leaving white fluffy shoulder & elbow!)
+    float dUpper = max(0.32 - t, t - 0.45);
+    float mUpper = aaMask(dUpper);
+    if (mUpper > 0.001 || abs(dUpper) < 0.04) {
+      vec3 uCol = armCol;
+      uCol = mix(uCol, goldCol, aaStroke(t - 0.385, 0.015));
+      col = mix(col, uCol, mUpper);
+      col = mix(col, uInk, aaStroke(dUpper, 0.012) * 0.92);
+    }
+  }
+
+  // -------- SKIN 3: Hindlimb (Muscular Striped Thigh Armor + Gold Diamond Knee Mark + White Hock + Ankle Greave) --------
+  else if (skinId == 3.0) {
+    float t = vUV.y; // 0 = hip, 0.37 = stifle/knee, 0.70 = hock, 1.0 = paw
+    float cA = vUV.z; // +1 = front-outer face of thigh/stifle!
+    float sA = vUV.w; // lateral around leg
+    col = furCol;
+
+    // 3a. Muscular Thigh Wrap (hip -> stifle) with clean curved gold stripes
+    float dThigh = max(0.05 - t, t - 0.34);
+    float mThigh = aaMask(dThigh);
+    if (mThigh > 0.001 || abs(dThigh) < 0.05) {
+      vec3 tCol = armCol;
+      tCol = mix(tCol, goldCol, aaStroke(t - 0.155, 0.015));
+      tCol = mix(tCol, goldCol, aaStroke(t - 0.285, 0.016));
+      col = mix(col, tCol, mThigh);
+      col = mix(col, uInk, aaStroke(dThigh, 0.014) * 0.95);
+    }
+
+    // 3b. Iconic Gold-Framed Diamond Knee Plate painted FLUSH squarely on the forward Stifle (Ref #3 & b008b10!)
+    if (cA > 0.10) {
+      float du = (t - 0.37) / 0.115;
+      float dv = sA / 0.64;
+      float dDia = abs(du) + abs(dv) - 1.0;
+      float mDia = aaMask(dDia);
+      if (mDia > 0.001 || abs(dDia) < 0.25) {
+        vec3 dCol = armCol;
+        dCol = mix(dCol, goldCol, aaStroke(dDia + 0.14, 0.13));
+        col = mix(col, dCol, mDia);
+        col = mix(col, uInk, aaStroke(dDia, 0.11) * 0.96);
+      }
+    }
+
+    // 3c. Clean white furry wolf hock -> Sleek charcoal-gold Ankle Greave on vertical metatarsus (hock -> paw)!
+    float dGreave = max(0.74 - t, t - 0.90);
+    float mGreave = aaMask(dGreave);
+    if (mGreave > 0.001 || abs(dGreave) < 0.05) {
+      vec3 gCol = armCol;
+      gCol = mix(gCol, goldCol, aaStroke(t - 0.85, 0.015));
+      col = mix(col, gCol, mGreave);
+      col = mix(col, uInk, aaStroke(dGreave, 0.013) * 0.95);
+    }
+  }
+
+  // -------- SKIN 4: Tied-Plume Tail (Flush Charcoal-and-Gold Tie Ring right at the Pinch!) --------
+  else if (skinId == 4.0) {
+    float u = vUV.y;
+    float bandAt = vUV.z - 0.032;
+    col = furCol;
+    float dBand = abs(u - bandAt) - 0.062;
+    float mBand = aaMask(dBand);
+    if (mBand > 0.001 || abs(dBand) < 0.04) {
+      vec3 rCol = armCol;
+      rCol = mix(rCol, goldCol, aaStroke(u - (bandAt - 0.036), 0.016));
+      rCol = mix(rCol, goldCol, aaStroke(u - (bandAt + 0.036), 0.016));
+      col = mix(col, rCol, mBand);
+      col = mix(col, uInk, aaStroke(dBand, 0.014) * 0.95);
+    }
+  }
+
+  // -------- SKIN 5: Wolf Head + Snout (Flush Sleek Gothic V-Hood Helm + Pointed Cheek Guards + Blush!) --------
+  else if (skinId == 5.0) {
+    // vUV.yzw = continuous head-local (lx, ly, lz) across BOTH skull and elongated snout!
+    vec3 lp = vUV.yzw;
+    float rXZ = max(length(lp.xz), 1e-4);
+    float az = atan(lp.x, lp.z);
+    float el = atan(lp.y, rXZ);
+    float aAz = abs(az);
+
+    col = furCol;
+
+    // Sleek V-Hood Helmet region (exact b008b10 clean silhouette, ZERO north-pole singularity!)
+    float rEl = helmRimEl(az);
+    // Smooth plane extending cleanly over crown & temples so side profile looks sleek & full!
+    float dBack = (-lp.z - 5.2 - max(0.0, lp.y) * 0.25) * 0.058;
+    float dHood = max(rEl - el, dBack);
+    // Keep very tip of white snout & nose clean below the V-beak!
+    float dNoseCut = (lp.z - 25.4) * 0.08;
+    dHood = max(dHood, dNoseCut);
+
+    // Sleek wider gothic Cheek Guards descending cleanly from temple brow-wing (matching Ref #1-5 & b008b10!)
+    float cgU = clamp((rEl + 0.06 - el) / max(0.01, (rEl + 0.06) - (-0.36)), 0.0, 1.0);
+    float cgCenter = mix(0.84, 0.78, cgU);
+    float cgHalf = mix(0.24, 0.055, cgU);
+    float dCheek = max(abs(aAz - cgCenter) - cgHalf, max(-0.36 - el, el - (rEl + 0.06)));
+    dCheek = max(dCheek, (-lp.z - 1.5) * 0.08);
+
+    // Union of V-Hood + Cheek Guards = ONE continuous seamless gothic helm silhouette!
+    float dHelm = min(dHood, dCheek);
+    float mHelm = aaMask(dHelm);
+
+    // Rosy anime blush ticks ('///') on white fur cheeks right below V-visor (exact b008b10 & Ref #2!)
+    if (mHelm < 0.5 && lp.z > 12.0) {
+      float bx = abs(lp.x) - 6.8;
+      float by = lp.y - (-3.2);
+      if (abs(bx) < 3.4 && abs(by) < 2.2) {
+        float slash = 0.0;
+        for (int k = -1; k <= 1; k++) {
+          float ox = bx - float(k) * 1.32;
+          float dTick = abs(ox - by * 0.42) - 0.28;
+          float dLen = abs(by) - 1.15;
+          slash = max(slash, aaMask(max(dTick, dLen)));
+        }
+        col = mix(col, uBlush, slash * mix(0.75, 0.96, uHappy));
+      }
+    }
+
+    // Apply clean matte charcoal helm + crisp fine gold V-visor rim + center ridge + subtle brow dots!
+    if (mHelm > 0.001 || abs(dHelm) < 0.08) {
+      vec3 hCol = armCol;
+      // 1. Clean fine gold V-visor & cheek-guard outer trim right inside border
+      float goldRim = aaStroke(dHelm + 0.032, 0.024);
+      hCol = mix(hCol, goldCol, goldRim);
+      // 2. Single crisp uniform-width gold center crest line from beak tip up over crown peak
+      float centerCrest = aaStroke(lp.x, 0.54) * smoothstep(-4.5, 1.5, lp.z);
+      hCol = mix(hCol, goldCol, centerCrest);
+      // 3. Cute subtle golden brow dots on front visor (matching b008b10!)
+      float dotD = length(vec2((aAz - 0.24) / 0.070, (el - 0.16) / 0.044)) - 1.0;
+      hCol = mix(hCol, goldCol, aaMask(dotD) * smoothstep(2.0, 8.0, lp.z));
+
+      col = mix(col, hCol, mHelm);
+      // Crisp dark comic ink outline separating helm cleanly from white fur!
+      col = mix(col, uInk, aaStroke(dHelm, 0.020) * 0.96);
+    }
+  }
+
+  // -------- SKIN 6: Leaf-Curved Armored Wolf Ears (Flush Charcoal + Clean Gold Outer Rim + Dark Recessed Inner Bowl!) --------
+  else if (skinId == 6.0) {
+    float vTip = vUV.y;    // 0 base -> 1 tip
+    float uEdge = vUV.z;   // -1..+1 across leaf width
+    float isFront = vUV.w; // > 0 front cupped face, <= 0 convex back
+    col = armCol;
+    // Flush crisp gold border along the outer rim of the leaf ear (matching Ref #1-5 & b008b10!)
+    float dRim = min(1.0 - abs(uEdge), 1.0 - vTip * 0.92);
+    float mGold = aaMask(dRim - 0.16);
+    col = mix(col, goldCol, mGold);
+    // Dark recessed inner ear bowl on front face
+    if (isFront > 0.05) {
+      float dInner = length(vec2(uEdge / 0.56, (vTip - 0.42) / 0.36)) - 1.0;
+      col = mix(col, uArmorShade * 0.72, aaMask(dInner));
+    }
+  }
+
+  // -------- SKIN 7: Fluttering Back Sash (Charcoal Ribbon + Crisp Flush Gold Hem Borders!) --------
+  else if (skinId == 7.0) {
+    float vAcross = abs(vUV.z); // 0 center -> 1 edge
+    col = armCol;
+    float mGold = aaMask((1.0 - vAcross) - 0.22);
+    col = mix(col, goldCol, mGold);
+  }
+
   oC = vec4(col, 1.0);
   float zs = clamp((vDist - 320.0) / 360.0, 0.0, 0.9999) * 255.0;
-  oM = vec4(uPartId / 32.0, floor(zs) / 255.0, fract(zs), uMatGroup / 8.0);
+  oM = vec4(uPartId / 32.0, floor(zs) / 255.0, fract(zs), outMatGroup / 8.0);
 }`;
 
 const VS_POST = `#version 300 es
@@ -191,12 +471,11 @@ float dZ(vec4 m) {
 }
 
 bool isSeamlessFurJoint(float a, float b) {
-  // Body(2) <-> Head(1), Legs(3..6), Tail(7), Mane(8,9)
-  if ((a == 2.0 && (b == 1.0 || (b >= 3.0 && b <= 9.0))) ||
-      (b == 2.0 && (a == 1.0 || (a >= 3.0 && a <= 9.0)))) return true;
-  // Head(1) <-> Mane(8,9)
-  if ((a == 1.0 && (b == 8.0 || b == 9.0)) ||
-      (b == 1.0 && (a == 8.0 || a == 9.0))) return true;
+  // Body(2) <-> Head(1), Legs(3..6), Tail(7), Unified Mane Cloud(8)
+  if ((a == 2.0 && (b == 1.0 || (b >= 3.0 && b <= 8.0))) ||
+      (b == 2.0 && (a == 1.0 || (a >= 3.0 && a <= 8.0)))) return true;
+  // Head(1) <-> Unified Mane Cloud(8)
+  if ((a == 1.0 && b == 8.0) || (b == 1.0 && a == 8.0)) return true;
   return false;
 }
 
@@ -209,70 +488,51 @@ void main() {
     float mg = floor(m.a * 8.0 + 0.5);
     float z = dZ(m);
 
-    // Unlit facial decals (nose, blush, fangs, crimson rune, paw pads) stay crisp with zero ink erosion
     if (mg < 0.5 || uRimOn < 0.5) {
       fC = c;
       return;
     }
 
+    // Crisp internal comic overlap contour ONLY where one 3D part overlaps clearly in front of another!
     float ink = 0.0;
-    float rd = max(0.85, uInnerPx);
+    float rd = max(1.0, uInnerPx);
 
     for (int ky = -2; ky <= 2; ky++) {
       for (int kx = -2; kx <= 2; kx++) {
         if (kx == 0 && ky == 0) continue;
         float dist = length(vec2(float(kx), float(ky)));
-        if (dist > 2.1) continue;
-        vec2 u2 = vU + vec2(float(kx), float(ky)) * uTx * (rd * 0.58);
+        if (dist > 2.08) continue;
+        vec2 u2 = vU + vec2(float(kx), float(ky)) * uTx * (rd * 0.54);
         vec4 c2 = texture(uCT, u2);
         if (c2.a < 0.5) continue;
         vec4 m2 = texture(uMT, u2);
         float nid = floor(m2.r * 32.0 + 0.5);
         float nmg = floor(m2.a * 8.0 + 0.5);
-        if (nmg < 0.5) continue;
+        if (nmg < 0.5 || nid == id) continue;
+
         float dz = dZ(m2) - z;
-        float w = dist <= 1.45 ? 1.0 : 0.55;
-
-        // 1. Fur pixel bordering armor / gold trim / blade -> crisp comic ink right outside armor/gold!
-        if (mg == 1.0 && (nmg == 2.0 || nmg == 3.0 || nmg == 4.0)) {
-          if (dz < 4.5) {
-            ink = max(ink, w * 0.96);
-          }
-          continue;
-        }
-
-        // 2. Armor or blade pixel bordering another distinct armor/blade/ear/weapon part across depth
-        if (nid != id) {
-          // Do not outline gold trim vs its own parent charcoal armor (they share partId anyway),
-          // and keep seamless fur joints invisible unless clearly overlapping in depth!
-          if (mg == 1.0 && nmg == 1.0) {
-            bool joint = isSeamlessFurJoint(id, nid);
-            bool manePair = (id == 8.0 && nid == 9.0) || (id == 9.0 && nid == 8.0);
-            float th = joint ? 9.5 : (manePair ? 5.2 : 1.7);
-            float rp = joint ? 4.8 : (manePair ? 3.5 : 2.2);
-            float zf = clamp((dz - th) / rp, 0.0, 1.0);
-            ink = max(ink, zf * w * (manePair ? 0.72 : 0.92));
-          } else {
-            // Armor/gold/weapon overlapping fur or another armor piece in front of background
-            float th = 1.6;
-            float zf = clamp((dz - th) / 2.2, 0.0, 1.0);
-            ink = max(ink, zf * w * 0.95);
-          }
-        }
+        float w = dist <= 1.45 ? 1.0 : 0.45;
+        bool joint = isSeamlessFurJoint(id, nid);
+        // Ears (11,12) and Sash (15) always get a crisp contour wherever they overlap foreground/background
+        bool acc = (mg == 2.0 || nmg == 2.0);
+        float th = acc ? 0.6 : (joint ? 9.8 : 2.0);
+        float rp = acc ? 1.4 : (joint ? 4.2 : 2.0);
+        float zf = clamp((dz - th) / rp, 0.0, 1.0);
+        ink = max(ink, zf * w);
       }
     }
 
-    c.rgb = mix(c.rgb, uInkCol, ink * 0.90);
+    c.rgb = mix(c.rgb, uInkCol, ink * 0.94);
     fC = c;
     return;
   }
 
-  // Outside opaque character: coarse reject -> smooth radial distance for outer comic ink + sticker border!
-  float inkW = max(0.8, uInkPx);
+  // Outside opaque silhouette: razor-sharp anti-aliased comic ink border + unified paper-sticker halo!
+  float inkW = max(1.0, uInkPx);
   float stickW = uStickerOn > 0.5 ? max(0.0, uStickPx) : 0.0;
   float totalW = inkW + stickW;
 
-  // Fast coarse reject (12 angles x 2 rings) skips ~85% of transparent pixels immediately
+  // Coarse early-out skips ~85% of transparent background immediately
   float anyHit = 0.0;
   for (int k = 0; k < 12; k++) {
     float a = float(k) * 0.5235988;
@@ -285,54 +545,61 @@ void main() {
     return;
   }
 
-  // Fine smooth radial search for uniform comic ink edge + unified paper-sticker halo
+  // High-precision radial distance search (8 rings x 24 angles + binary refinement -> razor-crisp edges!)
   float minD = totalW + 2.0;
-  const int RINGS = 6;
+  const int RINGS = 8;
   const int ANGS = 24;
   for (int r = 1; r <= RINGS; r++) {
-    float frac = float(r) / float(RINGS);
-    float rad = totalW * frac;
+    float rad = totalW * (float(r) / float(RINGS));
     if (rad >= minD) break;
     for (int k = 0; k < ANGS; k++) {
       float a = float(k) * 0.2617994;
-      vec2 off = vec2(cos(a), sin(a)) * rad * uTx;
-      if (texture(uCT, vU + off).a > 0.5) {
+      if (texture(uCT, vU + vec2(cos(a), sin(a)) * rad * uTx).a > 0.5) {
         minD = rad;
         break;
       }
     }
   }
-
   if (minD > totalW + 0.5) {
     fC = vec4(0.0);
     return;
   }
 
-  // Refine distance slightly inside the hit ring for crisp sub-pixel AA
+  // 2-step binary refinement inside the hit ring for sub-pixel sharpness!
   float stepD = totalW / float(RINGS);
-  float probeD = max(0.35, minD - stepD * 0.5);
-  for (int k = 0; k < 16; k++) {
-    float a = float(k) * 0.3926991;
-    if (texture(uCT, vU + vec2(cos(a), sin(a)) * probeD * uTx).a > 0.5) {
-      minD = probeD;
-      break;
+  float lo = max(0.0, minD - stepD);
+  float hi = minD;
+  for (int it = 0; it < 2; it++) {
+    float mid = (lo + hi) * 0.5;
+    bool hit = false;
+    for (int k = 0; k < 20; k++) {
+      float a = float(k) * 0.3141593;
+      if (texture(uCT, vU + vec2(cos(a), sin(a)) * mid * uTx).a > 0.5) {
+        hit = true;
+        break;
+      }
     }
+    if (hit) hi = mid;
+    else lo = mid;
   }
+  minD = (lo + hi) * 0.5;
 
+  // Tight crisp 0.42px AA transition (becomes 0.21 physical pixels after 2x SSAA downsample!)
   if (stickW > 0.05) {
-    float inkBlend = 1.0 - smoothstep(inkW - 0.65, inkW + 0.55, minD);
+    float inkBlend = 1.0 - smoothstep(inkW - 0.42, inkW + 0.42, minD);
     vec3 col = mix(uStickCol, uInkCol, inkBlend);
-    float alpha = 1.0 - smoothstep(totalW - 0.75, totalW + 0.45, minD);
+    float alpha = 1.0 - smoothstep(totalW - 0.48, totalW + 0.38, minD);
     fC = vec4(col, alpha);
   } else {
-    float alpha = 1.0 - smoothstep(inkW - 0.65, inkW + 0.45, minD);
+    float alpha = 1.0 - smoothstep(inkW - 0.42, inkW + 0.42, minD);
     fC = vec4(uInkCol, alpha);
   }
 }`;
 
-// ==================== WebGL2 Context & Geometry Builder ====================
+// ==================== WebGL2 Engine & Procedural 3D Primitives ====================
 
-const MAX_VERTS = 84000;
+const MAX_VERTS = 90000;
+const ZERO_UV: Vec4 = [0, 0, 0, 0];
 
 export class WebGLPetEngine {
   private glCanvas: HTMLCanvasElement | null = null;
@@ -343,13 +610,14 @@ export class WebGLPetEngine {
   private vao: WebGLVertexArrayObject | null = null;
   private vboPos: WebGLBuffer | null = null;
   private vboNrm: WebGLBuffer | null = null;
+  private vboUV: WebGLBuffer | null = null;
   private u3: Record<string, WebGLUniformLocation | null> = {};
   private uP: Record<string, WebGLUniformLocation | null> = {};
-  private fboLive: FboTarget | null = null;
-  private fboThumb: FboTarget | null = null;
+  private fboCache = new Map<string, FboTarget>();
 
   private posBuf = new Float32Array(MAX_VERTS * 3);
   private nrmBuf = new Float32Array(MAX_VERTS * 3);
+  private uvBuf = new Float32Array(MAX_VERTS * 4);
   private vCount = 0;
   private batches: DrawBatch[] = [];
 
@@ -400,7 +668,8 @@ export class WebGLPetEngine {
       return tex;
     };
 
-    const texColor = makeTex(gl.LINEAR);
+    // NEAREST on both color & meta inside the 2x SSAA FBO preserves razor-sharp fwidth() borders!
+    const texColor = makeTex(gl.NEAREST);
     const texMeta = makeTex(gl.NEAREST);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texColor, 0);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, texMeta, 0);
@@ -415,12 +684,23 @@ export class WebGLPetEngine {
     return { fb, texColor, texMeta, rbDepth, w, h };
   }
 
-  private freeFbo(gl: WebGL2RenderingContext, target: FboTarget | null): void {
-    if (!target) return;
-    gl.deleteFramebuffer(target.fb);
-    gl.deleteTexture(target.texColor);
-    gl.deleteTexture(target.texMeta);
-    gl.deleteRenderbuffer(target.rbDepth);
+  private getOrMakeFbo(gl: WebGL2RenderingContext, w: number, h: number): FboTarget {
+    const key = `${w}x${h}`;
+    const existing = this.fboCache.get(key);
+    if (existing) return existing;
+    // Keep up to 4 exact-sized FBOs (e.g. main play pet, sheet stage, dock buttons, avatar) without thrashing!
+    if (this.fboCache.size >= 4) {
+      const oldestKey = this.fboCache.keys().next().value!;
+      const old = this.fboCache.get(oldestKey)!;
+      gl.deleteFramebuffer(old.fb);
+      gl.deleteTexture(old.texColor);
+      gl.deleteTexture(old.texMeta);
+      gl.deleteRenderbuffer(old.rbDepth);
+      this.fboCache.delete(oldestKey);
+    }
+    const created = this.makeFbo(gl, w, h);
+    this.fboCache.set(key, created);
+    return created;
   }
 
   ensureReady(): boolean {
@@ -450,10 +730,18 @@ export class WebGLPetEngine {
     this.prog3d = prog3d;
     this.progPost = progPost;
 
-    for (const name of ['uSE', 'uCE', 'uCamW', 'uCamH', 'uUpOff', 'uBase', 'uShade', 'uSpec', 'uLitMode', 'uPartId', 'uMatGroup']) {
+    for (const name of [
+      'uSE', 'uCE', 'uCamW', 'uCamH', 'uUpOff',
+      'uBase', 'uShade', 'uLitMode', 'uPartId', 'uMatGroup',
+      'uFur', 'uFurShade', 'uArmor', 'uArmorShade', 'uGold', 'uInk', 'uBlush',
+      'uSitUp', 'uHappy',
+    ]) {
       this.u3[name] = gl.getUniformLocation(prog3d, name);
     }
-    for (const name of ['uCT', 'uMT', 'uTx', 'uInkPx', 'uStickPx', 'uInnerPx', 'uRimOn', 'uStickerOn', 'uInkCol', 'uStickCol']) {
+    for (const name of [
+      'uCT', 'uMT', 'uTx', 'uInkPx', 'uStickPx', 'uInnerPx',
+      'uRimOn', 'uStickerOn', 'uInkCol', 'uStickCol',
+    ]) {
       this.uP[name] = gl.getUniformLocation(progPost, name);
     }
 
@@ -472,8 +760,13 @@ export class WebGLPetEngine {
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
 
+    this.vboUV = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vboUV);
+    gl.bufferData(gl.ARRAY_BUFFER, this.uvBuf.byteLength, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 0, 0);
+
     gl.bindVertexArray(null);
-    this.fboThumb = this.makeFbo(gl, 256, 256);
     return true;
   }
 
@@ -482,33 +775,41 @@ export class WebGLPetEngine {
     this.batches.length = 0;
   }
 
-  pushTri(a: Vec3, b: Vec3, c: Vec3, na: Vec3, nb: Vec3, nc: Vec3): void {
+  pushTri(
+    a: Vec3, b: Vec3, c: Vec3,
+    na: Vec3, nb: Vec3, nc: Vec3,
+    uva: Vec4 = ZERO_UV, uvb: Vec4 = ZERO_UV, uvc: Vec4 = ZERO_UV
+  ): void {
     if (this.vCount + 3 > MAX_VERTS) return;
-    const o = this.vCount * 3;
+    const o3 = this.vCount * 3;
+    const o4 = this.vCount * 4;
     const p = this.posBuf;
     const n = this.nrmBuf;
-    p[o] = a[0]; p[o + 1] = a[1]; p[o + 2] = a[2];
-    p[o + 3] = b[0]; p[o + 4] = b[1]; p[o + 5] = b[2];
-    p[o + 6] = c[0]; p[o + 7] = c[1]; p[o + 8] = c[2];
-    n[o] = na[0]; n[o + 1] = na[1]; n[o + 2] = na[2];
-    n[o + 3] = nb[0]; n[o + 4] = nb[1]; n[o + 5] = nb[2];
-    n[o + 6] = nc[0]; n[o + 7] = nc[1]; n[o + 8] = nc[2];
+    const u = this.uvBuf;
+    p[o3] = a[0]; p[o3 + 1] = a[1]; p[o3 + 2] = a[2];
+    p[o3 + 3] = b[0]; p[o3 + 4] = b[1]; p[o3 + 5] = b[2];
+    p[o3 + 6] = c[0]; p[o3 + 7] = c[1]; p[o3 + 8] = c[2];
+    n[o3] = na[0]; n[o3 + 1] = na[1]; n[o3 + 2] = na[2];
+    n[o3 + 3] = nb[0]; n[o3 + 4] = nb[1]; n[o3 + 5] = nb[2];
+    n[o3 + 6] = nc[0]; n[o3 + 7] = nc[1]; n[o3 + 8] = nc[2];
+    u[o4] = uva[0]; u[o4 + 1] = uva[1]; u[o4 + 2] = uva[2]; u[o4 + 3] = uva[3];
+    u[o4 + 4] = uvb[0]; u[o4 + 5] = uvb[1]; u[o4 + 6] = uvb[2]; u[o4 + 7] = uvb[3];
+    u[o4 + 8] = uvc[0]; u[o4 + 9] = uvc[1]; u[o4 + 10] = uvc[2]; u[o4 + 11] = uvc[3];
     this.vCount += 3;
   }
 
-  pushFlatTri(a: Vec3, b: Vec3, c: Vec3): void {
-    const fn = v3Nrm(v3Cross(v3Sub(b, a), v3Sub(c, a)), [0, 1, 0]);
-    this.pushTri(a, b, c, fn, fn, fn);
+  pushQuad(
+    a: Vec3, b: Vec3, c: Vec3, d: Vec3,
+    na: Vec3, nb: Vec3, nc: Vec3, nd: Vec3,
+    uva: Vec4 = ZERO_UV, uvb: Vec4 = ZERO_UV, uvc: Vec4 = ZERO_UV, uvd: Vec4 = ZERO_UV
+  ): void {
+    this.pushTri(a, b, c, na, nb, nc, uva, uvb, uvc);
+    this.pushTri(a, c, d, na, nc, nd, uva, uvc, uvd);
   }
 
-  pushQuad(a: Vec3, b: Vec3, c: Vec3, d: Vec3, na: Vec3, nb: Vec3, nc: Vec3, nd: Vec3): void {
-    this.pushTri(a, b, c, na, nb, nc);
-    this.pushTri(a, c, d, na, nc, nd);
-  }
-
-  pushFlatQuad(a: Vec3, b: Vec3, c: Vec3, d: Vec3): void {
+  pushFlatQuad(a: Vec3, b: Vec3, c: Vec3, d: Vec3, uv: Vec4 = ZERO_UV): void {
     const fn = v3Nrm(v3Cross(v3Sub(b, a), v3Sub(c, a)), [0, 1, 0]);
-    this.pushQuad(a, b, c, d, fn, fn, fn, fn);
+    this.pushQuad(a, b, c, d, fn, fn, fn, fn, uv, uv, uv, uv);
   }
 
   record(mat: MatDef, partId: number, build: () => void): void {
@@ -519,11 +820,12 @@ export class WebGLPetEngine {
     }
   }
 
-  // ==================== High-Level 3D Procedural Solid Primitives ====================
+  // ==================== High-Level 3D Skin-Textured Solid Primitives ====================
 
   /**
-   * Smooth Catmull-Rom + Parallel-Transport (Bishop frame) swept solid circular tube
-   * with hemispherical end caps (zero twist, zero open seams).
+   * Smooth Catmull-Rom + Parallel-Transport swept tube with optional procedural skin UV mapping!
+   * When `uvFn(uAlong, cosAng, sinAng)` is provided, passes seamless 360° anatomical coordinates
+   * oriented against an optional reference direction `refDir` (e.g. front-outer stifle direction!).
    */
   addTube(
     pts: Vec3[],
@@ -532,18 +834,36 @@ export class WebGLPetEngine {
     partId: number,
     seg = 16,
     sub = 3,
-    capStart = true,
-    capEnd = true
+    options: {
+      capStart?: boolean;
+      capEnd?: boolean;
+      uStart?: number;
+      uEnd?: number;
+      uKeys?: number[];
+      refDir?: Vec3;
+      uvFn?: (uAlong: number, cosAng: number, sinAng: number) => Vec4;
+    } = {}
   ): void {
     if (pts.length < 2) return;
+    const capStart = options.capStart !== false;
+    const capEnd = options.capEnd !== false;
+    const uKeys = options.uKeys && options.uKeys.length === pts.length ? options.uKeys : null;
+    const uStart = uKeys ? uKeys[0] : (options.uStart ?? 0);
+    const uEnd = uKeys ? uKeys[uKeys.length - 1] : (options.uEnd ?? 1);
+    const uvFn = options.uvFn;
+
     this.record(mat, partId, () => {
       const P: Vec3[] = [];
       const R: number[] = [];
-      for (let i = 0; i < pts.length - 1; i++) {
+      const U: number[] = [];
+      const totalSegs = pts.length - 1;
+      for (let i = 0; i < totalSegs; i++) {
         const a = pts[Math.max(0, i - 1)];
         const b = pts[i];
         const c = pts[i + 1];
         const d = pts[Math.min(pts.length - 1, i + 2)];
+        const uk0 = uKeys ? uKeys[i] : uStart + (uEnd - uStart) * (i / totalSegs);
+        const uk1 = uKeys ? uKeys[i + 1] : uStart + (uEnd - uStart) * ((i + 1) / totalSegs);
         for (let k = 0; k < sub; k++) {
           const t = k / sub;
           const t2 = t * t;
@@ -553,46 +873,70 @@ export class WebGLPetEngine {
             0.5 * (2 * b[1] + (c[1] - a[1]) * t + (2 * a[1] - 5 * b[1] + 4 * c[1] - d[1]) * t2 + (3 * b[1] - a[1] - 3 * c[1] + d[1]) * t3),
             0.5 * (2 * b[2] + (c[2] - a[2]) * t + (2 * a[2] - 5 * b[2] + 4 * c[2] - d[2]) * t2 + (3 * b[2] - a[2] - 3 * c[2] + d[2]) * t3),
           ]);
-          const u = t2 * (3 - 2 * t);
-          R.push(radii[i] * (1 - u) + radii[i + 1] * u);
+          const sm = t2 * (3 - 2 * t);
+          R.push(radii[i] * (1 - sm) + radii[i + 1] * sm);
+          U.push(uk0 + (uk1 - uk0) * t);
         }
       }
       P.push(pts[pts.length - 1]);
       R.push(radii[radii.length - 1]);
+      U.push(uEnd);
 
       const T: Vec3[] = P.map((_, i) => v3Nrm(v3Sub(P[Math.min(P.length - 1, i + 1)], P[Math.max(0, i - 1)]), [0, 1, 0]));
-      const rings: Array<[Vec3, Vec3, number]> = [];
+      const rings: Array<[Vec3, Vec3, number, number]> = [];
       if (capStart) {
         for (let j = 1; j <= 3; j++) {
           const a = (j * Math.PI) / 8;
-          rings.push([v3AddScaled(P[0], T[0], -R[0] * Math.cos(a)), T[0], R[0] * Math.sin(a)]);
+          rings.push([v3AddScaled(P[0], T[0], -R[0] * Math.cos(a)), T[0], R[0] * Math.sin(a), uStart]);
         }
       }
-      for (let i = 0; i < P.length; i++) rings.push([P[i], T[i], R[i]]);
+      for (let i = 0; i < P.length; i++) rings.push([P[i], T[i], R[i], U[i]]);
       if (capEnd) {
         const last = P.length - 1;
         for (let j = 1; j <= 3; j++) {
           const a = (j * Math.PI) / 8;
-          rings.push([v3AddScaled(P[last], T[last], R[last] * Math.sin(a)), T[last], R[last] * Math.cos(a)]);
+          rings.push([v3AddScaled(P[last], T[last], R[last] * Math.sin(a)), T[last], R[last] * Math.cos(a), uEnd]);
         }
       }
 
-      let n = v3Ortho(T[0]);
+      let n: Vec3;
+      if (options.refDir) {
+        const proj = v3AddScaled(options.refDir, T[0], -v3Dot(options.refDir, T[0]));
+        n = v3Len(proj) > 1e-4 ? v3Nrm(proj) : v3Ortho(T[0]);
+      } else {
+        n = v3Ortho(T[0]);
+      }
       let prev = T[0];
       const grid: Vec3[][] = [];
       const nGrid: Vec3[][] = [];
+      const uvGrid: Vec4[][] = [];
 
-      for (const [c, t, r] of rings) {
-        const dd = Math.max(-1, Math.min(1, v3Dot(prev, t)));
-        if (dd < 0.9999) {
-          const ax = v3Cross(prev, t);
-          if (v3Len(ax) > 1e-5) n = v3RotAxis(n, v3Nrm(ax), Math.acos(dd));
+      for (const [c, t, r, uVal] of rings) {
+        if (options.refDir) {
+          const proj = v3AddScaled(options.refDir, t, -v3Dot(options.refDir, t));
+          if (v3Len(proj) > 0.12) {
+            n = v3Nrm(proj);
+          } else {
+            const dd = Math.max(-1, Math.min(1, v3Dot(prev, t)));
+            if (dd < 0.9999) {
+              const ax = v3Cross(prev, t);
+              if (v3Len(ax) > 1e-5) n = v3RotAxis(n, v3Nrm(ax), Math.acos(dd));
+            }
+            n = v3Nrm(v3AddScaled(n, t, -v3Dot(n, t)), v3Ortho(t));
+          }
+        } else {
+          const dd = Math.max(-1, Math.min(1, v3Dot(prev, t)));
+          if (dd < 0.9999) {
+            const ax = v3Cross(prev, t);
+            if (v3Len(ax) > 1e-5) n = v3RotAxis(n, v3Nrm(ax), Math.acos(dd));
+          }
+          n = v3Nrm(v3AddScaled(n, t, -v3Dot(n, t)), v3Ortho(t));
         }
-        n = v3Nrm(v3AddScaled(n, t, -v3Dot(n, t)), v3Ortho(t));
         prev = t;
         const b = v3Cross(t, n);
         const row: Vec3[] = [];
         const nRow: Vec3[] = [];
+        const uRow: Vec4[] = [];
         for (let k = 0; k < seg; k++) {
           const a = (TAU * k) / seg;
           const ca = Math.cos(a);
@@ -600,9 +944,11 @@ export class WebGLPetEngine {
           const dr: Vec3 = [n[0] * ca + b[0] * sa, n[1] * ca + b[1] * sa, n[2] * ca + b[2] * sa];
           row.push([c[0] + dr[0] * r, c[1] + dr[1] * r, c[2] + dr[2] * r]);
           nRow.push(dr);
+          uRow.push(uvFn ? uvFn(uVal, ca, sa) : ZERO_UV);
         }
         grid.push(row);
         nGrid.push(nRow);
+        uvGrid.push(uRow);
       }
 
       for (let i = 0; i < grid.length - 1; i++) {
@@ -610,7 +956,8 @@ export class WebGLPetEngine {
           const k2 = (k + 1) % seg;
           this.pushQuad(
             grid[i][k], grid[i][k2], grid[i + 1][k2], grid[i + 1][k],
-            nGrid[i][k], nGrid[i][k2], nGrid[i + 1][k2], nGrid[i + 1][k]
+            nGrid[i][k], nGrid[i][k2], nGrid[i + 1][k2], nGrid[i + 1][k],
+            uvGrid[i][k], uvGrid[i][k2], uvGrid[i + 1][k2], uvGrid[i + 1][k]
           );
         }
       }
@@ -618,9 +965,10 @@ export class WebGLPetEngine {
       if (capStart) {
         const pS = v3AddScaled(P[0], T[0], -R[0]);
         const nS = v3Mul(T[0], -1);
+        const uvS = uvFn ? uvFn(uStart, 0, 0) : ZERO_UV;
         for (let k = 0; k < seg; k++) {
           const k2 = (k + 1) % seg;
-          this.pushTri(pS, grid[0][k2], grid[0][k], nS, nGrid[0][k2], nGrid[0][k]);
+          this.pushTri(pS, grid[0][k2], grid[0][k], nS, nGrid[0][k2], nGrid[0][k], uvS, uvGrid[0][k2], uvGrid[0][k]);
         }
       }
       if (capEnd) {
@@ -628,25 +976,27 @@ export class WebGLPetEngine {
         const pE = v3AddScaled(P[lastP], T[lastP], R[lastP]);
         const nE = T[lastP];
         const la = grid.length - 1;
+        const uvE = uvFn ? uvFn(uEnd, 0, 0) : ZERO_UV;
         for (let k = 0; k < seg; k++) {
           const k2 = (k + 1) % seg;
-          this.pushTri(pE, grid[la][k], grid[la][k2], nE, nGrid[la][k], nGrid[la][k2]);
+          this.pushTri(pE, grid[la][k], grid[la][k2], nE, nGrid[la][k], nGrid[la][k2], uvE, uvGrid[la][k], uvGrid[la][k2]);
         }
       }
     });
   }
 
   /**
-   * Sweeps oriented elliptical cross-sections (e.g. deep ribcage -> tucked canine waist, or 3D mane locks)
-   * with optional hemispherical start/end caps.
+   * Sweeps oriented elliptical cross-sections (e.g. canine torso/neck with flush chest/waist armor skin!)
+   * Angle convention: `ang = 0` is along `-y` (ventral belly/sternum), `ang = +π/2` is along `+x` (left flank).
    */
   addEllipticalLoft(
     frames: EllipticalFrame[],
     mat: MatDef,
     partId: number,
-    seg = 18,
+    seg = 22,
     capStart = true,
-    capEnd = true
+    capEnd = true,
+    uvFn?: (uVal: number, cosAng: number, sinAng: number) => Vec4
   ): void {
     if (frames.length < 2) return;
     this.record(mat, partId, () => {
@@ -659,11 +1009,9 @@ export class WebGLPetEngine {
           const s = Math.sin(a);
           rings.push({
             c: v3AddScaled(f0.c, f0.z, -rCap * Math.cos(a)),
-            x: f0.x,
-            y: f0.y,
-            z: f0.z,
-            rx: f0.rx * s,
-            ry: f0.ry * s,
+            x: f0.x, y: f0.y, z: f0.z,
+            rx: f0.rx * s, ry: f0.ry * s,
+            u: (f0.u ?? 0) - 0.08 * Math.cos(a),
           });
         }
       }
@@ -676,41 +1024,45 @@ export class WebGLPetEngine {
           const s = Math.cos(a);
           rings.push({
             c: v3AddScaled(fL.c, fL.z, rCap * Math.sin(a)),
-            x: fL.x,
-            y: fL.y,
-            z: fL.z,
-            rx: fL.rx * s,
-            ry: fL.ry * s,
+            x: fL.x, y: fL.y, z: fL.z,
+            rx: fL.rx * s, ry: fL.ry * s,
+            u: (fL.u ?? 1) + 0.08 * Math.sin(a),
           });
         }
       }
 
       const grid: Vec3[][] = [];
       const nGrid: Vec3[][] = [];
+      const uvGrid: Vec4[][] = [];
+
       for (const rf of rings) {
         const row: Vec3[] = [];
         const nRow: Vec3[] = [];
+        const uRow: Vec4[] = [];
         const irx = 1 / Math.max(0.2, rf.rx);
         const iry = 1 / Math.max(0.2, rf.ry);
+        const uVal = rf.u ?? 0;
         for (let k = 0; k < seg; k++) {
-          const a = (TAU * k) / seg;
-          const ca = Math.cos(a);
-          const sa = Math.sin(a);
+          const ang = (TAU * k) / seg;
+          const ca = Math.cos(ang); // +1 = ventral (-y), -1 = dorsal (+y)
+          const sa = Math.sin(ang); // +1 = left (+x), -1 = right (-x)
           const p: Vec3 = [
-            rf.c[0] + rf.x[0] * ca * rf.rx + rf.y[0] * sa * rf.ry,
-            rf.c[1] + rf.x[1] * ca * rf.rx + rf.y[1] * sa * rf.ry,
-            rf.c[2] + rf.x[2] * ca * rf.rx + rf.y[2] * sa * rf.ry,
+            rf.c[0] + rf.x[0] * sa * rf.rx - rf.y[0] * ca * rf.ry,
+            rf.c[1] + rf.x[1] * sa * rf.rx - rf.y[1] * ca * rf.ry,
+            rf.c[2] + rf.x[2] * sa * rf.rx - rf.y[2] * ca * rf.ry,
           ];
           const n = v3Nrm([
-            rf.x[0] * ca * irx + rf.y[0] * sa * iry,
-            rf.x[1] * ca * irx + rf.y[1] * sa * iry,
-            rf.x[2] * ca * irx + rf.y[2] * sa * iry,
+            rf.x[0] * sa * irx - rf.y[0] * ca * iry,
+            rf.x[1] * sa * irx - rf.y[1] * ca * iry,
+            rf.x[2] * sa * irx - rf.y[2] * ca * iry,
           ]);
           row.push(p);
           nRow.push(n);
+          uRow.push(uvFn ? uvFn(uVal, ca, sa) : ZERO_UV);
         }
         grid.push(row);
         nGrid.push(nRow);
+        uvGrid.push(uRow);
       }
 
       for (let i = 0; i < grid.length - 1; i++) {
@@ -718,7 +1070,8 @@ export class WebGLPetEngine {
           const k2 = (k + 1) % seg;
           this.pushQuad(
             grid[i][k], grid[i][k2], grid[i + 1][k2], grid[i + 1][k],
-            nGrid[i][k], nGrid[i][k2], nGrid[i + 1][k2], nGrid[i + 1][k]
+            nGrid[i][k], nGrid[i][k2], nGrid[i + 1][k2], nGrid[i + 1][k],
+            uvGrid[i][k], uvGrid[i][k2], uvGrid[i + 1][k2], uvGrid[i + 1][k]
           );
         }
       }
@@ -727,9 +1080,10 @@ export class WebGLPetEngine {
         const rCap = (f0.rx + f0.ry) * 0.48;
         const pS = v3AddScaled(f0.c, f0.z, -rCap);
         const nS = v3Mul(f0.z, -1);
+        const uvS = uvFn ? uvFn((f0.u ?? 0) - 0.1, 0, 0) : ZERO_UV;
         for (let k = 0; k < seg; k++) {
           const k2 = (k + 1) % seg;
-          this.pushTri(pS, grid[0][k2], grid[0][k], nS, nGrid[0][k2], nGrid[0][k]);
+          this.pushTri(pS, grid[0][k2], grid[0][k], nS, nGrid[0][k2], nGrid[0][k], uvS, uvGrid[0][k2], uvGrid[0][k]);
         }
       }
       if (capEnd && (fL.rx > 0.25 || fL.ry > 0.25)) {
@@ -737,16 +1091,17 @@ export class WebGLPetEngine {
         const pE = v3AddScaled(fL.c, fL.z, rCap);
         const nE = fL.z;
         const la = grid.length - 1;
+        const uvE = uvFn ? uvFn((fL.u ?? 1) + 0.1, 0, 0) : ZERO_UV;
         for (let k = 0; k < seg; k++) {
           const k2 = (k + 1) % seg;
-          this.pushTri(pE, grid[la][k], grid[la][k2], nE, nGrid[la][k], nGrid[la][k2]);
+          this.pushTri(pE, grid[la][k], grid[la][k2], nE, nGrid[la][k], nGrid[la][k2], uvE, uvGrid[la][k], uvGrid[la][k2]);
         }
       }
     });
   }
 
   /**
-   * Smooth 3D ellipsoid or custom-shaped sphere mapped through a local-to-world transform.
+   * Smooth 3D ellipsoid with optional custom shape function and optional per-vertex procedural skin UV callback.
    */
   addEllipsoid(
     toWorld: (local: Vec3) => Vec3,
@@ -754,37 +1109,49 @@ export class WebGLPetEngine {
     radii: Vec3,
     mat: MatDef,
     partId: number,
-    shapeFn?: (x: number, y: number, z: number) => Vec3,
-    n = 22
+    options: {
+      shapeFn?: (dx: number, dy: number, dz: number) => Vec3;
+      uvFn?: (localPt: Vec3) => Vec4;
+      n?: number;
+    } = {}
   ): void {
+    const n = options.n ?? 24;
+    const shapeFn = options.shapeFn;
+    const uvFn = options.uvFn;
     this.record(mat, partId, () => {
       const rows = n >> 1;
       const w0 = toWorld(center);
       const grid: Vec3[][] = [];
       const nGrid: Vec3[][] = [];
+      const uvGrid: Vec4[][] = [];
       for (let i = 0; i <= rows; i++) {
         const el = (Math.PI * i) / rows - Math.PI * 0.5;
         const ce = Math.cos(el);
         const se = Math.sin(el);
         const row: Vec3[] = [];
         const nRow: Vec3[] = [];
+        const uRow: Vec4[] = [];
         for (let j = 0; j < n; j++) {
           const az = (TAU * j) / n;
           let d: Vec3 = [ce * Math.sin(az), se, ce * Math.cos(az)];
           if (shapeFn) d = shapeFn(d[0], d[1], d[2]);
-          const wp = toWorld([center[0] + d[0] * radii[0], center[1] + d[1] * radii[1], center[2] + d[2] * radii[2]]);
+          const lp: Vec3 = [center[0] + d[0] * radii[0], center[1] + d[1] * radii[1], center[2] + d[2] * radii[2]];
+          const wp = toWorld(lp);
           row.push(wp);
           nRow.push(v3Nrm(v3Sub(wp, w0), [0, 1, 0]));
+          uRow.push(uvFn ? uvFn(lp) : ZERO_UV);
         }
         grid.push(row);
         nGrid.push(nRow);
+        uvGrid.push(uRow);
       }
       for (let i = 0; i < rows; i++) {
         for (let j = 0; j < n; j++) {
           const j2 = (j + 1) % n;
           this.pushQuad(
             grid[i][j], grid[i][j2], grid[i + 1][j2], grid[i + 1][j],
-            nGrid[i][j], nGrid[i][j2], nGrid[i + 1][j2], nGrid[i + 1][j]
+            nGrid[i][j], nGrid[i][j2], nGrid[i + 1][j2], nGrid[i + 1][j],
+            uvGrid[i][j], uvGrid[i][j2], uvGrid[i + 1][j2], uvGrid[i + 1][j]
           );
         }
       }
@@ -792,102 +1159,17 @@ export class WebGLPetEngine {
   }
 
   /**
-   * Closed thick-walled 3D armor cuff / bracer / thigh plate / tail ring wrapped strictly
-   * coaxially around segment `a -> b`, plus optional raised coaxial gold trim stripes!
+   * Sleek thin 3D ribbon (`ひらひら`) with flush procedural gold hem border (`skinId = 7`, ZERO bulky tubes!).
    */
-  addCoaxialArmorCuff(
-    a: Vec3,
-    b: Vec3,
-    rBoneA: number,
-    rBoneB: number,
-    t0: number,
-    t1: number,
-    outerClearance: number,
-    matArmor: MatDef,
-    partId: number,
-    matGold?: MatDef,
-    goldStripes: number[] = [],
-    seg = 16
-  ): void {
-    const axis = v3Sub(b, a);
-    const L = v3Len(axis);
-    if (L < 1e-3) return;
-    const z = v3Mul(axis, 1 / L);
-    const x = v3Ortho(z);
-    const y = v3Cross(z, x);
-
-    const p0 = v3Lerp(a, b, t0);
-    const p1 = v3Lerp(a, b, t1);
-    const r0Out = rBoneA + (rBoneB - rBoneA) * t0 + outerClearance;
-    const r1Out = rBoneA + (rBoneB - rBoneA) * t1 + outerClearance;
-    const r0In = Math.max(0.4, rBoneA + (rBoneB - rBoneA) * t0 - 0.5);
-    const r1In = Math.max(0.4, rBoneA + (rBoneB - rBoneA) * t1 - 0.5);
-
-    const ringPts = (center: Vec3, rad: number): [Vec3[], Vec3[]] => {
-      const pts: Vec3[] = [];
-      const nrms: Vec3[] = [];
-      for (let k = 0; k < seg; k++) {
-        const ang = (TAU * k) / seg;
-        const ca = Math.cos(ang);
-        const sa = Math.sin(ang);
-        const n: Vec3 = [x[0] * ca + y[0] * sa, x[1] * ca + y[1] * sa, x[2] * ca + y[2] * sa];
-        pts.push(v3AddScaled(center, n, rad));
-        nrms.push(n);
-      }
-      return [pts, nrms];
-    };
-
-    this.record(matArmor, partId, () => {
-      const [out0, n0] = ringPts(p0, r0Out);
-      const [out1, n1] = ringPts(p1, r1Out);
-      const [in0] = ringPts(p0, r0In);
-      const [in1] = ringPts(p1, r1In);
-      const nTop = v3Mul(z, -1);
-      const nBot = z;
-      for (let k = 0; k < seg; k++) {
-        const k2 = (k + 1) % seg;
-        // Outer sleeve wall
-        this.pushQuad(out0[k], out0[k2], out1[k2], out1[k], n0[k], n0[k2], n1[k2], n1[k]);
-        // Closed top & bottom rim caps so cuffs look like real thick forged armor
-        this.pushQuad(in0[k], in0[k2], out0[k2], out0[k], nTop, nTop, nTop, nTop);
-        this.pushQuad(out1[k], out1[k2], in1[k2], in1[k], nBot, nBot, nBot, nBot);
-      }
-    });
-
-    if (matGold && goldStripes.length > 0) {
-      const bandHalf = Math.max(0.48, L * (t1 - t0) * 0.085);
-      this.record(matGold, partId, () => {
-        for (const sFrac of goldStripes) {
-          const tc = t0 + (t1 - t0) * sFrac;
-          const cMid = v3Lerp(a, b, tc);
-          const cA = v3AddScaled(cMid, z, -bandHalf);
-          const cB = v3AddScaled(cMid, z, bandHalf);
-          const rBase = rBoneA + (rBoneB - rBoneA) * tc + outerClearance + 0.34;
-          const [g0, gn0] = ringPts(cA, rBase);
-          const [g1, gn1] = ringPts(cB, rBase);
-          for (let k = 0; k < seg; k++) {
-            const k2 = (k + 1) % seg;
-            this.pushQuad(g0[k], g0[k2], g1[k2], g1[k], gn0[k], gn0[k2], gn1[k2], gn1[k]);
-          }
-        }
-      });
-    }
-  }
-
-  /**
-   * True 3D thick sculpted sash ribbon (`ひらひら`) with top, bottom, and side walls +
-   * raised 3D gold scalloped hem strip along the outer border!
-   */
-  addThickRibbon(
+  addSkinRibbon(
     spinePts: Vec3[],
     halfWidths: number[],
     halfThick: number,
     upRef: Vec3,
     scallopAmp: number,
     scallopCycles: number,
-    matBody: MatDef,
-    partId: number,
-    matGold?: MatDef
+    mat: MatDef,
+    partId: number
   ): void {
     const n = spinePts.length;
     if (n < 2) return;
@@ -896,8 +1178,8 @@ export class WebGLPetEngine {
     const topB: Vec3[] = [];
     const botA: Vec3[] = [];
     const botB: Vec3[] = [];
-    const upVecs: Vec3[] = [];
-    const outVecs: Vec3[] = [];
+    const nF: Vec3[] = [];
+    const nO: Vec3[] = [];
 
     for (let i = 0; i < n; i++) {
       const u = i / (n - 1);
@@ -910,7 +1192,7 @@ export class WebGLPetEngine {
       const sc = scallopAmp > 0 ? Math.abs(Math.sin(u * Math.PI * scallopCycles)) * scallopAmp * env : 0;
       const wOut = halfWidths[i] + sc;
       const wIn = halfWidths[i] * 0.85;
-      const ht = halfThick * (0.6 + 0.4 * env);
+      const ht = halfThick * (0.65 + 0.35 * env);
 
       const pOut = v3AddScaled(spinePts[i], widthDir, wOut);
       const pIn = v3AddScaled(spinePts[i], widthDir, -wIn);
@@ -919,50 +1201,36 @@ export class WebGLPetEngine {
       botA.push(v3AddScaled(pOut, thickDir, -ht));
       topB.push(v3AddScaled(pIn, thickDir, ht));
       botB.push(v3AddScaled(pIn, thickDir, -ht));
-      upVecs.push(thickDir);
-      outVecs.push(widthDir);
+      nF.push(thickDir);
+      nO.push(widthDir);
     }
 
-    this.record(matBody, partId, () => {
+    this.record(mat, partId, () => {
       for (let i = 0; i < n - 1; i++) {
-        const nF0 = upVecs[i];
-        const nF1 = upVecs[i + 1];
-        const nB0 = v3Mul(nF0, -1);
-        const nB1 = v3Mul(nF1, -1);
-        const nO0 = outVecs[i];
-        const nO1 = outVecs[i + 1];
-        const nI0 = v3Mul(nO0, -1);
-        const nI1 = v3Mul(nO1, -1);
+        const u0 = i / (n - 1);
+        const u1 = (i + 1) / (n - 1);
+        const uvOut0: Vec4 = [7, u0, 1, 0];
+        const uvIn0: Vec4 = [7, u0, -1, 0];
+        const uvOut1: Vec4 = [7, u1, 1, 0];
+        const uvIn1: Vec4 = [7, u1, -1, 0];
+        const nB0 = v3Mul(nF[i], -1);
+        const nB1 = v3Mul(nF[i + 1], -1);
+        const nI0 = v3Mul(nO[i], -1);
+        const nI1 = v3Mul(nO[i + 1], -1);
 
-        // Front & back faces
-        this.pushQuad(topA[i], topB[i], topB[i + 1], topA[i + 1], nF0, nF0, nF1, nF1);
-        this.pushQuad(botB[i], botA[i], botA[i + 1], botB[i + 1], nB0, nB0, nB1, nB1);
-        // Outer & inner side walls
-        this.pushQuad(botA[i], topA[i], topA[i + 1], botA[i + 1], nO0, nO0, nO1, nO1);
-        this.pushQuad(topB[i], botB[i], botB[i + 1], topB[i + 1], nI0, nI0, nI1, nI1);
+        this.pushQuad(topA[i], topB[i], topB[i + 1], topA[i + 1], nF[i], nF[i], nF[i + 1], nF[i + 1], uvOut0, uvIn0, uvIn1, uvOut1);
+        this.pushQuad(botB[i], botA[i], botA[i + 1], botB[i + 1], nB0, nB0, nB1, nB1, uvIn0, uvOut0, uvOut1, uvIn1);
+        this.pushQuad(botA[i], topA[i], topA[i + 1], botA[i + 1], nO[i], nO[i], nO[i + 1], nO[i + 1], uvOut0, uvOut0, uvOut1, uvOut1);
+        this.pushQuad(topB[i], botB[i], botB[i + 1], topB[i + 1], nI0, nI0, nI1, nI1, uvIn0, uvIn0, uvIn1, uvIn1);
       }
-      // End caps
-      this.pushFlatQuad(topA[0], botA[0], botB[0], topB[0]);
-      this.pushFlatQuad(topB[n - 1], botB[n - 1], botA[n - 1], topA[n - 1]);
+      this.pushFlatQuad(topA[0], botA[0], botB[0], topB[0], [7, 0, 1, 0]);
+      this.pushFlatQuad(topB[n - 1], botB[n - 1], botA[n - 1], topA[n - 1], [7, 1, 1, 0]);
     });
-
-    // Raised 3D gold hem running cleanly along BOTH outer and inner scalloped edges!
-    if (matGold) {
-      const trimR = Math.max(0.85, halfThick * 1.05);
-      const outerEdge = spinePts.map((c, i) => {
-        const u = i / (n - 1);
-        const env = Math.sin(u * Math.PI);
-        const sc = scallopAmp > 0 ? Math.abs(Math.sin(u * Math.PI * scallopCycles)) * scallopAmp * env : 0;
-        return v3AddScaled(c, outVecs[i], halfWidths[i] + sc + 0.15);
-      });
-      const innerEdge = spinePts.map((c, i) => v3AddScaled(c, outVecs[i], -(halfWidths[i] * 0.85 + 0.1)));
-      this.addTube(outerEdge, outerEdge.map(() => trimR), matGold, partId, 8, 1, true, true);
-      this.addTube(innerEdge, innerEdge.map(() => trimR * 0.72), matGold, partId, 8, 1, true, true);
-    }
   }
 
   /**
-   * Flush WebGL2 2-Pass MRT pipeline and composite directly onto the target 2D canvas at `(ox, oy, scale)`.
+   * Flush WebGL2 2-Pass MRT pipeline at EXACT 2x physical-pixel supersampling and
+   * blit cleanly onto the target 2D canvas with pixel-snapped destination coordinates!
    */
   flushTo2D(
     ctx: CanvasRenderingContext2D,
@@ -972,8 +1240,10 @@ export class WebGLPetEngine {
     camW: number,
     camH: number,
     upOff: number,
+    skinPal: SkinPalette,
     opts: {
-      isLive?: boolean;
+      sitUp?: number;
+      happy?: number;
       outline?: boolean;
       rim?: boolean;
       inkWidth?: number;
@@ -986,35 +1256,25 @@ export class WebGLPetEngine {
     const glC = this.glCanvas;
     if (!gl || !glC || !this.prog3d || !this.progPost || !this.vao) return;
 
-    let effPx = scale;
-    if (ctx.getTransform) {
-      const m = ctx.getTransform();
-      effPx *= Math.hypot(m.a, m.b) || 1;
-    }
+    const m = ctx.getTransform ? ctx.getTransform() : { a: 1, b: 0 };
+    const dpr = Math.hypot(m.a, m.b) || 1;
+    const dW = camW * scale;
+    const dH = camH * scale;
 
-    // Choose crisp supersampled FBO resolution (256x256 fixed thumb for small buttons, dynamic for live/viewer)
-    let fbo: FboTarget;
-    if (opts.isLive === false && effPx < 1.05 && this.fboThumb) {
-      fbo = this.fboThumb;
-    } else {
-      const ss = effPx > 2.2 ? 1.25 : 1.75;
-      const pw = Math.max(160, Math.min(1152, Math.round(camW * effPx * ss)));
-      const ph = Math.max(160, Math.min(960, Math.round(camH * effPx * ss)));
-      if (!this.fboLive || Math.abs(this.fboLive.w - pw) > 12 || Math.abs(this.fboLive.h - ph) > 12) {
-        this.freeFbo(gl, this.fboLive);
-        this.fboLive = this.makeFbo(gl, pw, ph);
-      }
-      fbo = this.fboLive;
-    }
+    // Exact physical pixel dimensions on target 2D canvas -> exact 2x SSAA FBO (ZERO fractional blur!)
+    const physW = Math.max(48, Math.round(dW * dpr));
+    const physH = Math.max(48, Math.round(dH * dpr));
+    const ss = physW <= 800 && physH <= 800 ? 2 : 1;
+    const W = Math.min(1600, physW * ss);
+    const H = Math.min(1600, physH * ss);
 
-    const W = fbo.w;
-    const H = fbo.h;
+    const fbo = this.getOrMakeFbo(gl, W, H);
     if (glC.width < W || glC.height < H) {
       glC.width = Math.max(glC.width, W);
       glC.height = Math.max(glC.height, H);
     }
 
-    // ---- Pass 1: 3D Rasterization into MRT FBO + 24-bit Z-Buffer ----
+    // ---- Pass 1: 3D Geometry + Procedural fwidth() Skin-Texture Armor into 2x SSAA MRT FBO ----
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.fb);
     gl.disable(gl.SCISSOR_TEST);
     gl.viewport(0, 0, W, H);
@@ -1031,26 +1291,36 @@ export class WebGLPetEngine {
     gl.uniform1f(this.u3.uCamW, camW);
     gl.uniform1f(this.u3.uCamH, camH);
     gl.uniform1f(this.u3.uUpOff, upOff);
+    gl.uniform3fv(this.u3.uFur, skinPal.fur);
+    gl.uniform3fv(this.u3.uFurShade, skinPal.furShade);
+    gl.uniform3fv(this.u3.uArmor, skinPal.armor);
+    gl.uniform3fv(this.u3.uArmorShade, skinPal.armorShade);
+    gl.uniform3fv(this.u3.uGold, skinPal.gold);
+    gl.uniform3fv(this.u3.uInk, skinPal.ink);
+    gl.uniform3fv(this.u3.uBlush, skinPal.blush);
+    gl.uniform1f(this.u3.uSitUp, opts.sitUp ?? 0);
+    gl.uniform1f(this.u3.uHappy, opts.happy ?? 0);
 
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vboPos);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.posBuf.subarray(0, this.vCount * 3));
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vboNrm);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.nrmBuf.subarray(0, this.vCount * 3));
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vboUV);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.uvBuf.subarray(0, this.vCount * 4));
 
     for (const b of this.batches) {
-      const m = b.mat;
-      gl.uniform3fv(this.u3.uBase, m.base);
-      gl.uniform3fv(this.u3.uShade, m.shade);
-      gl.uniform3fv(this.u3.uSpec, m.spec ?? m.base);
-      gl.uniform1f(this.u3.uLitMode, m.litMode);
+      const mt = b.mat;
+      gl.uniform3fv(this.u3.uBase, mt.base);
+      gl.uniform3fv(this.u3.uShade, mt.shade);
+      gl.uniform1f(this.u3.uLitMode, mt.litMode);
       gl.uniform1f(this.u3.uPartId, b.partId);
-      gl.uniform1f(this.u3.uMatGroup, m.matGroup);
+      gl.uniform1f(this.u3.uMatGroup, mt.matGroup);
       gl.drawArrays(gl.TRIANGLES, b.start, b.count);
     }
     gl.bindVertexArray(null);
 
-    // ---- Pass 2: Screen-Space Comic Ink + Paper-Sticker Post-Process ----
+    // ---- Pass 2: Crisp Comic Ink Outline + Unified Paper-Sticker Border ----
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     const y0 = glC.height - H;
     gl.enable(gl.SCISSOR_TEST);
@@ -1069,13 +1339,12 @@ export class WebGLPetEngine {
     gl.uniform1i(this.uP.uMT, 1);
     gl.uniform2f(this.uP.uTx, 1 / W, 1 / H);
 
-    // Convert world-unit widths cleanly to FBO pixel units
     const pxPerWorld = W / camW;
-    const inkWorld = opts.inkWidth ?? 1.95;
-    const stickWorld = opts.stickerWidth ?? 2.85;
-    gl.uniform1f(this.uP.uInkPx, Math.max(1.1, inkWorld * pxPerWorld));
-    gl.uniform1f(this.uP.uStickPx, Math.max(1.4, stickWorld * pxPerWorld));
-    gl.uniform1f(this.uP.uInnerPx, Math.max(0.95, inkWorld * 0.78 * pxPerWorld));
+    const inkWorld = opts.inkWidth ?? 1.9;
+    const stickWorld = opts.stickerWidth ?? 2.9;
+    gl.uniform1f(this.uP.uInkPx, Math.max(1.25 * ss, inkWorld * pxPerWorld));
+    gl.uniform1f(this.uP.uStickPx, Math.max(1.5 * ss, stickWorld * pxPerWorld));
+    gl.uniform1f(this.uP.uInnerPx, Math.max(1.0 * ss, inkWorld * 0.72 * pxPerWorld));
     gl.uniform1f(this.uP.uRimOn, opts.rim === false ? 0 : 1);
     gl.uniform1f(this.uP.uStickerOn, opts.outline === false ? 0 : 1);
     gl.uniform3fv(this.uP.uInkCol, hexToRgb01(opts.inkColor ?? '#242226'));
@@ -1084,10 +1353,18 @@ export class WebGLPetEngine {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.disable(gl.SCISSOR_TEST);
 
-    // Blit WebGL2 output directly onto the 2D canvas at exact orthographic alignment
-    const dW = camW * scale;
-    const dH = camH * scale;
-    ctx.drawImage(glC, 0, 0, W, H, ox - dW * 0.5, oy - (dH * 0.5 + upOff * scale), dW, dH);
+    // Pixel-snapped 2:1 SSAA blit onto target 2D canvas (ZERO subpixel blur!)
+    const destX = Math.round((ox - dW * 0.5) * dpr) / dpr;
+    const destY = Math.round((oy - (dH * 0.5 + upOff * scale)) * dpr) / dpr;
+    const destW = physW / dpr;
+    const destH = physH / dpr;
+    const prevSmooth = ctx.imageSmoothingEnabled;
+    const prevQual = ctx.imageSmoothingQuality;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(glC, 0, 0, W, H, destX, destY, destW, destH);
+    ctx.imageSmoothingEnabled = prevSmooth;
+    if (prevQual) ctx.imageSmoothingQuality = prevQual;
   }
 }
 

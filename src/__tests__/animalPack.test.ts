@@ -93,7 +93,7 @@ describe('Open Custom 3D Animal ZIP Pack parser, 3D Maliketh, & OBJ/GLB loaders'
     expect(loadedMaliketh?.pack.manifest.kind).toBe('rig3d');
   });
 
-  it('parses the bundled 3D Maliketh .zip pack cleanly with back-slung Black Blade and zero warnings', () => {
+  it('parses the bundled 3D Maliketh .zip pack cleanly with skin-textured armor and zero warnings', () => {
     const zipPath = resolve(process.cwd(), 'public/animals/maliketh-black-blade.zip');
     const bytes = new Uint8Array(readFileSync(zipPath));
     const parsed = parseAnimalZip(bytes, {
@@ -107,10 +107,9 @@ describe('Open Custom 3D Animal ZIP Pack parser, 3D Maliketh, & OBJ/GLB loaders'
     expect(parsed.manifest.name).toContain('黑剑大狗狗');
     expect(parsed.manifest.audio?.preset).toBe('wolf');
     expect(parsed.manifest.rig3d?.face?.speech).toEqual({ loud: 'AWOO!', soft: 'WOOF' });
-    expect(parsed.manifest.rig3d?.fxTheme?.style).toBe('destined-death');
-    expect(parsed.manifest.rig3d?.weapon?.defaultMount).toBe('back');
-    expect(parsed.manifest.rig3d?.weapon?.drawOnAttack).toBe(true);
-    expect(parsed.manifest.rig3d?.weapon?.dropOnStates).toEqual(['sleep', 'lieDown', 'spinFall']);
+    expect(parsed.manifest.rig3d?.fxTheme?.style).toBe('classic');
+    expect(parsed.manifest.rig3d?.weapon).toBeUndefined();
+    expect(parsed.manifest.rig3d?.sdfRig?.weapon).toBeUndefined();
     expect(parsed.manifest.rig3d?.skeleton.tailStyle).toBe('tied-plume');
     expect(parsed.files['AI_PROMPT.md']).toBeDefined();
     expect(parsed.report.mode).toBe('manifest');

@@ -369,37 +369,6 @@ export class PetAudio {
     return true;
   }
 
-  /** Synthesized crisp Black Blade whoosh layered over paw pat for wolf/sword pets. */
-  private synthBladeWhoosh(side: 'left' | 'right' | 'both'): void {
-    if (!this.enabled || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
-    const now = this.ctx.currentTime;
-    const dur = side === 'both' ? 0.22 : 0.14;
-    const len = Math.floor(this.ctx.sampleRate * dur);
-    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-    const ch = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) {
-      const env = Math.sin((i / len) * Math.PI);
-      ch[i] = (Math.random() * 2 - 1) * env;
-    }
-    const noise = this.ctx.createBufferSource();
-    noise.buffer = buf;
-
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(side === 'both' ? 1400 : 1900, now);
-    filter.frequency.exponentialRampToValueAtTime(320, now + dur);
-    filter.Q.value = 1.8;
-
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(side === 'both' ? 0.18 : 0.12, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
-
-    noise.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-    noise.start(now);
-  }
-
   private setLoop(name: LoopClipName, active: boolean, opts: LoopOpts = {}, animalKey?: string): void {
     const existing = this.loops.get(name);
     if (!active) {
@@ -478,9 +447,6 @@ export class PetAudio {
   /** Left/Right (`pat`) or Middle (`pats`) paw impact sound with ±8% pitch jitter. */
   paw(side: 'left' | 'right' | 'both', animalKey?: string): void {
     this.playOneShot(side === 'both' ? 'pats' : 'pat', { vary: 0.16 }, animalKey);
-    if (animalKey && this.customPresets.get(animalKey)?.preset === 'wolf') {
-      this.synthBladeWhoosh(side);
-    }
   }
 
   /** Loud meow (`meow1`–`meow4`, 0.7s cooldown) vs soft mew (`mew1`–`mew2`, 0.35s cooldown). */

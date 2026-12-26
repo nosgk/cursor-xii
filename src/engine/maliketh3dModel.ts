@@ -263,132 +263,6 @@ function buildDiamondKneeGuardMesh(): Rig3DPrimitive {
   };
 }
 
-function buildBlackBladeParts(): Rig3DPrimitive[] {
-  // Maliketh's Black Blade in weapon-local space (+Y = pommel -> blade tip)
-  // Chunky, cute-yet-cool dark obsidian greatsword + golden circular-eye crossguard & pommel!
-  const bladeVerts: Vec3Tuple[] = [
-    [0, 3.0, 2.5],    // 0: base center front ridge
-    [0, 3.0, -2.5],   // 1: base center back ridge
-    [5.8, 3.5, 0],    // 2: base left edge
-    [-5.8, 3.5, 0],   // 3: base right edge
-    [4.4, 11.5, 0],   // 4: left notch indent
-    [-6.2, 12.5, 0],  // 5: right flare
-    [0, 16.5, 2.8],   // 6: mid center front ridge
-    [0, 16.5, -2.8],  // 7: mid center back ridge
-    [7.2, 18.0, 0],   // 8: wide upper left edge
-    [-6.6, 20.5, 0],  // 9: wide upper right edge
-    [0, 37.5, 0],     // 10: sharp greatsword tip!
-  ];
-  const bladeFaces: number[][] = [
-    // Front faces (+Z)
-    [0, 2, 4],
-    [0, 4, 6],
-    [0, 6, 5],
-    [0, 5, 3],
-    [6, 4, 8],
-    [6, 8, 10],
-    [6, 10, 9],
-    [6, 9, 5],
-    // Back faces (-Z)
-    [1, 4, 2],
-    [1, 7, 4],
-    [1, 5, 7],
-    [1, 3, 5],
-    [7, 8, 4],
-    [7, 10, 8],
-    [7, 9, 10],
-    [7, 5, 9],
-  ];
-
-  // Golden curved crossguard
-  const guardVerts: Vec3Tuple[] = [
-    [0, -2.0, 3.0],   // 0: bottom front
-    [0, -2.0, -3.0],  // 1: bottom back
-    [0, 3.8, 3.0],    // 2: top front
-    [0, 3.8, -3.0],   // 3: top back
-    [10.2, 2.6, 0],   // 4: left wing tip
-    [-10.2, 2.6, 0],  // 5: right wing tip
-    [8.4, -1.4, 0],   // 6: left lower corner
-    [-8.4, -1.4, 0],  // 7: right lower corner
-  ];
-  const guardFaces: number[][] = [
-    [0, 6, 4],
-    [0, 4, 2],
-    [0, 2, 5],
-    [0, 5, 7],
-    [1, 4, 6],
-    [1, 3, 4],
-    [1, 5, 3],
-    [1, 7, 5],
-    [2, 4, 3],
-    [2, 3, 5],
-    [0, 1, 6],
-    [0, 7, 1],
-  ];
-
-  return [
-    {
-      id: 'blade-pommel',
-      type: 'ellipsoid',
-      bone: 'weapon',
-      material: 'gold',
-      pos: [0, -14.5, 0],
-      radius: [3.3, 3.2, 3.0],
-      depthBias: 1.0,
-    },
-    {
-      id: 'blade-grip',
-      type: 'capsule',
-      bone: 'weapon',
-      material: 'gold',
-      from: [0, -13.0, 0],
-      to: [0, -1.2, 0],
-      r0: 2.0,
-      r1: 2.2,
-      depthBias: 0.9,
-    },
-    {
-      id: 'blade-crossguard',
-      type: 'mesh',
-      bone: 'weapon',
-      material: 'gold',
-      vertices: guardVerts,
-      faces: guardFaces,
-      doubleSided: false,
-      depthBias: 1.2,
-      outlineScale: 0.92,
-    },
-    {
-      id: 'blade-guard-eye',
-      type: 'ellipsoid',
-      bone: 'weapon',
-      material: 'armor',
-      pos: [0, 0.9, 0],
-      radius: [2.7, 2.7, 3.5],
-      depthBias: 1.5,
-      outlineScale: 0.8,
-    },
-    {
-      id: 'blade-obsidian',
-      type: 'mesh',
-      bone: 'weapon',
-      material: 'blade',
-      trim: 'bladeRune',
-      vertices: bladeVerts,
-      faces: bladeFaces,
-      trimEdges: [
-        [0, 6],
-        [6, 10],
-        [1, 7],
-        [7, 10],
-      ],
-      doubleSided: false,
-      depthBias: 1.1,
-      outlineScale: 0.98,
-    },
-  ];
-}
-
 export const MALIKETH_3D_MODEL: Rig3DModelSpec = {
   skeleton: {
     scale: 1.04,
@@ -778,120 +652,83 @@ export const MALIKETH_3D_MODEL: Rig3DModelSpec = {
     },
   ],
 
-  // ---- 3D Black Blade: Slung Snugly & Diagonally Flat Across the Back by Default! ----
-  weapon: {
-    defaultMount: 'back',
-    drawOnAttack: true,
-    dropOnStates: ['sleep', 'lieDown', 'spinFall'],
-    hideOnRoll: true,
-    backTransform: {
-      pos: [3.2, 16.5, 1.5],
-      rot: [-1.42, 0.52, 0.0],
-      scale: 0.96,
-    },
-    pawTransform: {
-      pos: [0, 3.5, 4.0],
-      rot: [0.25, 0, 0],
-      scale: 1.06,
-    },
-    floorTransform: {
-      pos: [-36, 3.6, 22],
-      yaw: 0.52,
-      scale: 0.94,
-    },
-    parts: buildBlackBladeParts(),
-  },
-
   fxTheme: {
-    style: 'destined-death',
-    primary: '#D92638',
-    secondary: '#1A1216',
-    accent: '#E8BE40',
+    style: 'classic',
   },
 
-  // ---- Athletic Wolf-Hound WebGL2 MRT 3D Maliketh ----
+  // ---- Crisp 2x-SSAA Skin-Textured WebGL2 MRT Maliketh (Converted directly from b008b10 Canine SDF Proportions) ----
   sdfRig: {
-    source: 'WebGL2 2-Pass MRT Hardware Z-Buffer Athletic Wolf-Hound Maliketh v6',
+    source: 'b008b10 canine-anatomy converted to 2x-SSAA WebGL2 MRT skin-textured Maliketh v7',
     scale: 0.96,
-    // Sleek canine cranium + elongated wolf muzzle + hinged lower jaw
-    skull: [14.8, 13.6, 15.6],
+    // Exact b008b10 canine cranium + elongated wolf muzzle + hinged lower jaw
+    skull: [18.4, 16.0, 17.6],
     snout: {
-      pos: [0.0, -2.8, 13.8],
-      radius: [7.6, 5.2, 11.4],
-      nosePos: [0.0, -1.0, 26.6],
+      pos: [0.0, -3.2, 15.2],
+      radius: [8.8, 6.4, 12.2],
+      nosePos: [0.0, -1.2, 27.6],
       noseRadius: 2.5,
       noseColor: '#242226',
     },
     torso: {
-      // Athletic canine proportions: muscular croup, slim tucked lumbar waist, deep ribcage, muscular diagonal neck
-      rp: [10.8, 13.8],
-      rm: [8.8, 12.2],
-      rc: [11.6, 13.0],
-      rn: [8.2, 9.2],
+      // Exact b008b10 canine proportions: muscular croup, slim tucked lumbar waist, deep ribcage, diagonal neck
+      rp: [12.0, 15.4],
+      rm: [10.4, 14.2],
+      rc: [12.4, 14.4],
+      rn: [9.4, 10.6],
     },
     legs: {
       // Forelimb (scapula->shoulder->elbow->wrist) & Digitigrade Wolf Hindlimb (hip->stifle->hock->metatarsus)
-      front: [5.6, 4.5, 3.6],
-      back: [8.2, 6.1, 4.1],
-      backSit: [9.6, 7.2, 4.1],
-      paw: [4.3, 2.8, 4.6],
-      pawPadColor: '#F49CAC',
+      front: [6.4, 5.2, 4.1],
+      back: [8.8, 6.5, 4.3],
+      backSit: [10.4, 7.6, 4.4],
+      paw: [5.0, 3.6, 5.6],
+      pawPadColor: '#F598AC',
     },
     ears: {
-      // Outward-swept 3D armored wolf ears nestled on the upper-temple wings of the gothic V-helm
-      base: [12.4, 11.4, 0.6],
-      tip: [26.5, 20.0, -4.2],
-      widthBase: 5.9,
-      thicknessBase: 4.6,
+      // Sleek swept-back leaf-curved armored wolf ears perched on the upper-temple of the V-helm (crisp from 0°, -38° AND -90°!)
+      base: [11.4, 11.2, 5.4],
+      tip: [25.2, 21.8, -0.8],
+      widthBase: 8.6,
+      thicknessBase: 4.5,
       material: 'armor',
       trim: 'gold',
     },
     mane: [
-      // MASSIVE sweeping windswept white lion-wolf mane fused seamlessly around crown, cheeks, neck & back V-cape!
-      { id: 'mane_crown_top', bone: 'head', pos: [0.0, 13.8, -2.6], dir: [0.0, 0.80, -0.60], length: 27.5, radii: [7.6, 5.4, 0.2], curve: -0.22, mirrorX: false },
-      { id: 'mane_crown_back', bone: 'head', pos: [0.0, 5.2, -5.6], dir: [0.0, 0.16, -0.98], length: 25.0, radii: [9.2, 6.0, 0.2], curve: -0.22, mirrorX: false },
-      { id: 'mane_crown_diag', bone: 'head', pos: [8.4, 11.8, -2.6], dir: [0.64, 0.56, -0.52], length: 28.5, radii: [7.4, 5.2, 0.2], curve: -0.18, mirrorX: true },
-      { id: 'mane_side_high', bone: 'head', pos: [12.4, 5.8, -2.6], dir: [0.88, 0.24, -0.41], length: 25.5, radii: [6.8, 4.8, 0.2], curve: -0.12, mirrorX: true },
-      { id: 'mane_side_low', bone: 'head', pos: [12.8, -1.6, -2.4], dir: [0.90, -0.10, -0.42], length: 23.0, radii: [6.4, 4.6, 0.2], curve: -0.10, mirrorX: true },
-      { id: 'mane_cheek_ruff', bone: 'head', pos: [11.6, -7.2, -1.2], dir: [0.82, -0.28, -0.50], length: 16.5, radii: [5.2, 3.8, 0.2], curve: 0.06, mirrorX: true },
-      { id: 'mane_neck_top', bone: 'neck', pos: [0.0, 6.2, -2.5], dir: [0.0, 0.06, -0.99], length: 27.5, radii: [8.4, 5.0, 0.2], curve: -0.20, mirrorX: false },
-      { id: 'mane_neck_side', bone: 'neck', pos: [8.4, 4.4, -2.0], dir: [0.54, 0.02, -0.84], length: 24.5, radii: [7.2, 4.8, 0.2], curve: -0.16, mirrorX: true },
-      { id: 'mane_back_center', bone: 'chest', pos: [0.0, 5.0, -2.5], dir: [0.0, -0.08, -0.99], length: 28.0, radii: [8.0, 4.4, 0.2], curve: -0.16, mirrorX: false },
-      { id: 'mane_back_side', bone: 'chest', pos: [7.4, 3.6, -2.2], dir: [0.34, -0.08, -0.94], length: 22.0, radii: [6.4, 4.0, 0.2], curve: -0.14, mirrorX: true },
+      // Sweeping windswept white lion-wolf mane fused seamlessly into ONE fluffy cloud behind the helm, ears & upper spine!
+      { id: 'mane_crown_top', bone: 'head', pos: [0.0, 12.8, -5.8], dir: [0.0, 0.72, -0.69], length: 28.5, radii: [11.6, 8.6, 2.0], curve: -0.22, mirrorX: false },
+      { id: 'mane_crown_back', bone: 'head', pos: [0.0, 5.2, -7.2], dir: [0.0, 0.24, -0.97], length: 25.0, radii: [13.0, 9.6, 2.2], curve: -0.22, mirrorX: false },
+      { id: 'mane_crown_diag', bone: 'head', pos: [8.0, 11.8, -6.5], dir: [0.54, 0.56, -0.63], length: 29.0, radii: [10.4, 7.8, 1.9], curve: -0.22, mirrorX: true },
+      { id: 'mane_side_high', bone: 'head', pos: [12.4, 4.8, -6.2], dir: [0.74, 0.16, -0.65], length: 26.5, radii: [9.4, 7.0, 1.8], curve: -0.18, mirrorX: true },
+      { id: 'mane_side_low', bone: 'head', pos: [11.6, -0.2, -6.0], dir: [0.68, -0.02, -0.73], length: 21.5, radii: [7.8, 5.8, 1.6], curve: -0.14, mirrorX: true },
+      { id: 'mane_cheek_ruff', bone: 'head', pos: [11.0, -7.4, -0.5], dir: [0.78, -0.18, -0.60], length: 11.5, radii: [5.0, 3.6, 1.3], curve: 0.08, mirrorX: true },
+      { id: 'mane_neck_top', bone: 'neck', pos: [0.0, 9.4, -4.0], dir: [0.0, 0.14, -0.99], length: 29.0, radii: [11.4, 8.4, 2.0], curve: -0.24, mirrorX: false },
+      { id: 'mane_neck_side', bone: 'neck', pos: [7.2, 8.6, -4.0], dir: [0.44, 0.10, -0.89], length: 24.0, radii: [8.8, 6.4, 1.7], curve: -0.20, mirrorX: true },
+      { id: 'mane_back_center', bone: 'chest', pos: [0.0, 9.0, -4.2], dir: [0.0, -0.04, -1.0], length: 23.5, radii: [9.6, 7.0, 1.8], curve: -0.20, mirrorX: false },
+      { id: 'mane_back_side', bone: 'chest', pos: [6.4, 8.4, -4.0], dir: [0.32, -0.02, -0.95], length: 20.0, radii: [7.6, 5.5, 1.6], curve: -0.16, mirrorX: true },
     ],
     tail: {
       style: 'tied-plume',
-      bandAt: 0.67,
-      baseR: 3.4,
-      swellR: 5.0,
-      pinch: 0.68,
+      bandAt: 0.65,
+      baseR: 3.3,
+      swellR: 5.4,
+      pinch: 0.70,
       bandMaterial: 'armor',
       bandTrim: 'gold',
     },
     ribbons: {
-      // Sculpted 3D fluttering crescent back sash (`ひらひら`) curving above the waist/hips
+      // Iconic scalloped crescent back sash (ひらひら) curving clearly above & behind the waist/hips (Ref #4!)
       points: [
-        [10.6, 0.8, 3.8],
-        [16.2, 1.8, -5.2],
-        [17.4, 6.0, -13.8],
-        [11.2, 10.6, -19.8],
-        [0.0, 12.0, -21.8],
+        [10.8, 1.6, 5.8],
+        [14.4, 1.6, -3.0],
+        [14.8, 4.6, -12.8],
+        [9.8, 8.4, -19.8],
+        [0.0, 9.8, -21.8],
       ],
-      widths: [1.9, 2.9, 3.4, 3.3, 3.0],
+      widths: [2.1, 3.1, 3.6, 3.4, 3.2],
       material: 'armor',
       trim: 'gold',
     },
     armorStyle: 'maliketh',
-    weapon: {
-      style: 'black-blade',
-      backSpineT: 0.62,
-      backOffset: [10.8, 23.5, -3.2],
-      backUpBoost: [1.0, -2.0, 2.0],
-      backAxis: [-0.66, 0.06, -0.75],
-      scale: 0.96,
-      sleepFloorPos: [-39.0, 3.0, 28.0],
-      sleepDir: [-0.72, 0.0, 0.69],
-    },
     palette: {
       fur: '#FCF9F7',
       furShade: '#DFCDD1',
