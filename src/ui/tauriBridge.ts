@@ -9,6 +9,11 @@ export function isTauriEnv(): boolean {
 }
 
 function normalizeConfig(parsed: Partial<PetConfig>): PetConfig {
+  const rawDiameter =
+    typeof parsed.dotDiameter === 'number' && Number.isFinite(parsed.dotDiameter)
+      ? Math.round(parsed.dotDiameter)
+      : DEFAULT_PET_CONFIG.dotDiameter;
+  const dotDiameter = Math.min(8, Math.max(4, rawDiameter));
   return {
     ...DEFAULT_PET_CONFIG,
     ...parsed,
@@ -17,6 +22,19 @@ function normalizeConfig(parsed: Partial<PetConfig>): PetConfig {
       typeof parsed.pointerGap === 'number' && Number.isFinite(parsed.pointerGap)
         ? parsed.pointerGap
         : DEFAULT_PET_CONFIG.pointerGap,
+    dotDiameter,
+    pointerFeedback:
+      typeof parsed.pointerFeedback === 'boolean'
+        ? parsed.pointerFeedback
+        : DEFAULT_PET_CONFIG.pointerFeedback,
+    hidePointerOnIdle:
+      typeof parsed.hidePointerOnIdle === 'boolean'
+        ? parsed.hidePointerOnIdle
+        : DEFAULT_PET_CONFIG.hidePointerOnIdle,
+    keepControlsClear:
+      typeof parsed.keepControlsClear === 'boolean'
+        ? parsed.keepControlsClear
+        : DEFAULT_PET_CONFIG.keepControlsClear,
     customColors: {
       ...DEFAULT_PET_CONFIG.customColors,
       ...(parsed.customColors ?? {}),
@@ -72,6 +90,16 @@ export async function triggerNativePauseToggle(): Promise<boolean | null> {
     return await invoke<boolean>('toggle_pause');
   } catch {
     return null;
+  }
+}
+
+export async function pushIdleCursorHidden(hidden: boolean): Promise<void> {
+  if (!isTauriEnv()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('set_idle_cursor_hidden', { hidden });
+  } catch {
+    // Ignore if command unavailable
   }
 }
 

@@ -24,6 +24,14 @@ impl Default for CustomColors {
     }
 }
 
+fn default_dot_diameter() -> u32 {
+    6
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PetConfig {
@@ -38,6 +46,14 @@ pub struct PetConfig {
     pub overlay_enabled: bool,
     pub paused: bool,
     pub hide_system_cursor: bool,
+    #[serde(default = "default_dot_diameter")]
+    pub dot_diameter: u32,
+    #[serde(default = "default_true")]
+    pub pointer_feedback: bool,
+    #[serde(default = "default_true")]
+    pub hide_pointer_on_idle: bool,
+    #[serde(default = "default_true")]
+    pub keep_controls_clear: bool,
     pub show_hotspot_dot: bool,
     pub react_clicks: bool,
     pub react_scroll: bool,
@@ -60,6 +76,10 @@ impl Default for PetConfig {
             overlay_enabled: true,
             paused: false,
             hide_system_cursor: false,
+            dot_diameter: default_dot_diameter(),
+            pointer_feedback: true,
+            hide_pointer_on_idle: true,
+            keep_controls_clear: true,
             show_hotspot_dot: true,
             react_clicks: true,
             react_scroll: true,

@@ -1057,6 +1057,68 @@ html.post {
   transition: transform 160ms ease;
 }
 
+.setting-row.disabled {
+  opacity: 0.48;
+}
+
+.setting-row.disabled .switch,
+.setting-row.disabled .seg-btn {
+  cursor: not-allowed;
+}
+
+.seg-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--ground);
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.seg-btn {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background 140ms ease, color 140ms ease;
+  white-space: nowrap;
+}
+
+.seg-btn:hover:not(:disabled) {
+  background: var(--dim);
+  color: var(--ink);
+}
+
+.seg-btn.active {
+  background: var(--ink);
+  color: #ffffff;
+}
+
+.preview-demo-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.preview-demo-bar .pill-btn {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+  background: var(--ground);
+}
+
+.preview-demo-bar .pill-btn.active {
+  background: var(--amber);
+  color: var(--ink);
+}
+
 .switch[aria-checked='true'] {
   background: var(--amber);
 }

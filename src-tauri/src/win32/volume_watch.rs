@@ -42,19 +42,10 @@ mod imp {
                         };
                         last = Some((vol, muted));
                         if changed {
-                            let _ = app.emit_to(
-                                "overlay",
-                                "pet://input",
-                                GlobalInputEvent {
-                                    kind: "volume".to_string(),
-                                    x: 0.0,
-                                    y: 0.0,
-                                    delta: None,
-                                    busy: None,
-                                    volume: Some(vol as f64),
-                                    muted: Some(muted),
-                                },
-                            );
+                            let mut ev = GlobalInputEvent::simple("volume", 0.0, 0.0);
+                            ev.volume = Some(vol as f64);
+                            ev.muted = Some(muted);
+                            let _ = app.emit_to("overlay", "pet://input", ev);
                         }
                     }
                     thread::sleep(Duration::from_millis(140));

@@ -1,16 +1,26 @@
-import type { PetConfig, SpeciesId } from '../engine/types';
+import type { CursorHintValue, PetConfig, SpeciesId } from '../engine/types';
 import {
   animalRegistry,
   CatClips,
-  drawPet,
   getActiveCoatKey,
   getCoatMeta,
   renderCoatAvatar,
 } from '../engine/catRuntime';
 import type { AnimalPackParseReport } from '../engine/animalPack';
+import {
+  drawPetWithProfileFix,
+  OverlayChoreography,
+} from '../engine/overlayChoreography';
+import {
+  CursorHint,
+  drawSystemArrowPreview,
+  PointerFeedbackController,
+} from '../engine/pointerFeedback';
 import { isTauriEnv } from './tauriBridge';
 
 const TAU = Math.PI * 2;
+
+type PreviewDemoMode = 'static' | 'text' | 'zoom' | 'resize' | 'catch';
 
 export interface DesktopViewCallbacks {
   onConfigChange: (patch: Partial<PetConfig>) => void;
@@ -47,6 +57,14 @@ export class DesktopView {
   private built = false;
   private lastConfig: PetConfig | null = null;
   private statusMessage: { ok: boolean; text: string } | null = null;
+
+  // Live preview of PR #1 configurable dot, contextual feedback glyphs, and idle dot catch
+  private previewMode: PreviewDemoMode = 'static';
+  private previewPressed = false;
+  private previewFeedback = new PointerFeedbackController();
+  private catchChoreo = new OverlayChoreography();
+  private catchClock = 0;
+  private catchReset = true;
 
   constructor(private callbacks: DesktopViewCallbacks) {
     this.root = document.getElementById('view-desktop') as HTMLElement;
@@ -127,6 +145,9 @@ export class DesktopView {
     const meta = getCoatMeta(cfg.species);
     const speedLabel = cfg.followSpeed >= 1.98 ? 'Instant' : `${cfg.followSpeed.toFixed(2)}x`;
     const isRig3D = meta.kind === 'rig3d';
+    const dotMode = cfg.hideSystemCursor;
+    const diameter = Math.min(8, Math.max(4, Math.round(cfg.dotDiameter || 6)));
+    const pointerLabel = dotMode ? `小黑点 ${diameter}px` : '系统光标';
 
     this.root.innerHTML = `
       <section class="desk-hero">
@@ -134,7 +155,7 @@ export class DesktopView {
           <div class="desk-card-head">
             <div>
               <h2>Windows 11 Desktop Pet</h2>
-              <p class="desk-sub">Runs transparently above all windows with native Win32 mouse, wheel, drag-grip, busy-cursor, and Core Audio volume hooks.</p>
+              <p class="desk-sub">透明穿透多屏覆盖层，集成可配置小黑点、交互光标形态反馈、静止 1 秒按球入睡、任务栏与操作区避让以及原生 Win32 鼠标/音量联动。</p>
             </div>
             <span class="env-badge">
               <span class="env-dot ${native ? 'native' : ''}"></span>
@@ -145,8 +166,49 @@ export class DesktopView {
           <div class="setting-list">
             ${this.switchHtml('overlayEnabled', 'Desktop pet overlay', 'Show your pet roaming across all Windows 11 monitors', cfg.overlayEnabled)}
             ${this.switchHtml('paused', 'Pause pet (Ctrl + Alt + P)', 'Freeze overlay and immediately restore native system cursor', cfg.paused)}
-            ${this.switchHtml('hideSystemCursor', 'Replace system cursor', 'Hide Windows arrow and use the crisp hotspot dot (auto-restores on exit)', cfg.hideSystemCursor)}
-            ${this.switchHtml('showHotspotDot', 'Show precision click dot', 'Display the subtle pointer tip when the cursor moves ahead of your pet', cfg.showHotspotDot)}
+
+            <div class="setting-row">
+              <div class="setting-label">
+                <strong>光标样式 · Pointer style</strong>
+                <span>选择保留系统箭头，或使用低延迟精准小黑点</span>
+              </div>
+              <div class="seg-group" role="radiogroup" aria-label="Pointer style">
+                <button type="button" class="seg-btn ${!dotMode ? 'active' : ''}" data-pointer-style="system" aria-checked="${!dotMode}">系统光标</button>
+                <button type="button" class="seg-btn ${dotMode ? 'active' : ''}" data-pointer-style="dot" aria-checked="${dotMode}">小黑点</button>
+              </div>
+            </div>
+
+            <div class="setting-row ${!dotMode ? 'disabled' : ''}">
+              <div class="setting-label">
+                <strong>黑点大小 · Dot size</strong>
+                <span>仅在「小黑点」模式下生效（4px / 6px / 8px）</span>
+              </div>
+              <div class="seg-group" role="radiogroup" aria-label="Dot size">
+                <button type="button" class="seg-btn ${diameter <= 4 ? 'active' : ''}" data-dot-size="4" ${!dotMode ? 'disabled' : ''}>小</button>
+                <button type="button" class="seg-btn ${diameter > 4 && diameter < 8 ? 'active' : ''}" data-dot-size="6" ${!dotMode ? 'disabled' : ''}>中</button>
+                <button type="button" class="seg-btn ${diameter >= 8 ? 'active' : ''}" data-dot-size="8" ${!dotMode ? 'disabled' : ''}>大</button>
+              </div>
+            </div>
+
+            ${this.switchHtml(
+              'pointerFeedback',
+              '交互提示 · Pointer feedback',
+              '点击时回弹，悬停链接放大，选字（I-Beam）、缩放或调整窗口时改变黑点形状',
+              cfg.pointerFeedback,
+              !dotMode
+            )}
+            ${this.switchHtml(
+              'hidePointerOnIdle',
+              '静止 1 秒后隐藏光标 · Hide pointer after 1s idle',
+              '停下 1 秒后小猫按住小黑点并拨到身下入睡；轻挪低头找球，快移立刻追赶',
+              cfg.hidePointerOnIdle
+            )}
+            ${this.switchHtml(
+              'keepControlsClear',
+              '避让操作区域 · Keep controls clear',
+              '让小猫避开光标、窗口控制按钮、任务栏图标与文本选区',
+              cfg.keepControlsClear
+            )}
             ${this.switchHtml('launchAtStartup', 'Launch on Windows startup', 'Start minimized in the Windows 11 system tray on sign-in', cfg.launchAtStartup)}
           </div>
 
@@ -162,10 +224,17 @@ export class DesktopView {
         </div>
 
         <div class="desk-card desk-preview-box">
-          <canvas id="desk-preview-canvas" width="520" height="420"></canvas>
+          <canvas id="desk-preview-canvas" width="520" height="420" title="点击测试小黑点按压回弹"></canvas>
           <div style="text-align:center">
             <strong style="font-size:16px">${!isRig3D && cfg.customColors.enabled ? 'Custom coat' : escapeHtml(meta.label)}</strong>
-            <div class="desk-sub" style="margin-top:2px">Scale ${cfg.scale.toFixed(2)}x · Speed ${speedLabel} · Gap ${Math.round(cfg.pointerGap)} px</div>
+            <div class="desk-sub" style="margin-top:2px">${escapeHtml(pointerLabel)} · Scale ${cfg.scale.toFixed(2)}x · Speed ${speedLabel} · Gap ${Math.round(cfg.pointerGap)} px</div>
+          </div>
+          <div class="preview-demo-bar" role="group" aria-label="Pointer preview cues">
+            <button type="button" class="pill-btn ${this.previewMode === 'static' ? 'active' : ''}" data-preview-mode="static">常规</button>
+            <button type="button" class="pill-btn ${this.previewMode === 'text' ? 'active' : ''}" data-preview-mode="text">选字</button>
+            <button type="button" class="pill-btn ${this.previewMode === 'zoom' ? 'active' : ''}" data-preview-mode="zoom">缩放</button>
+            <button type="button" class="pill-btn ${this.previewMode === 'resize' ? 'active' : ''}" data-preview-mode="resize">调窗</button>
+            <button type="button" class="pill-btn ${this.previewMode === 'catch' ? 'active' : ''}" data-preview-mode="catch">演示抓点</button>
           </div>
         </div>
       </section>
@@ -256,7 +325,7 @@ export class DesktopView {
           </div>
 
           <div style="margin-top:auto;padding-top:8px;border-top:1px solid var(--line);font-size:12.5px;color:var(--text);line-height:1.5">
-            <strong>Windows 11 Safety Guarantee:</strong> When <em>Replace system cursor</em> is enabled, exiting, pausing (<code>Ctrl+Alt+P</code>), or closing the app automatically restores the default Windows cursors via <code>SPI_SETCURSORS</code>.
+            <strong>Windows 11 Safety Guarantee:</strong> 当开启「小黑点」或「静止 1 秒后隐藏光标」时，退出、暂停（<code>Ctrl+Alt+P</code>）、关闭覆盖层或切换至系统弹窗/开始菜单都会自动通过 <code>SPI_SETCURSORS</code> 即时恢复原版 Windows 光标。
           </div>
         </div>
       </section>
@@ -279,14 +348,20 @@ export class DesktopView {
     });
   }
 
-  private switchHtml(key: string, title: string, desc: string, checked: boolean): string {
+  private switchHtml(
+    key: string,
+    title: string,
+    desc: string,
+    checked: boolean,
+    disabled = false
+  ): string {
     return `
-      <div class="setting-row">
+      <div class="setting-row ${disabled ? 'disabled' : ''}">
         <div class="setting-label">
           <strong>${title}</strong>
           <span>${desc}</span>
         </div>
-        <button type="button" class="switch" role="switch" data-switch="${key}" aria-checked="${checked}" aria-label="${title}"></button>
+        <button type="button" class="switch" role="switch" data-switch="${key}" aria-checked="${checked}" aria-label="${title}" ${disabled ? 'disabled' : ''}></button>
       </div>
     `;
   }
@@ -299,6 +374,7 @@ export class DesktopView {
   private bindEvents(): void {
     this.root.querySelectorAll<HTMLButtonElement>('[data-switch]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        if (btn.disabled) return;
         const key = btn.dataset.switch!;
         const next = btn.getAttribute('aria-checked') !== 'true';
         if (key === 'customColorsEnabled') {
@@ -310,6 +386,45 @@ export class DesktopView {
         }
       });
     });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-pointer-style]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const useDot = btn.dataset.pointerStyle === 'dot';
+        this.callbacks.onConfigChange({ hideSystemCursor: useDot });
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-dot-size]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        const size = Number(btn.dataset.dotSize);
+        if (Number.isFinite(size)) {
+          this.callbacks.onConfigChange({ dotDiameter: size });
+        }
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-preview-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.previewMode as PreviewDemoMode;
+        this.previewMode = mode;
+        if (mode === 'catch') {
+          this.catchClock = 0;
+          this.catchReset = true;
+          this.catchChoreo.reset();
+        }
+        if (this.lastConfig) this.renderDom(this.lastConfig);
+      });
+    });
+
+    this.previewCanvas?.addEventListener('pointerdown', () => {
+      this.previewPressed = true;
+    });
+    const releasePreviewPress = () => {
+      this.previewPressed = false;
+    };
+    this.previewCanvas?.addEventListener('pointerup', releasePreviewPress);
+    this.previewCanvas?.addEventListener('pointerleave', releasePreviewPress);
 
     const bindRange = (id: string, valId: string, fmt: (v: number) => string, apply: (v: number) => void) => {
       const inp = this.root.querySelector<HTMLInputElement>(id);
@@ -427,6 +542,26 @@ export class DesktopView {
     this.renderDom(cfg);
   }
 
+  private getDemoHint(t: number): CursorHintValue {
+    switch (this.previewMode) {
+      case 'text':
+        return CursorHint.Text;
+      case 'zoom':
+        return Math.floor(t / 1.4) % 2 === 0 ? CursorHint.ZoomIn : CursorHint.ZoomOut;
+      case 'resize': {
+        const seq: CursorHintValue[] = [
+          CursorHint.Horizontal,
+          CursorHint.Descending,
+          CursorHint.Vertical,
+          CursorHint.Ascending,
+        ];
+        return seq[Math.floor(t / 1.1) % seq.length];
+      }
+      default:
+        return CursorHint.Plain;
+    }
+  }
+
   update(dt: number, cfg: PetConfig): void {
     if (!this.built) this.renderDom(cfg);
     this.previewTime += dt;
@@ -435,36 +570,110 @@ export class DesktopView {
     const ctx = cv.getContext('2d');
     if (!ctx) return;
 
-    ctx.clearRect(0, 0, cv.width, cv.height);
-    const cx = cv.width * 0.5;
-    const cy = cv.height * 0.75;
+    // 2x HiDPI backing store (520x420 -> 260x210 CSS px)
+    const W = cv.width * 0.5;
+    const H = cv.height * 0.5;
+    ctx.setTransform(2, 0, 0, 2, 0, 0);
+    ctx.clearRect(0, 0, W, H);
 
-    // Iconic amber mat inspired by catcursor.space showcase
+    const cx = W * 0.5;
+    const cy = H * 0.72;
+
+    // Warm amber mat
     ctx.save();
     ctx.fillStyle = '#e9b53a';
     ctx.beginPath();
-    ctx.ellipse(cx, cy + 12, cv.width * 0.36, cv.height * 0.14, 0, 0, TAU);
+    ctx.ellipse(cx, cy + 8, W * 0.38, H * 0.16, 0, 0, TAU);
     ctx.fill();
     ctx.restore();
 
     const coatKey = getActiveCoatKey(cfg);
-    const phase = (this.previewTime * 0.25) % 1;
-    const pose = CatClips.clips.sit.pose(phase);
-    pose.root.yaw += -0.62 + Math.sin(this.previewTime * 0.7) * 0.14;
+    const scale = 0.92 * Math.min(1.22, Math.max(0.65, cfg.scale));
+    const diameter = Math.min(8, Math.max(4, Math.round(cfg.dotDiameter || 6)));
+    const gap = Math.min(44, Math.max(0, cfg.pointerGap * 0.75));
 
-    drawPet(ctx, pose, {
-      x: cx,
-      y: cy,
-      scale: cv.height * 0.0054 * Math.min(1.22, Math.max(0.75, cfg.scale)),
+    if (this.previewMode === 'catch') {
+      // Loop a complete 5.2s cycle: sit -> 1s idle dot pin/scoop -> sleep -> gentle nudge peek!
+      const cycleSec = 5.2;
+      this.catchClock += dt;
+      if (this.catchClock >= cycleSec) {
+        this.catchClock = 0;
+        this.catchReset = true;
+      }
+      const t = this.catchClock;
+      const dotX = cx - 22;
+      const dotY = cy - 16;
+      const wake = t >= 4.1;
+      const wakeShift = wake ? Math.min(18, (t - 4.1) * 28) : 0;
+      const px = dotX - wakeShift;
+      const py = dotY;
+      const idleAge = t >= 1.0 && !wake ? t - 1.0 : -1;
+
+      this.catchChoreo.paint(ctx, {
+        screenX: 5000 + (px - dotX),
+        screenY: 5000,
+        anchorCanvasX: px,
+        anchorCanvasY: py,
+        hotspotCanvasX: px,
+        hotspotCanvasY: py,
+        reset: this.catchReset,
+        species: cfg.species,
+        coatKey,
+        customColors: cfg.customColors,
+        scale: scale * 0.85,
+        distance: gap * 0.5,
+        drag: false,
+        margins: [200, 200, 200, 200],
+        clear: false,
+        dotVisible: true,
+        idleAge,
+        diameter,
+        nowMs: 10000 + t * 1000,
+      });
+      this.catchReset = false;
+
+      if (idleAge < 0) {
+        this.previewFeedback.sample(px, py, this.previewTime, this.previewPressed, () => CursorHint.Plain);
+        this.previewFeedback.animate(this.previewTime, this.previewPressed, false);
+        this.previewFeedback.glyph.draw(ctx, px, py, diameter, this.previewFeedback.offset);
+      }
+      return;
+    }
+
+    // Standard PR #1 preview: pet + pointer spacing & live dot/glyph feedback
+    const pointerX = cx - 24 * scale - gap * 0.5;
+    const pointerY = cy + 6 * scale;
+    const petX = pointerX + gap + 28 * scale;
+    const petY = pointerY - 4 * scale;
+
+    const pose = CatClips.clips.idle.pose(0.12);
+    pose.root.yaw = -0.8 + Math.sin(this.previewTime * 0.85) * 0.12;
+
+    drawPetWithProfileFix(ctx, pose, {
+      x: petX,
+      y: petY,
+      scale,
       species: cfg.species,
+      coatKey,
       customColors: cfg.customColors,
-      coat: coatKey,
-      clip: 'sit',
-      phase,
-      shadow: true,
-      outline: true,
-      rim: true,
+      clip: 'idle',
       fx: false,
     });
+
+    if (cfg.hideSystemCursor || this.previewMode !== 'static') {
+      const hint = cfg.pointerFeedback ? this.getDemoHint(this.previewTime) : CursorHint.Plain;
+      this.previewFeedback.sample(
+        this.previewTime,
+        0,
+        this.previewTime,
+        this.previewPressed,
+        () => hint
+      );
+      this.previewFeedback.animate(this.previewTime, this.previewPressed, false);
+      const offset = cfg.pointerFeedback ? this.previewFeedback.offset : 0;
+      this.previewFeedback.glyph.draw(ctx, pointerX, pointerY, diameter, offset);
+    } else {
+      drawSystemArrowPreview(ctx, pointerX, pointerY - 8);
+    }
   }
 }

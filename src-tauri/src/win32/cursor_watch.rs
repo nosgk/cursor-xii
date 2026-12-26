@@ -1,16 +1,139 @@
 #[cfg(windows)]
 mod imp {
     use crate::events::GlobalInputEvent;
+    use crate::win32::cursor_hide;
     use std::mem::size_of;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
     use std::time::Duration;
     use tauri::{AppHandle, Emitter};
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorInfo, LoadCursorW, CURSORINFO, CURSOR_SHOWING, IDC_APPSTARTING, IDC_WAIT,
+        GetClassNameW, GetCursorInfo, GetForegroundWindow, GetWindowThreadProcessId, LoadCursorW,
+        CURSORINFO, CURSOR_SHOWING, HCURSOR, IDC_APPSTARTING, IDC_HAND, IDC_IBEAM, IDC_SIZENESW,
+        IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT,
     };
 
     static RUNNING: AtomicBool = AtomicBool::new(false);
+
+    struct StandardCursors {
+        wait: Option<HCURSOR>,
+        appstart: Option<HCURSOR>,
+        hand: Option<HCURSOR>,
+        ibeam: Option<HCURSOR>,
+        size_we: Option<HCURSOR>,
+        size_ns: Option<HCURSOR>,
+        size_nwse: Option<HCURSOR>,
+        size_nesw: Option<HCURSOR>,
+    }
+
+    unsafe fn load_standard_cursors() -> StandardCursors {
+        StandardCursors {
+            wait: LoadCursorW(None, IDC_WAIT).ok(),
+            appstart: LoadCursorW(None, IDC_APPSTARTING).ok(),
+            hand: LoadCursorW(None, IDC_HAND).ok(),
+            ibeam: LoadCursorW(None, IDC_IBEAM).ok(),
+            size_we: LoadCursorW(None, IDC_SIZEWE).ok(),
+            size_ns: LoadCursorW(None, IDC_SIZENS).ok(),
+            size_nwse: LoadCursorW(None, IDC_SIZENWSE).ok(),
+            size_nesw: LoadCursorW(None, IDC_SIZENESW).ok(),
+        }
+    }
+
+    fn classify_hint(cursor: HCURSOR, std_cur: &StandardCursors) -> u8 {
+        let h = Some(cursor);
+        if h == std_cur.hand {
+            1 // Link
+        } else if h == std_cur.size_we {
+            4 // Horizontal resize
+        } else if h == std_cur.size_ns {
+            5 // Vertical resize
+        } else if h == std_cur.size_nwse {
+            6 // Descending diagonal (\)
+        } else if h == std_cur.size_nesw {
+            7 // Ascending diagonal (/)
+        } else if h == std_cur.ibeam {
+            8 // Text caret (I-beam)
+        } else {
+            0 // Plain
+        }
+    }
+
+    /// Detects Windows system overlays/prompts (Task View, Start/Search, Credential/UAC, Lock)
+    /// locally via foreground window class & process image filename only — never reading window titles.
+    unsafe fn detect_system_surface() -> bool {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut class_buf = [0u16; 128];
+        let len = GetClassNameW(hwnd, &mut class_buf);
+        if len <= 0 {
+            return false;
+        }
+        let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
+        if matches!(
+            class_name.as_str(),
+            "MultitaskingViewFrame"
+                | "Credential Dialog Xaml Host"
+                | "LockScreenControllerProxy"
+                | "Shell_LightDismissOverlay"
+        ) {
+            return true;
+        }
+
+        if class_name == "Windows.UI.Core.CoreWindow"
+            || class_name == "XamlExplorerHostIslandWindow"
+        {
+            let mut pid: u32 = 0;
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid as *mut u32));
+            if pid != 0 {
+                if let Ok(proc_handle) =
+                    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+                {
+                    let mut path_buf = [0u16; 260];
+                    let mut size = path_buf.len() as u32;
+                    let ok = QueryFullProcessImageNameW(
+                        proc_handle,
+                        PROCESS_NAME_WIN32,
+                        PWSTR::from_raw(path_buf.as_mut_ptr()),
+                        &mut size,
+                    )
+                    .is_ok();
+                    let _ = CloseHandle(proc_handle);
+                    if ok && size > 0 {
+                        let path = String::from_utf16_lossy(&path_buf[..size as usize]);
+                        let exe = path
+                            .rsplit('\\')
+                            .next()
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        if matches!(
+                            exe.as_str(),
+                            "startmenuexperiencehost.exe"
+                                | "searchhost.exe"
+                                | "searchapp.exe"
+                                | "shellexperiencehost.exe"
+                                | "lockapp.exe"
+                                | "consent.exe"
+                                | "credentialuibroker.exe"
+                        ) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
 
     pub fn start(app: AppHandle) {
         if RUNNING.swap(true, Ordering::SeqCst) {
@@ -20,36 +143,101 @@ mod imp {
         thread::Builder::new()
             .name("win32-cursor-watch".into())
             .spawn(move || unsafe {
-                let wait_cursor = LoadCursorW(None, IDC_WAIT).ok();
-                let appstart_cursor = LoadCursorW(None, IDC_APPSTARTING).ok();
+                let mut cached_gen = cursor_hide::generation();
+                let mut std_cur = load_standard_cursors();
                 let mut was_busy = false;
+                let mut last_hint: u8 = 0;
+                let mut last_surface = false;
+                let mut last_metrics: Option<([i32; 4], [i32; 4])> = None;
+                let mut surface_tick: u32 = 0;
 
                 while RUNNING.load(Ordering::Relaxed) {
+                    let cur_gen = cursor_hide::generation();
+                    if cur_gen != cached_gen {
+                        cached_gen = cur_gen;
+                        std_cur = load_standard_cursors();
+                    }
+
                     let mut info = CURSORINFO {
                         cbSize: size_of::<CURSORINFO>() as u32,
                         ..Default::default()
                     };
                     if GetCursorInfo(&mut info).is_ok() && (info.flags.0 & CURSOR_SHOWING.0) != 0 {
-                        let is_busy = Some(info.hCursor) == wait_cursor
-                            || Some(info.hCursor) == appstart_cursor;
+                        let px = info.ptScreenPos.x as f64;
+                        let py = info.ptScreenPos.y as f64;
+
+                        // 1. Busy cursor state (IDC_WAIT / IDC_APPSTARTING)
+                        let is_busy = Some(info.hCursor) == std_cur.wait
+                            || Some(info.hCursor) == std_cur.appstart;
                         if is_busy != was_busy {
                             was_busy = is_busy;
-                            let _ = app.emit_to(
-                                "overlay",
-                                "pet://input",
-                                GlobalInputEvent {
-                                    kind: "busy".to_string(),
-                                    x: info.ptScreenPos.x as f64,
-                                    y: info.ptScreenPos.y as f64,
-                                    delta: None,
-                                    busy: Some(is_busy),
-                                    volume: None,
-                                    muted: None,
-                                },
-                            );
+                            let mut ev = GlobalInputEvent::simple("busy", px, py);
+                            ev.busy = Some(is_busy);
+                            let _ = app.emit_to("overlay", "pet://input", ev);
+                        }
+
+                        // 2. Contextual pointer hint (link, text caret, resize arrows)
+                        let hint = classify_hint(info.hCursor, &std_cur);
+                        if hint != last_hint {
+                            last_hint = hint;
+                            let mut ev = GlobalInputEvent::simple("cursor_hint", px, py);
+                            ev.cursor_hint = Some(hint);
+                            let _ = app.emit_to("overlay", "pet://input", ev);
+                        }
+
+                        // 3. Per-monitor bounds & reserved taskbar strip for controls clearance
+                        let hmon = MonitorFromPoint(info.ptScreenPos, MONITOR_DEFAULTTONEAREST);
+                        let mut mi = MONITORINFO {
+                            cbSize: size_of::<MONITORINFO>() as u32,
+                            ..Default::default()
+                        };
+                        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                            let mon = [
+                                mi.rcMonitor.left,
+                                mi.rcMonitor.top,
+                                mi.rcMonitor.right,
+                                mi.rcMonitor.bottom,
+                            ];
+                            let insets = [
+                                (mi.rcWork.left - mi.rcMonitor.left).max(0),
+                                (mi.rcMonitor.right - mi.rcWork.right).max(0),
+                                (mi.rcWork.top - mi.rcMonitor.top).max(0),
+                                (mi.rcMonitor.bottom - mi.rcWork.bottom).max(0),
+                            ];
+                            if last_metrics != Some((mon, insets)) {
+                                last_metrics = Some((mon, insets));
+                                let mut ev = GlobalInputEvent::simple("metrics", px, py);
+                                ev.monitor_rect = Some([
+                                    mon[0] as f64,
+                                    mon[1] as f64,
+                                    mon[2] as f64,
+                                    mon[3] as f64,
+                                ]);
+                                ev.taskbar_insets = Some([
+                                    insets[0] as f64,
+                                    insets[1] as f64,
+                                    insets[2] as f64,
+                                    insets[3] as f64,
+                                ]);
+                                let _ = app.emit_to("overlay", "pet://input", ev);
+                            }
                         }
                     }
-                    thread::sleep(Duration::from_millis(160));
+
+                    // 4. Periodically check Windows system surfaces (~150ms) off the animation thread
+                    surface_tick = surface_tick.wrapping_add(1);
+                    if surface_tick % 3 == 0 {
+                        let covered = detect_system_surface();
+                        if covered != last_surface {
+                            last_surface = covered;
+                            crate::set_surface_yielded(&app, covered);
+                            let mut ev = GlobalInputEvent::simple("surface", 0.0, 0.0);
+                            ev.surface_covered = Some(covered);
+                            let _ = app.emit_to("overlay", "pet://input", ev);
+                        }
+                    }
+
+                    thread::sleep(Duration::from_millis(50));
                 }
             })
             .ok();

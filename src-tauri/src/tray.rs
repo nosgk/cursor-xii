@@ -16,12 +16,36 @@ const SPECIES_MENU: &[(&str, &str)] = &[
 
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let open_item = MenuItem::with_id(app, "open", "Open Control Center", true, None::<&str>)?;
-    let pause_item =
-        MenuItem::with_id(app, "pause", "Pause / Resume Pet (Ctrl+Alt+P)", true, None::<&str>)?;
+    let dot_item = MenuItem::with_id(
+        app,
+        "replace-cursor",
+        "Use Black Dot / System Pointer",
+        true,
+        None::<&str>,
+    )?;
+    let pause_item = MenuItem::with_id(
+        app,
+        "pause",
+        "Pause / Resume Pet (Ctrl+Alt+P)",
+        true,
+        None::<&str>,
+    )?;
+    let idle_hide_item = MenuItem::with_id(
+        app,
+        "hide-idle",
+        "Toggle Hide Pointer After 1s Idle",
+        true,
+        None::<&str>,
+    )?;
+    let clear_item = MenuItem::with_id(
+        app,
+        "keep-clear",
+        "Toggle Keep Controls Clear",
+        true,
+        None::<&str>,
+    )?;
     let overlay_item =
         MenuItem::with_id(app, "overlay", "Toggle Desktop Overlay", true, None::<&str>)?;
-    let cursor_item =
-        MenuItem::with_id(app, "replace-cursor", "Toggle Replace System Cursor", true, None::<&str>)?;
     let sound_item = MenuItem::with_id(app, "sound", "Toggle Sound Effects", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
@@ -42,9 +66,11 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         &[
             &open_item,
             &sep1,
+            &dot_item,
             &pause_item,
+            &idle_hide_item,
+            &clear_item,
             &overlay_item,
-            &cursor_item,
             &sound_item,
             &species_submenu,
             &sep2,
@@ -76,6 +102,18 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     let state = app.state::<AppState>();
                     let mut cfg = state.config.lock().unwrap().clone();
                     cfg.hide_system_cursor = !cfg.hide_system_cursor;
+                    apply_and_broadcast_config(app, cfg);
+                }
+                "hide-idle" => {
+                    let state = app.state::<AppState>();
+                    let mut cfg = state.config.lock().unwrap().clone();
+                    cfg.hide_pointer_on_idle = !cfg.hide_pointer_on_idle;
+                    apply_and_broadcast_config(app, cfg);
+                }
+                "keep-clear" => {
+                    let state = app.state::<AppState>();
+                    let mut cfg = state.config.lock().unwrap().clone();
+                    cfg.keep_controls_clear = !cfg.keep_controls_clear;
                     apply_and_broadcast_config(app, cfg);
                 }
                 "sound" => {

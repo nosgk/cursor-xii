@@ -1,6 +1,6 @@
 #[cfg(windows)]
 mod imp {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use windows::Win32::Foundation::HINSTANCE;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -11,6 +11,7 @@ mod imp {
     };
 
     static HIDDEN: AtomicBool = AtomicBool::new(false);
+    static GENERATION: AtomicU64 = AtomicU64::new(0);
 
     const CURSOR_IDS: &[SYSTEM_CURSOR_ID] = &[
         OCR_NORMAL,
@@ -26,6 +27,10 @@ mod imp {
         OCR_SIZENS,
         OCR_NO,
     ];
+
+    pub fn generation() -> u64 {
+        GENERATION.load(Ordering::Acquire)
+    }
 
     pub fn set_hidden(hide: bool) {
         if hide {
@@ -58,6 +63,7 @@ mod imp {
                 }
                 let _ = DestroyCursor(blank);
             }
+            GENERATION.fetch_add(1, Ordering::Release);
         } else {
             restore_system_cursors();
         }
@@ -68,12 +74,18 @@ mod imp {
             unsafe {
                 let _ = SystemParametersInfoW(SPI_SETCURSORS, 0, None, SPIF_SENDCHANGE);
             }
+            GENERATION.fetch_add(1, Ordering::Release);
         }
     }
 }
 
 #[cfg(windows)]
-pub use imp::{restore_system_cursors, set_hidden};
+pub use imp::{generation, restore_system_cursors, set_hidden};
+
+#[cfg(not(windows))]
+pub fn generation() -> u64 {
+    0
+}
 
 #[cfg(not(windows))]
 pub fn set_hidden(_hide: bool) {}

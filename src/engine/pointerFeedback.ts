@@ -1,0 +1,562 @@
+import type { CursorHintValue } from './types';
+
+const TAU = Math.PI * 2;
+const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+const ease = (v: number): number => {
+  const t = clamp(v, 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+export const CursorHint = {
+  Plain: 0 as CursorHintValue,
+  Link: 1 as CursorHintValue,
+  ZoomIn: 2 as CursorHintValue,
+  ZoomOut: 3 as CursorHintValue,
+  Horizontal: 4 as CursorHintValue,
+  Vertical: 5 as CursorHintValue,
+  Descending: 6 as CursorHintValue,
+  Ascending: 7 as CursorHintValue,
+  Text: 8 as CursorHintValue,
+} as const;
+
+export function isLensHint(hint: CursorHintValue): boolean {
+  return hint === CursorHint.ZoomIn || hint === CursorHint.ZoomOut;
+}
+
+/**
+ * Returns the resize axis angle in HTML5 Canvas 2D coordinates (Y-down).
+ * - Horizontal (WE): 0
+ * - Vertical (NS): +PI/2
+ * - Descending (\ NWSE): +PI/4
+ * - Ascending (/ NESW): -PI/4
+ */
+export function resizeAxisAngle(hint: CursorHintValue): number | null {
+  switch (hint) {
+    case CursorHint.Horizontal:
+      return 0;
+    case CursorHint.Vertical:
+      return Math.PI / 2;
+    case CursorHint.Descending:
+      return Math.PI / 4;
+    case CursorHint.Ascending:
+      return -Math.PI / 4;
+    default:
+      return null;
+  }
+}
+
+/** IEEE-754 remainder modulo PI in [-PI/2, +PI/2] for symmetric double-headed arrows. */
+function remainderPi(value: number): number {
+  let r = ((value % Math.PI) + Math.PI) % Math.PI;
+  if (r > Math.PI * 0.5) r -= Math.PI;
+  return r;
+}
+
+/**
+ * Reversible vector glyph state for the native/overlay pointer dot.
+ * Ported from 0xlau/CatCursor PR #1 `CursorFeedback.swift` (`PointerGlyph`).
+ */
+export class PointerGlyph {
+  lens = 0;
+  plus = 0;
+  arrows = 0;
+  angle = 0;
+  beam = 0;
+
+  reset(): void {
+    this.lens = 0;
+    this.plus = 0;
+    this.arrows = 0;
+    this.angle = 0;
+    this.beam = 0;
+  }
+
+  advance(toward: CursorHintValue, dt: number, reduced: boolean): void {
+    const move = (value: number, show: boolean, duration: number): number => {
+      const step = reduced ? 1 : dt / duration;
+      return show ? Math.min(1, value + step) : Math.max(0, value - step);
+    };
+
+    if (isLensHint(toward)) {
+      const positive = toward === CursorHint.ZoomIn;
+      this.plus = this.lens === 0 ? (positive ? 1 : 0) : move(this.plus, positive, 0.08);
+    }
+
+    const axis = resizeAxisAngle(toward);
+    if (axis !== null) {
+      const diff = remainderPi(axis - this.angle);
+      const limit = dt * 18;
+      if (this.arrows === 0 || reduced) {
+        this.angle = axis;
+      } else {
+        this.angle += clamp(diff, -limit, limit);
+      }
+    }
+
+    this.beam = move(this.beam, toward === CursorHint.Text, toward === CursorHint.Text ? 0.11 : 0.1);
+    this.lens = move(this.lens, isLensHint(toward), isLensHint(toward) ? 0.12 : 0.1);
+    this.arrows = move(this.arrows, axis !== null, axis !== null ? 0.125 : 0.1);
+  }
+
+  draw(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    diameter: number,
+    offset: number
+  ): void {
+    const edge = 'rgba(255, 255, 255, 0.68)';
+    const expanded = ease(this.lens) * (1 - ease(this.beam));
+    const radius = clamp((diameter + offset) * 0.5, 1.5, 5.25);
+    const r = radius + expanded * (6.9 + (diameter - 6) * 0.3 + offset * 0.31 - radius);
+
+    const outlined = (trace: () => void, width: number): void => {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = edge;
+      ctx.lineWidth = width + 1.1;
+      ctx.beginPath();
+      trace();
+      ctx.stroke();
+
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      trace();
+      ctx.stroke();
+    };
+
+    ctx.save();
+
+    // Double-headed resize arrows
+    if (this.arrows > 0 && this.beam < 1) {
+      const fraction = ease(this.arrows) * (1 - ease(this.beam));
+      const tip = r + 9.6 * fraction;
+      const c = Math.cos(this.angle);
+      const s = Math.sin(this.angle);
+
+      outlined(() => {
+        for (const dir of [-1, 1]) {
+          const rx = (x: number, y: number) => cx + dir * (x * c - y * s);
+          const ry = (x: number, y: number) => cy + dir * (x * s + y * c);
+          ctx.moveTo(rx(0, 0), ry(0, 0));
+          ctx.lineTo(rx(tip, 0), ry(tip, 0));
+          ctx.moveTo(rx(tip - 3.2 * fraction, 3.2 * fraction), ry(tip - 3.2 * fraction, 3.2 * fraction));
+          ctx.lineTo(rx(tip, 0), ry(tip, 0));
+          ctx.lineTo(rx(tip - 3.2 * fraction, -3.2 * fraction), ry(tip - 3.2 * fraction, -3.2 * fraction));
+        }
+      }, 1.55);
+    }
+
+    // Magnifying glass handle (bottom-right in Canvas Y-down)
+    if (expanded > 0) {
+      const end = (r + 5.3 * expanded) / Math.SQRT2;
+      outlined(() => {
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + end, cy + end);
+      }, 2.6 * expanded);
+    }
+
+    // Text I-beam caret
+    if (this.beam > 0) {
+      const narrow = ease(Math.min(1, this.beam / 0.8));
+      const width = 2 * r + (1.15 - 2 * r) * narrow;
+      const height = 7.45 * ease(this.beam);
+      const serif = 2.65 * ease(Math.max(0, (this.beam - 0.38) / 0.62));
+      outlined(() => {
+        ctx.moveTo(cx, cy - height);
+        ctx.lineTo(cx, cy + height);
+        if (serif > 0) {
+          ctx.moveTo(cx - serif, cy - height);
+          ctx.lineTo(cx + serif, cy - height);
+          ctx.moveTo(cx - serif, cy + height);
+          ctx.lineTo(cx + serif, cy + height);
+        }
+      }, width);
+      ctx.restore();
+      return;
+    }
+
+    // Core black dot with white contrast rim
+    ctx.fillStyle = edge;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 0.5, 0, TAU);
+    ctx.fill();
+
+    ctx.fillStyle = '#000000';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, TAU);
+    ctx.fill();
+
+    // Plus / minus sign inside zoom lens
+    if (expanded > 0) {
+      const half = 3.15 * expanded;
+      ctx.strokeStyle = `rgba(255, 255, 255, ${expanded})`;
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 1.55;
+      ctx.beginPath();
+      ctx.moveTo(cx - half, cy);
+      ctx.lineTo(cx + half, cy);
+      if (this.plus > 0) {
+        const v = half * ease(this.plus);
+        ctx.moveTo(cx, cy - v);
+        ctx.lineTo(cx, cy + v);
+      }
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+}
+
+/**
+ * Tracks contextual cursor hints, click shrink + spring rebound, and link hover focus.
+ * Ported from 0xlau/CatCursor PR #1 `CursorFeedback.swift`.
+ */
+export class PointerFeedbackController {
+  private nextSample = 0;
+  private lastX = Number.NaN;
+  private lastY = Number.NaN;
+  private settlingUntil = 0;
+  private modifiers = 0;
+  private held = false;
+  private downAt = -1;
+  private upAt = -1;
+  private lastFrame = 0;
+  private focus = 0;
+
+  hint: CursorHintValue = CursorHint.Plain;
+  offset = 0;
+  readonly glyph = new PointerGlyph();
+
+  reset(): void {
+    this.nextSample = 0;
+    this.lastX = Number.NaN;
+    this.lastY = Number.NaN;
+    this.settlingUntil = 0;
+    this.modifiers = 0;
+    this.held = false;
+    this.downAt = -1;
+    this.upAt = -1;
+    this.lastFrame = 0;
+    this.focus = 0;
+    this.hint = CursorHint.Plain;
+    this.offset = 0;
+    this.glyph.reset();
+  }
+
+  /**
+   * Samples the current cursor hint while preserving text selection & resize axes across a drag.
+   */
+  sample(
+    x: number,
+    y: number,
+    timeSec: number,
+    pressed: boolean,
+    readHint: () => CursorHintValue,
+    modifierMask = 0
+  ): void {
+    if (x !== this.lastX || y !== this.lastY) {
+      this.lastX = x;
+      this.lastY = y;
+      this.settlingUntil = timeSec + 0.35;
+    }
+    if (this.held !== pressed || modifierMask !== this.modifiers) {
+      this.nextSample = 0;
+      this.settlingUntil = timeSec + 0.35;
+      this.modifiers = modifierMask;
+    }
+    // Keep insertion point or resize axis locked during a drag even if the app swaps cursors on mousedown
+    if (
+      pressed &&
+      (this.held || resizeAxisAngle(this.hint) !== null || this.hint === CursorHint.Text)
+    ) {
+      return;
+    }
+    if (timeSec < this.nextSample || timeSec > this.settlingUntil) return;
+    this.hint = readHint();
+    const activeTool =
+      isLensHint(this.hint) ||
+      resizeAxisAngle(this.hint) !== null ||
+      this.hint === CursorHint.Text;
+    this.nextSample = timeSec + (activeTool ? 0.05 : 0.085);
+  }
+
+  animate(timeSec: number, pressed: boolean, reduced: boolean): void {
+    const dt = clamp(this.lastFrame === 0 ? 1 / 60 : timeSec - this.lastFrame, 0, 0.04);
+    this.lastFrame = timeSec;
+    this.glyph.advance(this.hint, dt, reduced);
+
+    if (pressed !== this.held) {
+      this.held = pressed;
+      if (pressed) this.downAt = timeSec;
+      else this.upAt = timeSec;
+    }
+
+    const target = this.hint === CursorHint.Link ? 1.0 : 0.0;
+    this.focus += (target - this.focus) * (1 - Math.exp(-dt / 0.045));
+    if (Math.abs(target - this.focus) < 0.01) this.focus = target;
+
+    if (reduced) {
+      this.offset = pressed ? -1 : target;
+      return;
+    }
+
+    const release = Math.max(this.upAt, this.downAt + 0.052);
+    let size = 1.6 * this.focus;
+    if (this.held || timeSec < release) {
+      size = -1.35;
+    } else if (timeSec - release < 0.19) {
+      const u = (timeSec - release) / 0.19;
+      size += (1 - u) * (1 - u) * (8 * Math.sin(Math.PI * u) - 1.35 - size);
+    }
+    this.offset = Math.round(size * 8) / 8;
+  }
+}
+
+/**
+ * Limits large jumps of the pet follower independently of the real pointer dot.
+ * Short moves remain 1:1; clicks and drags snap immediately with `lock = true`.
+ * Ported from 0xlau/CatCursor PR #1 `Input.swift` (`ChasePosition`).
+ */
+export class ChasePosition {
+  private prevX: number | null = null;
+  private prevY: number | null = null;
+  private lastTime = 0;
+
+  reset(): void {
+    this.prevX = null;
+    this.prevY = null;
+    this.lastTime = 0;
+  }
+
+  sample(targetX: number, targetY: number, timeSec: number, lock: boolean): { x: number; y: number } {
+    const dt = clamp(timeSec - this.lastTime, 0, 1 / 40);
+    this.lastTime = timeSec;
+    let nextX = targetX;
+    let nextY = targetY;
+    if (this.prevX !== null && this.prevY !== null && !lock) {
+      const dx = targetX - this.prevX;
+      const dy = targetY - this.prevY;
+      const d = Math.hypot(dx, dy);
+      if (d > 0) {
+        const baseline = 1250 * dt;
+        const travel = baseline + Math.max(0, d - baseline) * (1 - Math.exp(-dt / 0.033));
+        const fraction = Math.min(1, Math.min(5400 * dt, travel) / d);
+        nextX = this.prevX + dx * fraction;
+        nextY = this.prevY + dy * fraction;
+      }
+    }
+    this.prevX = nextX;
+    this.prevY = nextY;
+    return { x: nextX, y: nextY };
+  }
+}
+
+/**
+ * Speed-limited follower corresponding to `CatFollower` in 0xlau/CatCursor.
+ * `followSpeed >= 1.98` is instant tracking; lower speeds cap px/s chase speed.
+ */
+export class SpeedFollower {
+  private curX: number | null = null;
+  private curY: number | null = null;
+  private lastTime = 0;
+
+  reset(): void {
+    this.curX = null;
+    this.curY = null;
+    this.lastTime = 0;
+  }
+
+  advance(
+    targetX: number,
+    targetY: number,
+    timeSec: number,
+    followSpeed: number,
+    dragging: boolean
+  ): { x: number; y: number } {
+    const dt = clamp(timeSec - this.lastTime, 0, 0.05);
+    this.lastTime = timeSec;
+    if (this.curX === null || this.curY === null || followSpeed >= 1.98 || dragging) {
+      this.curX = targetX;
+      this.curY = targetY;
+      return { x: targetX, y: targetY };
+    }
+    const maxSpeedPx = 300 + (clamp(followSpeed, 0.5, 2.0) - 0.5) * 1400;
+    const dx = targetX - this.curX;
+    const dy = targetY - this.curY;
+    const dist = Math.hypot(dx, dy);
+    const step = maxSpeedPx * dt;
+    if (dist <= step || dist < 0.5) {
+      this.curX = targetX;
+      this.curY = targetY;
+    } else {
+      this.curX += (dx / dist) * step;
+      this.curY += (dy / dist) * step;
+    }
+    return { x: this.curX, y: this.curY };
+  }
+}
+
+/**
+ * Non-blocking left-drag recognizer (promoted on >=0.22s hold, >=0.14s + 4px, or >=12px).
+ */
+export class DragGestureRecognizer {
+  private down = false;
+  private downAt = 0;
+  private downX = 0;
+  private downY = 0;
+  dragging = false;
+
+  reset(): void {
+    this.down = false;
+    this.downAt = 0;
+    this.downX = 0;
+    this.downY = 0;
+    this.dragging = false;
+  }
+
+  sample(x: number, y: number, isDown: boolean, timeSec: number): boolean {
+    if (!isDown) {
+      this.down = false;
+      this.dragging = false;
+      return false;
+    }
+    if (!this.down) {
+      this.down = true;
+      this.downAt = timeSec;
+      this.downX = x;
+      this.downY = y;
+      this.dragging = false;
+      return false;
+    }
+    if (!this.dragging) {
+      const elapsed = timeSec - this.downAt;
+      const dist = Math.hypot(x - this.downX, y - this.downY);
+      if (elapsed >= 0.22 || (elapsed >= 0.14 && dist >= 4) || dist >= 12) {
+        this.dragging = true;
+      }
+    }
+    return this.dragging;
+  }
+}
+
+export interface ScreenRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/**
+ * Reserved taskbar / Dock edge band computed from full monitor rect vs work area rect.
+ * Ported from 0xlau/CatCursor PR #1 `SystemSurface.swift` (`DockBand`) in screen Y-down coords.
+ */
+export class TaskbarBand {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+
+  constructor(screen: ScreenRect, work: ScreenRect) {
+    this.left = Math.max(0, work.left - screen.left);
+    this.right = Math.max(0, screen.right - work.right);
+    this.top = Math.max(0, work.top - screen.top);
+    this.bottom = Math.max(0, screen.bottom - work.bottom);
+  }
+
+  static fromInsets(insets: [number, number, number, number]): TaskbarBand {
+    return new TaskbarBand(
+      { left: 0, top: 0, right: 1000, bottom: 1000 },
+      {
+        left: insets[0],
+        top: insets[2],
+        right: 1000 - insets[1],
+        bottom: 1000 - insets[3],
+      }
+    );
+  }
+
+  /** Returns `[left, right, bottom]` tuple matching PR #1 overlay dock clearance input. */
+  toDockTuple(): [number, number, number] {
+    return [this.left, this.right, this.bottom];
+  }
+
+  near(x: number, y: number, screen: ScreenRect, reach: number): boolean {
+    const hidden = Math.max(this.left, this.right, this.bottom) < 6;
+    return (
+      ((this.left > 0 || hidden) && x - screen.left < this.left + reach) ||
+      ((this.right > 0 || hidden) && screen.right - x < this.right + reach) ||
+      ((this.bottom > 0 || hidden) && screen.bottom - y < this.bottom + reach)
+    );
+  }
+}
+
+/**
+ * Debounced gate for yielding overlay & cursor hiding to system prompts/Start/Task View.
+ * Requires 0.12s of clear observations with no mouse buttons pressed before reclaiming the cursor.
+ * Ported from 0xlau/CatCursor PR #1 `SystemSurface.swift` (`SurfaceGate`).
+ */
+export class SurfaceGate {
+  suspended = false;
+  private clearAt: number | null = null;
+
+  reset(): void {
+    this.suspended = false;
+    this.clearAt = null;
+  }
+
+  observe(covered: boolean | null, timeSec: number, pressedMask: number): boolean {
+    if (covered === true) {
+      this.suspended = true;
+      this.clearAt = null;
+    } else if (this.suspended) {
+      if (covered !== false || pressedMask !== 0) {
+        this.clearAt = null;
+        return this.suspended;
+      }
+      if (this.clearAt === null) {
+        this.clearAt = timeSec + 0.12;
+      }
+      if (timeSec >= this.clearAt) {
+        this.suspended = false;
+        this.clearAt = null;
+      }
+    }
+    return this.suspended;
+  }
+}
+
+/**
+ * Helper for drawing a crisp macOS/Win vector arrow cursor in preview canvases.
+ */
+export function drawSystemArrowPreview(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number
+): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.beginPath();
+  const pts: [number, number][] = [
+    [0, 0],
+    [1, 21],
+    [6, 16],
+    [10, 24],
+    [14, 22],
+    [10, 14],
+    [18, 14],
+  ];
+  pts.forEach(([px, py], i) => {
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  });
+  ctx.closePath();
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+  ctx.fillStyle = '#171717';
+  ctx.fill();
+  ctx.restore();
+}

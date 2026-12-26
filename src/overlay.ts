@@ -1,33 +1,49 @@
-import type { GlobalInputEvent, PetConfig } from './engine/types';
+import type { CursorHintValue, GlobalInputEvent, PetConfig } from './engine/types';
 import {
   animalRegistry,
-  CatClips,
-  CatController,
-  CatPose,
-  CatRig,
-  drawPet,
   getActiveCoatKey,
-  type CatControllerInstance,
-  type CatFrame,
-  type CatPoseData,
+  type CatClipName,
 } from './engine/catRuntime';
 import { PetAudio } from './engine/audio';
+import {
+  OverlayChoreography,
+  type OverlayPaintResult,
+  type SleepMarksPlacement,
+} from './engine/overlayChoreography';
+import {
+  ChasePosition,
+  CursorHint,
+  DragGestureRecognizer,
+  PointerFeedbackController,
+  SpeedFollower,
+  SurfaceGate,
+  TaskbarBand,
+  type ScreenRect,
+} from './engine/pointerFeedback';
 import {
   createTauriAnimalBridge,
   fetchNativeConfig,
   fetchOverlayBounds,
+  isTauriEnv,
   loadLocalConfig,
+  pushIdleCursorHidden,
   subscribeGlobalInput,
   subscribeNativeConfig,
   type OverlayBounds,
 } from './ui/tauriBridge';
 
 const TAU = Math.PI * 2;
+const HIDE_DELAY_SEC = 1.0;
+const DOT_LEAD_SEC = 0.135;
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
-const canvas = document.getElementById('overlay-canvas') as HTMLCanvasElement;
+const catCanvas = document.getElementById('overlay-canvas') as HTMLCanvasElement;
+const dotCanvas = document.getElementById('dot-canvas') as HTMLCanvasElement | null;
+const sleepMarksEl = document.getElementById('sleep-marks') as HTMLElement | null;
+
 const audio = new PetAudio();
-const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+const reducedMotionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+const isReducedMotion = () => reducedMotionQuery?.matches ?? false;
 
 let config: PetConfig = loadLocalConfig();
 let bounds: OverlayBounds = {
@@ -38,25 +54,59 @@ let bounds: OverlayBounds = {
   scaleFactor: window.devicePixelRatio || 1,
 };
 
-// Target cursor (raw OS pointer) and speed-limited follower position (inspired by 0xlau/CatCursor)
+// Real pointer position (1:1 for the dot) vs chased follower position
 let targetX = window.innerWidth * 0.5;
 let targetY = window.innerHeight * 0.5;
-let followX = targetX;
-let followY = targetY;
+let lastSampledX = targetX;
+let lastSampledY = targetY;
 
-// Non-blocking drag gesture recognizer (ported from 0xlau/CatCursor Input.swift)
-let leftDown = false;
-let leftDownAt = 0;
-let leftDownX = 0;
-let leftDownY = 0;
-let dragging = false;
+// Button bitmask: 1=left, 2=right, 4=middle
+let buttonsMask = 0;
+let pendingHit: 0 | 1 | 2 | 3 = 0;
+let pendingScrollX = 0;
+let pendingScrollY = 0;
+let pendingAction: '' | CatClipName = '';
+let pendingReset = true;
 
-// Drag paw stabilization & pointer clearance state (ported from 0xlau/CatCursor overlay.js)
-let pull = 0;
-let facing = -Math.PI / 4;
-let smoothGap = 0;
-let lastFrame: CatFrame | null = null;
-let cat: CatControllerInstance = createOverlayController(targetX, targetY);
+// Win32 contextual cursor hint & monitor/taskbar geometry
+let rawCursorHint: CursorHintValue = CursorHint.Plain;
+let activeMonitorRect: ScreenRect | null = null;
+let activeTaskbarBand: TaskbarBand | null = null;
+
+// Idle pointer hiding (1s inactivity -> hide pointer & let cat catch/scoop dot)
+let lastInputSec = performance.now() / 1000;
+let idleHidden = false;
+let pushedIdleHidden = false;
+
+// System surface yield & stride-driven entrance after UAC / Start / Task View
+const surfaceGate = new SurfaceGate();
+let entrancePending = false;
+let entranceStartSec: number | null = null;
+
+// Dual-rate sleep throttle (8 Hz canvas when sleeping, 60 Hz active; dot updates every frame)
+let lastCatPaintMs = 0;
+let lastResult: OverlayPaintResult | null = null;
+let lastMarksAnchor: SleepMarksPlacement | null = null;
+
+const follower = new SpeedFollower();
+const chase = new ChasePosition();
+const dragRecognizer = new DragGestureRecognizer();
+const pointerFeedback = new PointerFeedbackController();
+
+const choreography = new OverlayChoreography({
+  onHit: ({ side }) => {
+    if (config.paused || surfaceGate.suspended) return;
+    audio.paw(side, getActiveCoatKey(config));
+  },
+  onMeow: ({ loud }) => {
+    if (config.paused || surfaceGate.suspended) return;
+    audio.meow(loud, getActiveCoatKey(config));
+  },
+  onState: ({ state, prev }) => {
+    if (config.paused || surfaceGate.suspended) return;
+    audio.onStateChange(state, prev, getActiveCoatKey(config));
+  },
+});
 
 function syncCustomAudio(): void {
   for (const loaded of animalRegistry.listLoaded()) {
@@ -69,33 +119,6 @@ function syncCustomAudio(): void {
   }
 }
 
-function createOverlayController(x: number, y: number, heading?: number): CatControllerInstance {
-  const ctrl = CatController.create({
-    x,
-    y,
-    scale: getOverlayScale(),
-    heading,
-    width: window.innerWidth,
-    height: window.innerHeight,
-    reducedMotion,
-  });
-
-  ctrl.on('hit', ({ side }) => {
-    if (config.paused) return;
-    audio.paw(side, getActiveCoatKey(config));
-  });
-  ctrl.on('meow', ({ loud }) => {
-    if (config.paused) return;
-    audio.meow(loud, getActiveCoatKey(config));
-  });
-  ctrl.on('state', ({ state, prev }) => {
-    if (config.paused) return;
-    audio.onStateChange(state, prev, getActiveCoatKey(config));
-  });
-
-  return ctrl;
-}
-
 function getOverlayScale(): number {
   return 0.88 * clamp(config.scale, 0.5, 2.0);
 }
@@ -105,100 +128,203 @@ function syncAudio(): void {
   audio.setVolume(config.volume);
 }
 
-function projectedPawMidpoint(pose: CatPoseData): { x: number; y: number } {
-  const sk = CatRig.solve(pose);
-  const l = CatRig.project(sk.legFL.foot);
-  const r = CatRig.project(sk.legFR.foot);
-  return { x: (l.x + r.x) * 0.5, y: (l.y + r.y) * 0.5 };
+function syncIdleCursorNative(nextHidden: boolean): void {
+  if (pushedIdleHidden === nextHidden) return;
+  pushedIdleHidden = nextHidden;
+  void pushIdleCursorHidden(nextHidden);
+}
+
+function hideSleepMarks(): void {
+  if (sleepMarksEl && !sleepMarksEl.hidden) {
+    sleepMarksEl.hidden = true;
+  }
+  lastMarksAnchor = null;
+}
+
+function updateSleepMarks(placement: SleepMarksPlacement): void {
+  if (!sleepMarksEl) return;
+  if (!placement.visible) {
+    hideSleepMarks();
+    return;
+  }
+  if (
+    !lastMarksAnchor ||
+    Math.abs(placement.x - lastMarksAnchor.x) > 0.25 ||
+    Math.abs(placement.y - lastMarksAnchor.y) > 0.25 ||
+    placement.scale !== lastMarksAnchor.scale ||
+    placement.side !== lastMarksAnchor.side
+  ) {
+    sleepMarksEl.style.transform = `translate(${placement.x}px, ${placement.y}px) scale(${placement.scale})`;
+    sleepMarksEl.hidden = false;
+    lastMarksAnchor = { ...placement };
+  }
+  if (!lastMarksAnchor || Math.abs(placement.opacity - lastMarksAnchor.opacity) > 0.005) {
+    sleepMarksEl.style.opacity = String(clamp(placement.opacity, 0, 1));
+    if (lastMarksAnchor) lastMarksAnchor.opacity = placement.opacity;
+  }
+}
+
+function clearCanvas(cv: HTMLCanvasElement | null): void {
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+}
+
+function stopOverlaySession(): void {
+  idleHidden = false;
+  syncIdleCursorNative(false);
+  pendingHit = 0;
+  pendingScrollX = 0;
+  pendingScrollY = 0;
+  pendingAction = '';
+  pendingReset = true;
+  entranceStartSec = null;
+  lastResult = null;
+  dragRecognizer.reset();
+  follower.reset();
+  chase.reset();
+  pointerFeedback.reset();
+  choreography.reset();
+  hideSleepMarks();
+  clearCanvas(catCanvas);
+  clearCanvas(dotCanvas);
+  audio.frame('', getActiveCoatKey(config));
 }
 
 function resizeOverlay(): void {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = Math.round(window.innerWidth * dpr);
-  canvas.height = Math.round(window.innerHeight * dpr);
-  cat.setBounds(window.innerWidth, window.innerHeight);
+  const w = Math.round(window.innerWidth * dpr);
+  const h = Math.round(window.innerHeight * dpr);
+  catCanvas.width = w;
+  catCanvas.height = h;
+  if (dotCanvas) {
+    dotCanvas.width = w;
+    dotCanvas.height = h;
+  }
 }
 
 window.addEventListener('resize', resizeOverlay);
 resizeOverlay();
 
-function beginDesktopDrag(): void {
-  if (dragging) return;
-  dragging = true;
-  if (!pull) {
-    facing = lastFrame?.pose.root.yaw ?? -Math.PI / 4;
-  }
-  if (!cat.grab({ height: 2, dy: 0 })) {
-    cat = createOverlayController(followX, followY, facing);
-    cat.grab({ height: 2, dy: 0 });
-  }
+function toLocalCoord(screenPxX: number, screenPxY: number): { x: number; y: number } {
+  const sf = bounds.scaleFactor || window.devicePixelRatio || 1;
+  return {
+    x: clamp((screenPxX - bounds.x) / sf, 0, window.innerWidth),
+    y: clamp((screenPxY - bounds.y) / sf, 0, window.innerHeight),
+  };
 }
 
-function endDesktopDrag(): void {
-  if (!dragging) return;
-  dragging = false;
-  cat.drop();
+function markInputNow(timeSec: number): void {
+  lastInputSec = timeSec;
+  if (idleHidden) {
+    idleHidden = false;
+    syncIdleCursorNative(false);
+  }
+  // Wake immediately from 8 Hz sleep cadence
+  lastCatPaintMs = 0;
 }
 
 function handleGlobalEvent(ev: GlobalInputEvent): void {
-  if (config.paused || !config.overlayEnabled) return;
+  const nowSec = performance.now() / 1000;
 
-  const now = performance.now();
-  const scaleFactor = bounds.scaleFactor || window.devicePixelRatio || 1;
-  const localX = clamp((ev.x - bounds.x) / scaleFactor, 0, window.innerWidth);
-  const localY = clamp((ev.y - bounds.y) / scaleFactor, 0, window.innerHeight);
+  if (ev.kind === 'surface') {
+    const prevSuspended = surfaceGate.suspended;
+    surfaceGate.observe(ev.surfaceCovered ?? null, nowSec, buttonsMask);
+    if (prevSuspended !== surfaceGate.suspended) {
+      if (surfaceGate.suspended) {
+        buttonsMask = 0;
+        stopOverlaySession();
+      } else {
+        entrancePending = config.overlayEnabled && !config.paused && config.hideSystemCursor;
+        lastInputSec = nowSec;
+      }
+    }
+    return;
+  }
+
+  if (ev.kind === 'metrics') {
+    const sf = bounds.scaleFactor || window.devicePixelRatio || 1;
+    if (ev.monitorRect) {
+      const [ml, mt, mr, mb] = ev.monitorRect;
+      activeMonitorRect = {
+        left: (ml - bounds.x) / sf,
+        top: (mt - bounds.y) / sf,
+        right: (mr - bounds.x) / sf,
+        bottom: (mb - bounds.y) / sf,
+      };
+    }
+    if (ev.taskbarInsets) {
+      const [il, ir, it, ib] = ev.taskbarInsets;
+      activeTaskbarBand = TaskbarBand.fromInsets([il / sf, ir / sf, it / sf, ib / sf]);
+    }
+    return;
+  }
+
+  if (ev.kind === 'cursor_hint') {
+    rawCursorHint = (ev.cursorHint ?? 0) as CursorHintValue;
+    return;
+  }
+
+  if (config.paused || !config.overlayEnabled || surfaceGate.suspended) return;
+
+  const { x: localX, y: localY } = toLocalCoord(ev.x, ev.y);
 
   switch (ev.kind) {
-    case 'move': {
+    case 'move':
+      if (Math.hypot(localX - targetX, localY - targetY) > 0.25) {
+        markInputNow(nowSec);
+      }
       targetX = localX;
       targetY = localY;
-      if (leftDown && !dragging) {
-        const elapsed = (now - leftDownAt) / 1000;
-        const dist = Math.hypot(localX - leftDownX, localY - leftDownY);
-        if (elapsed >= 0.22 || (elapsed >= 0.14 && dist >= 4) || dist >= 12) {
-          beginDesktopDrag();
-        }
-      }
       break;
-    }
     case 'left_down':
       targetX = localX;
       targetY = localY;
-      leftDown = true;
-      leftDownAt = now;
-      leftDownX = localX;
-      leftDownY = localY;
-      if (config.reactClicks) {
-        cat.press('left', followX, followY, now);
-      }
+      buttonsMask |= 1;
+      markInputNow(nowSec);
+      if (config.reactClicks) pendingHit = 1;
       break;
     case 'left_up':
-      leftDown = false;
-      endDesktopDrag();
+      buttonsMask &= ~1;
+      markInputNow(nowSec);
       break;
     case 'right_down':
       targetX = localX;
       targetY = localY;
-      if (config.reactClicks && !dragging) {
-        cat.press('right', followX, followY, now);
-      }
+      buttonsMask |= 2;
+      markInputNow(nowSec);
+      if (config.reactClicks && !dragRecognizer.dragging) pendingHit = 2;
+      break;
+    case 'right_up':
+      buttonsMask &= ~2;
+      markInputNow(nowSec);
       break;
     case 'middle_down':
       targetX = localX;
       targetY = localY;
-      if (config.reactClicks && !dragging) {
-        cat.press('both', followX, followY, now);
-      }
+      buttonsMask |= 4;
+      markInputNow(nowSec);
+      if (config.reactClicks && !dragRecognizer.dragging) pendingHit = 3;
+      break;
+    case 'middle_up':
+      buttonsMask &= ~4;
+      markInputNow(nowSec);
       break;
     case 'wheel':
-      if (config.reactScroll && !dragging) {
-        const delta = typeof ev.delta === 'number' && Number.isFinite(ev.delta) ? ev.delta : 120;
-        cat.scroll(0, delta, now);
+      markInputNow(nowSec);
+      if (config.reactScroll && !dragRecognizer.dragging) {
+        const dy = typeof ev.delta === 'number' && Number.isFinite(ev.delta) ? ev.delta : 0;
+        const dx = typeof ev.deltaX === 'number' && Number.isFinite(ev.deltaX) ? ev.deltaX : 0;
+        pendingScrollX += dx;
+        pendingScrollY += dy || (dx === 0 ? 120 : 0);
       }
       break;
     case 'busy':
       if (config.reactBusyCursor) {
-        cat.setLoading(Boolean(ev.busy));
+        choreography.setLoading(Boolean(ev.busy));
       }
       break;
     case 'volume':
@@ -207,10 +333,45 @@ function handleGlobalEvent(ev: GlobalInputEvent): void {
           config = { ...config, volume: ev.volume, soundEnabled: !ev.muted && ev.volume > 0.01 };
           syncAudio();
         }
-        cat.meow(ev.muted ? 0 : (ev.volume ?? config.volume));
+        if (!dragRecognizer.dragging) {
+          choreography.meow(ev.muted ? 0 : (ev.volume ?? config.volume));
+        }
       }
       break;
   }
+}
+
+// Standalone browser preview support when opening /overlay.html outside Tauri
+if (!isTauriEnv()) {
+  window.addEventListener('pointermove', (e) => {
+    const nowSec = performance.now() / 1000;
+    targetX = e.clientX;
+    targetY = e.clientY;
+    markInputNow(nowSec);
+  });
+  window.addEventListener('pointerdown', (e) => {
+    const nowSec = performance.now() / 1000;
+    targetX = e.clientX;
+    targetY = e.clientY;
+    buttonsMask |= e.button === 0 ? 1 : e.button === 2 ? 2 : 4;
+    markInputNow(nowSec);
+    if (config.reactClicks) pendingHit = e.button === 0 ? 1 : e.button === 2 ? 2 : 3;
+  });
+  window.addEventListener('pointerup', (e) => {
+    buttonsMask &= ~(e.button === 0 ? 1 : e.button === 2 ? 2 : 4);
+    markInputNow(performance.now() / 1000);
+  });
+  window.addEventListener(
+    'wheel',
+    (e) => {
+      markInputNow(performance.now() / 1000);
+      if (config.reactScroll && !dragRecognizer.dragging) {
+        pendingScrollX += e.deltaX;
+        pendingScrollY += e.deltaY;
+      }
+    },
+    { passive: true }
+  );
 }
 
 animalRegistry.onChange(() => {
@@ -233,13 +394,20 @@ void (async () => {
   if (nativeCfg) config = nativeCfg;
   if (nativeBounds) bounds = nativeBounds;
   syncAudio();
-  cat.setScale(getOverlayScale());
 
   await subscribeNativeConfig((nextCfg) => {
-    if (nextCfg.species !== config.species) audio.swapCoat();
+    const prevSpecies = config.species;
+    const wasActive = config.overlayEnabled && !config.paused;
     config = nextCfg;
+    if (nextCfg.species !== prevSpecies) audio.swapCoat();
     syncAudio();
-    cat.setScale(getOverlayScale());
+    const isActive = config.overlayEnabled && !config.paused;
+    if (!isActive && wasActive) {
+      stopOverlaySession();
+    } else if (!config.hidePointerOnIdle && idleHidden) {
+      idleHidden = false;
+      syncIdleCursorNative(false);
+    }
   });
 
   await subscribeGlobalInput((ev) => {
@@ -247,135 +415,233 @@ void (async () => {
   });
 })();
 
-let lastNow = performance.now();
+function computeEntrance(timeSec: number, interrupt: boolean, reduced: boolean): { entry: number; alpha: number } {
+  if (!entrancePending && entranceStartSec === null) {
+    return { entry: -1, alpha: 1 };
+  }
+  if (interrupt || !config.hideSystemCursor || reduced) {
+    entrancePending = false;
+    entranceStartSec = null;
+    return { entry: -1, alpha: 1 };
+  }
+  if (entranceStartSec === null) {
+    entrancePending = false;
+    entranceStartSec = timeSec;
+    lastInputSec = timeSec;
+  }
+  const age = Math.max(0, timeSec - entranceStartSec - DOT_LEAD_SEC);
+  if (timeSec - entranceStartSec < DOT_LEAD_SEC) {
+    return { entry: 0, alpha: 0 };
+  }
+  const u = Math.min(1, age / 0.26);
+  const alpha = u * u * (3 - 2 * u);
+  if (age >= HIDE_DELAY_SEC - DOT_LEAD_SEC) {
+    entranceStartSec = null;
+    return { entry: -1, alpha: 1 };
+  }
+  return { entry: age, alpha };
+}
 
-function tick(now: number): void {
-  const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
-  lastNow = now;
+function drawPointerDotLayer(timeSec: number, reduced: boolean): void {
+  if (!dotCanvas) return;
+  const ctx = dotCanvas.getContext('2d');
+  if (!ctx) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
 
-  const ctx = canvas.getContext('2d');
+  if (!config.overlayEnabled || config.paused || surfaceGate.suspended) return;
+
+  const pressed = buttonsMask !== 0;
+  const showDot = config.hideSystemCursor && !idleHidden;
+  const diameter = clamp(Math.round(config.dotDiameter || 6), 4, 8);
+
+  if (showDot) {
+    if (config.pointerFeedback) {
+      pointerFeedback.sample(targetX, targetY, timeSec, pressed, () => rawCursorHint);
+      pointerFeedback.animate(timeSec, pressed, reduced);
+      pointerFeedback.glyph.draw(ctx, targetX, targetY, diameter, pointerFeedback.offset);
+    } else {
+      pointerFeedback.reset();
+      pointerFeedback.glyph.draw(ctx, targetX, targetY, diameter, 0);
+    }
+    return;
+  }
+
+  pointerFeedback.reset();
+
+  // Subtle precision click dot when system pointer leads ahead of the cat (optional companion cue)
+  if (
+    !config.hideSystemCursor &&
+    !idleHidden &&
+    config.showHotspotDot &&
+    lastResult &&
+    !dragRecognizer.dragging &&
+    Math.hypot(targetX - lastResult.x, targetY - lastResult.y) > 48
+  ) {
+    const away = Math.hypot(targetX - lastResult.x, targetY - lastResult.y);
+    const dotAlpha = Math.min(0.45, (away - 48) / 110);
+    const grad = ctx.createRadialGradient(targetX, targetY, 0.5, targetX, targetY, 6.5);
+    grad.addColorStop(0, `rgba(110, 110, 108, ${dotAlpha})`);
+    grad.addColorStop(1, 'rgba(110, 110, 108, 0)');
+    ctx.save();
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(targetX, targetY, 6.5, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function tick(nowMs: number): void {
+  const timeSec = nowMs / 1000;
+  const reduced = isReducedMotion();
+
+  if (!config.overlayEnabled || config.paused || surfaceGate.suspended) {
+    if (lastResult !== null || pushedIdleHidden) {
+      stopOverlaySession();
+    }
+    requestAnimationFrame(tick);
+    return;
+  }
+
+  // Detect idle hiding threshold (1 second of inactivity with no buttons held)
+  const moved = targetX !== lastSampledX || targetY !== lastSampledY;
+  const hasInput = moved || pendingHit !== 0 || pendingScrollX !== 0 || pendingScrollY !== 0;
+  if (hasInput || buttonsMask !== 0) {
+    lastInputSec = timeSec;
+  }
+  lastSampledX = targetX;
+  lastSampledY = targetY;
+
+  const shouldIdleHide =
+    config.hidePointerOnIdle && buttonsMask === 0 && timeSec - lastInputSec >= HIDE_DELAY_SEC;
+  if (idleHidden !== shouldIdleHide) {
+    idleHidden = shouldIdleHide;
+    syncIdleCursorNative(idleHidden);
+    // Force immediate paint on transition so the canvas seamlessly catches or releases the ball
+    lastCatPaintMs = 0;
+  }
+
+  // 1. Always paint the pointer dot layer at full display refresh rate (1:1 low latency)
+  drawPointerDotLayer(timeSec, reduced);
+
+  // 2. Throttle cat canvas to 8 Hz while asleep (composited #sleep-marks Zzz stays 60fps+)
+  const isSleepingQuiet =
+    Boolean(lastResult?.sleeping) &&
+    !lastResult?.ballActive &&
+    !hasInput &&
+    buttonsMask === 0 &&
+    timeSec - lastInputSec > HIDE_DELAY_SEC &&
+    !entrancePending &&
+    entranceStartSec === null;
+  const minIntervalMs = isSleepingQuiet ? 125 : 15;
+  if (!pendingReset && nowMs - lastCatPaintMs < minIntervalMs) {
+    requestAnimationFrame(tick);
+    return;
+  }
+  lastCatPaintMs = nowMs;
+
+  const held = dragRecognizer.sample(targetX, targetY, (buttonsMask & 1) !== 0, timeSec);
+  const followed = follower.advance(targetX, targetY, timeSec, config.followSpeed, held);
+  const chased = chase.sample(followed.x, followed.y, timeSec, held || buttonsMask !== 0);
+
+  const scale = getOverlayScale();
+  const gap = clamp(config.pointerGap || 0, 0, 60);
+  const diameter = clamp(Math.round(config.dotDiameter || 6), 4, 8);
+
+  // Compute per-monitor margins and taskbar clearance band
+  const mon: ScreenRect = activeMonitorRect ?? {
+    left: 0,
+    top: 0,
+    right: window.innerWidth,
+    bottom: window.innerHeight,
+  };
+  const margins: [number, number, number, number] = [
+    Math.max(0, chased.x - mon.left),
+    Math.max(0, mon.right - chased.x),
+    Math.max(0, chased.y - mon.top),
+    Math.max(0, mon.bottom - chased.y),
+  ];
+  let edge: -1 | 0 | 1 = 0;
+  if (margins[0] < 100 * scale) edge = -1;
+  else if (margins[1] < 100 * scale) edge = 1;
+
+  let dock: [number, number, number] | null = null;
+  if (activeTaskbarBand && config.keepControlsClear) {
+    const reach = 82 * scale + gap;
+    if (activeTaskbarBand.near(targetX, targetY, mon, reach)) {
+      dock = activeTaskbarBand.toDockTuple();
+    }
+  }
+
+  const interrupt = Boolean(
+    buttonsMask !== 0 ||
+      pendingHit !== 0 ||
+      held ||
+      pendingScrollX !== 0 ||
+      pendingScrollY !== 0 ||
+      pendingAction !== ''
+  );
+  const { entry, alpha } = computeEntrance(timeSec, interrupt, reduced);
+  const idleAge = idleHidden ? Math.max(0, timeSec - lastInputSec - HIDE_DELAY_SEC) : -1;
+  const dotVisible = config.hideSystemCursor || idleHidden;
+  const effectiveHint: CursorHintValue =
+    config.hideSystemCursor && config.pointerFeedback && !idleHidden
+      ? pointerFeedback.hint
+      : rawCursorHint;
+
+  const ctx = catCanvas.getContext('2d');
   if (ctx) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
 
-    if (config.overlayEnabled && !config.paused) {
-      // Promote held left button to drag after 0.22s even before cursor moves
-      if (leftDown && !dragging && (now - leftDownAt) / 1000 >= 0.22) {
-        beginDesktopDrag();
-      }
+    const result = choreography.paint(ctx, {
+      screenX: chased.x,
+      screenY: chased.y,
+      anchorCanvasX: chased.x,
+      anchorCanvasY: chased.y,
+      hotspotCanvasX: targetX,
+      hotspotCanvasY: targetY,
+      hit: pendingHit,
+      reset: pendingReset,
+      species: config.species,
+      coatKey: getActiveCoatKey(config),
+      customColors: config.customColors,
+      scale,
+      distance: gap,
+      drag: held,
+      scrollX: pendingScrollX,
+      scrollY: pendingScrollY,
+      action: pendingAction,
+      edge,
+      margins,
+      clear: config.keepControlsClear,
+      clearTopRight: true,
+      dotVisible,
+      idleAge,
+      diameter,
+      entry,
+      dock,
+      hint: effectiveHint,
+      reducedMotion: reduced,
+      nowMs,
+      viewBounds: [8, 8, window.innerWidth - 8, window.innerHeight - 8],
+      useExternalSleepMarks: true,
+      opacity: alpha,
+    });
 
-      // Speed-limited follower (2.0x = instant; lower values smoothly cap chase speed in px/s)
-      if (config.followSpeed >= 1.98 || dragging) {
-        followX = targetX;
-        followY = targetY;
-      } else {
-        const maxSpeedPx = 360 + (clamp(config.followSpeed, 0.5, 2.0) - 0.5) * 1400;
-        const dx = targetX - followX;
-        const dy = targetY - followY;
-        const dist = Math.hypot(dx, dy);
-        const step = maxSpeedPx * dt;
-        if (dist <= step || dist < 0.5) {
-          followX = targetX;
-          followY = targetY;
-        } else {
-          followX += (dx / dist) * step;
-          followY += (dy / dist) * step;
-        }
-      }
-
-      const scale = getOverlayScale();
-      cat.setScale(scale);
-      cat.pointerMove(followX, followY, now);
-
-      const frame = (lastFrame = cat.update(dt, now));
-      audio.frame(frame.state, getActiveCoatKey(config));
-
-      // Pointer clearance gap collapses smoothly to 0 during paw swats so paws land on the exact click
-      const targetGap = clamp(config.pointerGap || 0, 0, 60);
-      const isSwat = frame.state.startsWith('paw');
-      smoothGap += ((isSwat ? 0 : targetGap) - smoothGap) * (1 - Math.exp(-dt / 0.065));
-
-      const relX = frame.x - followX;
-      const relY = frame.y - followY;
-      const relLen = Math.hypot(relX, relY);
-      let drawX = frame.x + smoothGap * (relLen > 2 ? relX / relLen : 1);
-      let drawY = frame.y + smoothGap * (relLen > 2 ? relY / relLen : 0);
-
-      // Drag paw stabilization (ported from 0xlau/CatCursor overlay.js)
-      pull = reducedMotion ? (dragging ? 1 : 0) : clamp(pull + dt * (dragging ? 12 : -6), 0, 1);
-      const w = pull * pull * (3 - 2 * pull);
-      let pose: CatPoseData = frame.pose;
-
-      if (w > 0) {
-        const edgeMargin = 95 * scale;
-        const edge = followX < edgeMargin ? 1 : followX > window.innerWidth - edgeMargin ? -1 : 0;
-        const reach = CatClips.stretchAt(0, 2);
-        const yaw = pose.root.yaw;
-        const targetYaw = edge && edge * Math.sin(yaw) < 0.35 ? edge * 0.88 : yaw;
-        const turn = CatPose.wrap(targetYaw - facing);
-        facing += clamp(turn, -dt * 17, dt * 17);
-
-        pose = {
-          ...pose,
-          root: { ...pose.root, yaw: yaw + CatPose.wrap(facing - yaw) * w },
-        };
-        for (const key of ['legFL', 'legFR'] as const) {
-          const leg = { ...pose[key] };
-          for (const axis of ['x', 'y', 'z', 'curl'] as const) {
-            leg[axis] += (reach[key][axis] - leg[axis]) * w;
-          }
-          pose[key] = leg;
-        }
-        const anchor = projectedPawMidpoint(pose);
-        const dx = drawX - followX;
-        const dy = drawY - followY;
-        drawX = followX + dx * (1 - w) - anchor.x * scale * w;
-        drawY = followY + dy * (1 - w) - anchor.y * scale * w;
-      }
-
-      // Optional replacement dot / hotspot indicator
-      if (config.hideSystemCursor) {
-        ctx.save();
-        ctx.fillStyle = '#050505';
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        ctx.arc(targetX, targetY, 4.2, 0, TAU);
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
-      } else if (config.showHotspotDot && frame.away > 18 && !dragging) {
-        const dotAlpha = Math.min(0.55, (frame.away - 18) / 72);
-        const grad = ctx.createRadialGradient(targetX, targetY, 0.5, targetX, targetY, 6.5);
-        grad.addColorStop(0, `rgba(110, 110, 108, ${dotAlpha})`);
-        grad.addColorStop(1, 'rgba(110, 110, 108, 0)');
-        ctx.save();
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(targetX, targetY, 6.5, 0, TAU);
-        ctx.fill();
-        ctx.restore();
-      }
-
-      drawPet(ctx, pose, {
-        x: drawX,
-        y: drawY,
-        scale,
-        species: config.species,
-        customColors: config.customColors,
-        coat: getActiveCoatKey(config),
-        clip: frame.state,
-        shadow: true,
-        outline: true,
-        rim: true,
-        fx: true,
-        view: [8, 8, window.innerWidth - 8, window.innerHeight - 8],
-      });
-    } else {
-      audio.frame('', getActiveCoatKey(config));
-    }
+    lastResult = result;
+    updateSleepMarks(result.sleepMarks);
+    audio.frame(result.rawState, getActiveCoatKey(config));
   }
+
+  pendingHit = 0;
+  pendingScrollX = 0;
+  pendingScrollY = 0;
+  pendingAction = '';
+  pendingReset = false;
 
   requestAnimationFrame(tick);
 }

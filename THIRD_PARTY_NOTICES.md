@@ -2,8 +2,8 @@
 
 This project integrates the following third-party / reference components:
 
-1. **Desktop overlay mechanics & Windows drag-grip patterns**
-   - Inspired by and adapted from [`0xlau/CatCursor`](https://github.com/0xlau/CatCursor) (MIT License), including non-blocking drag detection, pointer clearance gap collapsing on click, screen-edge turning, and front-paw drag stabilization in `src/overlay.ts`.
+1. **Desktop overlay mechanics, configurable pointer dot & idle catch choreography**
+   - Inspired by and adapted from [`0xlau/CatCursor`](https://github.com/0xlau/CatCursor) (MIT License) including [PR #1 (`Add a configurable pointer dot and let the cat catch it at rest`)](https://github.com/0xlau/CatCursor/pull/1): configurable pointer dot (`Small / Medium / Large`), click shrink & spring rebound, contextual cursor glyphs (text caret, zoom lens, resize arrows), chase jump smoothing, diagonal cornering & hind-leg drag stepping, sprint coasting with glance-back, 1-second idle dot pin/scoop/sleep with settling gestures & dream flicks, gentle-nudge wake search, taskbar/window-button/text-line clearance, and system surface yielding (`src/engine/pointerFeedback.ts`, `src/engine/overlayChoreography.ts`, `src/overlay.ts`, and `src-tauri/src/win32/`).
 
 2. **Core animation & audio assets (`src/engine/catcursor/`)**
    - `pose.js`, `rig.js`, `clips.js`, `controller.js`, and `sounds.json` (14 cat MP3 buffers + loop metadata) were integrated at the explicit direction of the repository owner with reference to `cat-cursor-xi.vercel.app`.

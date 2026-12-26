@@ -11,8 +11,8 @@ mod imp {
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
         UnhookWindowsHookEx, HHOOK, MSG, MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_LBUTTONDOWN,
-        WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
-        WM_RBUTTONUP,
+        WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+        WM_RBUTTONDOWN, WM_RBUTTONUP,
     };
 
     static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
@@ -41,87 +41,31 @@ mod imp {
                 WM_MOUSEMOVE => {
                     let t = now_ms();
                     let prev = LAST_MOVE_MS.load(Ordering::Relaxed);
-                    // ~120Hz smooth throttling so WebView IPC remains ultra-light
+                    // ~125Hz smooth throttling so WebView IPC remains ultra-light
                     if t.saturating_sub(prev) >= 8 {
                         LAST_MOVE_MS.store(t, Ordering::Relaxed);
-                        Some(GlobalInputEvent {
-                            kind: "move".to_string(),
-                            x,
-                            y,
-                            delta: None,
-                            busy: None,
-                            volume: None,
-                            muted: None,
-                        })
+                        Some(GlobalInputEvent::simple("move", x, y))
                     } else {
                         None
                     }
                 }
-                WM_LBUTTONDOWN => Some(GlobalInputEvent {
-                    kind: "left_down".to_string(),
-                    x,
-                    y,
-                    delta: None,
-                    busy: None,
-                    volume: None,
-                    muted: None,
-                }),
-                WM_LBUTTONUP => Some(GlobalInputEvent {
-                    kind: "left_up".to_string(),
-                    x,
-                    y,
-                    delta: None,
-                    busy: None,
-                    volume: None,
-                    muted: None,
-                }),
-                WM_RBUTTONDOWN => Some(GlobalInputEvent {
-                    kind: "right_down".to_string(),
-                    x,
-                    y,
-                    delta: None,
-                    busy: None,
-                    volume: None,
-                    muted: None,
-                }),
-                WM_RBUTTONUP => Some(GlobalInputEvent {
-                    kind: "right_up".to_string(),
-                    x,
-                    y,
-                    delta: None,
-                    busy: None,
-                    volume: None,
-                    muted: None,
-                }),
-                WM_MBUTTONDOWN => Some(GlobalInputEvent {
-                    kind: "middle_down".to_string(),
-                    x,
-                    y,
-                    delta: None,
-                    busy: None,
-                    volume: None,
-                    muted: None,
-                }),
-                WM_MBUTTONUP => Some(GlobalInputEvent {
-                    kind: "middle_up".to_string(),
-                    x,
-                    y,
-                    delta: None,
-                    busy: None,
-                    volume: None,
-                    muted: None,
-                }),
+                WM_LBUTTONDOWN => Some(GlobalInputEvent::simple("left_down", x, y)),
+                WM_LBUTTONUP => Some(GlobalInputEvent::simple("left_up", x, y)),
+                WM_RBUTTONDOWN => Some(GlobalInputEvent::simple("right_down", x, y)),
+                WM_RBUTTONUP => Some(GlobalInputEvent::simple("right_up", x, y)),
+                WM_MBUTTONDOWN => Some(GlobalInputEvent::simple("middle_down", x, y)),
+                WM_MBUTTONUP => Some(GlobalInputEvent::simple("middle_up", x, y)),
                 WM_MOUSEWHEEL => {
                     let delta = ((info.mouseData >> 16) & 0xffff) as i16 as i32;
-                    Some(GlobalInputEvent {
-                        kind: "wheel".to_string(),
-                        x,
-                        y,
-                        delta: Some(delta),
-                        busy: None,
-                        volume: None,
-                        muted: None,
-                    })
+                    let mut ev = GlobalInputEvent::simple("wheel", x, y);
+                    ev.delta = Some(delta);
+                    Some(ev)
+                }
+                WM_MOUSEHWHEEL => {
+                    let delta_x = ((info.mouseData >> 16) & 0xffff) as i16 as i32;
+                    let mut ev = GlobalInputEvent::simple("wheel", x, y);
+                    ev.delta_x = Some(delta_x);
+                    Some(ev)
                 }
                 _ => None,
             };
@@ -147,15 +91,16 @@ mod imp {
                     .unwrap_or_default();
                 let hook =
                     match SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), hinst, 0) {
-                    Ok(h) => h,
-                    Err(_) => {
-                        RUNNING.store(false, Ordering::SeqCst);
-                        return;
-                    }
-                };
+                        Ok(h) => h,
+                        Err(_) => {
+                            RUNNING.store(false, Ordering::SeqCst);
+                            return;
+                        }
+                    };
 
                 let mut msg = MSG::default();
-                while RUNNING.load(Ordering::Relaxed) && GetMessageW(&mut msg, None, 0, 0).as_bool()
+                while RUNNING.load(Ordering::Relaxed)
+                    && GetMessageW(&mut msg, None, 0, 0).as_bool()
                 {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);

@@ -16,7 +16,8 @@
         user-select: none;
         pointer-events: none;
       }
-      #overlay-canvas {
+      #overlay-canvas,
+      #dot-canvas {
         display: block;
         position: fixed;
         inset: 0;
@@ -25,10 +26,75 @@
         background: transparent;
         pointer-events: none;
       }
+      #overlay-canvas {
+        z-index: 1;
+      }
+      #sleep-marks {
+        position: fixed;
+        top: 0;
+        left: 0;
+        z-index: 2;
+        pointer-events: none;
+        transform-origin: 0 0;
+      }
+      #sleep-marks svg {
+        position: absolute;
+        width: 16px;
+        height: 16px;
+        left: -8px;
+        top: -8px;
+        animation: dream 3s linear infinite;
+        will-change: transform, opacity;
+      }
+      #sleep-marks svg:nth-child(2) {
+        animation-delay: -1s;
+      }
+      #sleep-marks svg:nth-child(3) {
+        animation-delay: -2s;
+      }
+      #dot-canvas {
+        z-index: 3;
+      }
+      @keyframes dream {
+        0% {
+          transform: translate3d(17px, -20px, 0) rotate(-8deg) scale(0.48);
+          opacity: 0;
+        }
+        18% {
+          opacity: 1;
+        }
+        25% {
+          transform: translate3d(23px, -27.5px, 0) rotate(-3deg) scale(0.63);
+        }
+        50% {
+          transform: translate3d(25px, -35px, 0) rotate(-7deg) scale(0.78);
+        }
+        72% {
+          opacity: 1;
+        }
+        75% {
+          transform: translate3d(28px, -42.5px, 0) rotate(-13deg) scale(0.93);
+        }
+        100% {
+          transform: translate3d(35px, -50px, 0) rotate(-9deg) scale(1.08);
+          opacity: 0;
+        }
+      }
     </style>
   </head>
   <body>
     <canvas id="overlay-canvas"></canvas>
+    <div id="sleep-marks" hidden aria-hidden="true">
+      <svg viewBox="0 0 16 16">
+        <g id="sleep-letter" fill="none" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 3h8L4 13h8" stroke="#fff" stroke-width="3.7" />
+          <path d="M4 3h8L4 13h8" stroke="#393939" stroke-width="2" />
+        </g>
+      </svg>
+      <svg viewBox="0 0 16 16"><use href="#sleep-letter" /></svg>
+      <svg viewBox="0 0 16 16"><use href="#sleep-letter" /></svg>
+    </div>
+    <canvas id="dot-canvas"></canvas>
     <script type="module" src="/src/overlay.ts"></script>
   </body>
 </html>

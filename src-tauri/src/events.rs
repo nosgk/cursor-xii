@@ -9,11 +9,40 @@ pub struct GlobalInputEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delta: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub delta_x: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub busy: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub muted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor_hint: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface_covered: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monitor_rect: Option<[f64; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taskbar_insets: Option<[f64; 4]>,
+}
+
+impl GlobalInputEvent {
+    pub fn simple(kind: &str, x: f64, y: f64) -> Self {
+        Self {
+            kind: kind.to_string(),
+            x,
+            y,
+            delta: None,
+            delta_x: None,
+            busy: None,
+            volume: None,
+            muted: None,
+            cursor_hint: None,
+            surface_covered: None,
+            monitor_rect: None,
+            taskbar_insets: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
