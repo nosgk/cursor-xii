@@ -2670,7 +2670,7 @@ export function renderRig3DAvatar(
     {
       x: size * 0.5,
       y: size * (model.sdfRig ? 1.24 : 1.38),
-      scale: size * (model.sdfRig ? 0.0118 : 0.0132),
+      scale: size * (model.sdfRig ? 0.0098 : 0.0132),
       clip: 'sit',
       shadow: false,
       outline: true,

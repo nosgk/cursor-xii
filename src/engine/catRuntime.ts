@@ -153,7 +153,7 @@ const MALIKETH_META: CoatMeta = {
   source: 'bundled',
   author: 'Cursor XII 3D Rig',
   description:
-    '艾尔登法环玛利喀斯 — 真 3D 骨骼建模大狗狗，黑金贴肤甲冑纹理、蓬松白鬃、可爱白肚皮、飘逸黑金腰带与金环白尾。',
+    '艾尔登法环玛利喀斯 — 真 3D 骨骼建模大狗狗，哥特黑金面甲与贴肤甲冑纹理、蓬松白鬃、可爱白肚皮与金环白尾，自然流畅无穿模。',
   spec: CatRig.COATS.black,
 };
 

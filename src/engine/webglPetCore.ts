@@ -173,15 +173,6 @@ float aaStroke(float d, float hw) {
   return 1.0 - smoothstep(-fw * 0.85, fw * 0.85, ad);
 }
 
-float helmRimEl(float az) {
-  float a = abs(az);
-  if (a < 0.78) {
-    return mix(-0.14, 0.22, pow(a / 0.78, 0.78));
-  }
-  float u = clamp((a - 0.78) / (1.72 - 0.78), 0.0, 1.0);
-  return mix(0.22, 0.64, u * u);
-}
-
 void main() {
   vec3 n = normalize(vN);
   if (!gl_FrontFacing) n = -n;
@@ -346,86 +337,87 @@ void main() {
     }
   }
 
-  // -------- SKIN 5: Wolf Head + Snout (Flush Sleek Gothic V-Hood Helm + Pointed Cheek Guards + Blush!) --------
+  // -------- SKIN 5: Redesigned Gothic Wolf Visor Mask (Ref Image: Pointed Crown, Sweeping Eye-Arch, Sharp Nose Beak, Broad Curved Cheek Shields!) --------
   else if (skinId == 5.0) {
-    // vUV.yzw = continuous head-local (lx, ly, lz) across BOTH skull and elongated snout!
+    // vUV.yzw = continuous head-local (lx, ly, lz) across BOTH skull and enlarged elongated wolf snout!
     vec3 lp = vUV.yzw;
-    float rXZ = max(length(lp.xz), 1e-4);
-    float az = atan(lp.x, lp.z);
-    float el = atan(lp.y, rXZ);
-    float aAz = abs(az);
+    float ax = abs(lp.x);
 
     col = furCol;
 
-    // Sleek V-Hood Helmet region (exact b008b10 clean silhouette, ZERO north-pole singularity!)
-    float rEl = helmRimEl(az);
-    // Smooth plane extending cleanly over crown & temples so side profile looks sleek & full!
-    float dBack = (-lp.z - 5.2 - max(0.0, lp.y) * 0.25) * 0.058;
-    float dHood = max(rEl - el, dBack);
-    // Keep very tip of white snout & nose clean below the V-beak!
-    float dNoseCut = (lp.z - 25.4) * 0.08;
-    dHood = max(dHood, dNoseCut);
+    // 1. Lower front visor edge: dips along upper snout bridge -> arches UP over eyes -> sweeps DOWN into broad curved cheek shields!
+    float eyeArch = exp(-pow((ax - 9.0) / 4.2, 2.0)) * 5.4;
+    float cheekDrop = smoothstep(10.2, 15.8, ax) * 5.2;
+    float bridgeBase = mix(-1.2, -2.2, smoothstep(14.0, 29.0, lp.z));
+    float yRim = bridgeBase + eyeArch - cheekDrop;
+    float dLower = yRim - lp.y;
 
-    // Sleek wider gothic Cheek Guards descending cleanly from temple brow-wing (matching Ref #1-5 & b008b10!)
-    float cgU = clamp((rEl + 0.06 - el) / max(0.01, (rEl + 0.06) - (-0.36)), 0.0, 1.0);
-    float cgCenter = mix(0.84, 0.78, cgU);
-    float cgHalf = mix(0.24, 0.055, cgU);
-    float dCheek = max(abs(aAz - cgCenter) - cgHalf, max(-0.36 - el, el - (rEl + 0.06)));
-    dCheek = max(dCheek, (-lp.z - 1.5) * 0.08);
+    // 2. Tapered gothic nose-bridge beak on projecting snout (lz > 13.5), converging cleanly above the dark wolf nose!
+    float snoutT = smoothstep(13.0, 17.5, lp.z);
+    float wBeak = max(0.0, 29.6 - lp.z) * 0.66;
+    float dBeakSide = mix(-14.0, ax - wBeak, snoutT);
+    float dBeakTip = lp.z - 29.5;
 
-    // Union of V-Hood + Cheek Guards = ONE continuous seamless gothic helm silhouette!
-    float dHelm = min(dHood, dCheek);
-    float mHelm = aaMask(dHelm);
+    // 3. Top gothic crown gable (^) sloping cleanly from forehead peak down to ear corners, + smooth back cutoff!
+    float yCrownPeak = 18.6 - ax * 0.62;
+    float dCrownGable = (lp.y - yCrownPeak) * smoothstep(-3.0, 5.0, lp.z);
+    float zBack = -6.0 + ax * 0.42 - max(0.0, lp.y - 6.0) * 0.25;
+    float dBack = zBack - lp.z;
 
-    // Rosy anime blush ticks ('///') on white fur cheeks right below V-visor (exact b008b10 & Ref #2!)
-    if (mHelm < 0.5 && lp.z > 12.0) {
-      float bx = abs(lp.x) - 6.8;
-      float by = lp.y - (-3.2);
-      if (abs(bx) < 3.4 && abs(by) < 2.2) {
+    // Smooth-max union of constraints in true head-local world units -> silky smooth curves + uniform gold border width!
+    float k = 1.15;
+    float dFront = max(dLower, dBeakSide) + max(0.0, k - abs(dLower - dBeakSide)) * max(0.0, k - abs(dLower - dBeakSide)) / (4.0 * k);
+    float dFront2 = max(dFront, dBeakTip);
+    float dTop = max(dBack, dCrownGable);
+    float dMask = max(dFront2, dTop);
+    float mMask = aaMask(dMask);
+
+    // Rosy anime blush ticks ('///') cleanly on the white fur cheeks right under the golden eye-arch!
+    if (mMask < 0.5 && lp.z > 12.5) {
+      float bx = ax - 8.0;
+      float by = lp.y - (-2.8);
+      if (abs(bx) < 3.6 && abs(by) < 2.2) {
         float slash = 0.0;
-        for (int k = -1; k <= 1; k++) {
-          float ox = bx - float(k) * 1.32;
+        for (int s = -1; s <= 1; s++) {
+          float ox = bx - float(s) * 1.38;
           float dTick = abs(ox - by * 0.42) - 0.28;
-          float dLen = abs(by) - 1.15;
+          float dLen = abs(by) - 1.18;
           slash = max(slash, aaMask(max(dTick, dLen)));
         }
-        col = mix(col, uBlush, slash * mix(0.75, 0.96, uHappy));
+        col = mix(col, uBlush, slash * mix(0.70, 0.94, uHappy));
       }
     }
 
-    // Apply clean matte charcoal helm + crisp fine gold V-visor rim + center ridge + subtle brow dots!
-    if (mHelm > 0.001 || abs(dHelm) < 0.08) {
+    // Matte charcoal gothic visor mask + crisp uniform gold perimeter trim + single clean gold center ridge (NO forehead dots!)
+    if (mMask > 0.001 || abs(dMask) < 1.8) {
       vec3 hCol = armCol;
-      // 1. Clean fine gold V-visor & cheek-guard outer trim right inside border
-      float goldRim = aaStroke(dHelm + 0.032, 0.024);
+      // 1. Crisp uniform-width gold outer rim along crown gable, cheeks, eye-arch & nose beak!
+      float goldRim = aaStroke(dMask + 0.92, 0.68);
       hCol = mix(hCol, goldCol, goldRim);
-      // 2. Single crisp uniform-width gold center crest line from beak tip up over crown peak
-      float centerCrest = aaStroke(lp.x, 0.54) * smoothstep(-4.5, 1.5, lp.z);
+      // 2. Single sleek uniform gold center ridge running straight from crown peak to nose-bridge beak tip!
+      float centerCrest = aaStroke(lp.x, 0.56) * smoothstep(-4.0, 2.0, lp.z);
       hCol = mix(hCol, goldCol, centerCrest);
-      // 3. Cute subtle golden brow dots on front visor (matching b008b10!)
-      float dotD = length(vec2((aAz - 0.24) / 0.070, (el - 0.16) / 0.044)) - 1.0;
-      hCol = mix(hCol, goldCol, aaMask(dotD) * smoothstep(2.0, 8.0, lp.z));
 
-      col = mix(col, hCol, mHelm);
-      // Crisp dark comic ink outline separating helm cleanly from white fur!
-      col = mix(col, uInk, aaStroke(dHelm, 0.020) * 0.96);
+      col = mix(col, hCol, mMask);
+      // Crisp comic ink contour cleanly separating the gothic mask from creamy white wolf fur!
+      col = mix(col, uInk, aaStroke(dMask, 0.44) * 0.96);
     }
   }
 
-  // -------- SKIN 6: Leaf-Curved Armored Wolf Ears (Flush Charcoal + Clean Gold Outer Rim + Dark Recessed Inner Bowl!) --------
+  // -------- SKIN 6: Sleek Armored Wolf Ears (Matte Charcoal + Refined Gold Trim + Dark Inner Ear Dish) --------
   else if (skinId == 6.0) {
     float vTip = vUV.y;    // 0 base -> 1 tip
     float uEdge = vUV.z;   // -1..+1 across leaf width
     float isFront = vUV.w; // > 0 front cupped face, <= 0 convex back
     col = armCol;
-    // Flush crisp gold border along the outer rim of the leaf ear (matching Ref #1-5 & b008b10!)
-    float dRim = min(1.0 - abs(uEdge), 1.0 - vTip * 0.92);
-    float mGold = aaMask(dRim - 0.16);
+    // Refined clean gold rim matching reference image (crisp edge accent, not chunky yellow block!)
+    float dRim = min(1.0 - abs(uEdge), 1.0 - vTip * 0.94);
+    float mGold = aaMask(dRim - 0.11);
     col = mix(col, goldCol, mGold);
     // Dark recessed inner ear bowl on front face
     if (isFront > 0.05) {
       float dInner = length(vec2(uEdge / 0.56, (vTip - 0.42) / 0.36)) - 1.0;
-      col = mix(col, uArmorShade * 0.72, aaMask(dInner));
+      col = mix(col, uArmorShade * 0.68, aaMask(dInner));
     }
   }
 
