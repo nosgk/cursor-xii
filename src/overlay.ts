@@ -2,6 +2,8 @@ import type { CursorHintValue, GlobalInputEvent, PetConfig } from './engine/type
 import {
   animalRegistry,
   getActiveCoatKey,
+  getAnimalScale,
+  syncActiveAnimal,
   type CatClipName,
 } from './engine/catRuntime';
 import { PetAudio } from './engine/audio';
@@ -120,10 +122,11 @@ function syncCustomAudio(): void {
 }
 
 function getOverlayScale(): number {
-  return 0.88 * clamp(config.scale, 0.5, 2.0);
+  return 0.88 * clamp(config.scale, 0.5, 2.0) * getAnimalScale(config.species);
 }
 
 function syncAudio(): void {
+  syncActiveAnimal(config.species, config.customColors);
   audio.setEnabled(config.soundEnabled);
   audio.setVolume(config.volume);
 }
@@ -399,7 +402,7 @@ void (async () => {
     const prevSpecies = config.species;
     const wasActive = config.overlayEnabled && !config.paused;
     config = nextCfg;
-    if (nextCfg.species !== prevSpecies) audio.swapCoat();
+    if (nextCfg.species !== prevSpecies) audio.swapCoat(getActiveCoatKey(nextCfg));
     syncAudio();
     const isActive = config.overlayEnabled && !config.paused;
     if (!isActive && wasActive) {

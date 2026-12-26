@@ -6,6 +6,12 @@ use tauri::{AppHandle, Manager};
 const SPECIES_MENU: &[(&str, &str)] = &[
     ("species:black-cat", "Black cat"),
     ("species:orange-cat", "Orange striped cat"),
+    ("species:brown-dog", "Brown dog"),
+    ("species:pug", "Pug"),
+    ("species:dachshund", "Dachshund"),
+    ("species:golden-retriever", "Golden retriever"),
+    ("species:hamster", "Golden hamster"),
+    ("species:rabbit", "Grey rabbit"),
     ("species:silver-cat", "Silver tabby"),
     ("species:blue-cat", "Russian blue"),
     ("species:cream-cat", "Cream tabby"),

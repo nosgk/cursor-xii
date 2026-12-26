@@ -4,6 +4,8 @@ import {
   CatClips,
   drawPet,
   getActiveCoatKey,
+  getAnimalScale,
+  getClipPose,
   type CatClipName,
 } from '../engine/catRuntime';
 import { onLocaleChange, t } from '../i18n';
@@ -293,8 +295,7 @@ export class PlayView {
     if (!ctx) return;
 
     ctx.clearRect(0, 0, cv.width, cv.height);
-    const clipDef = CatClips.clips[act.clip];
-    const pose = clipDef.pose(phase, act.yaw);
+    const pose = getClipPose(act.clip, phase, act.yaw, cfg.species);
     pose.root.yaw += act.yaw;
 
     if (act.id === 'volume') {
@@ -306,7 +307,7 @@ export class PlayView {
       }
     }
 
-    const scale = cv.height * act.scaleRatio;
+    const scale = cv.height * act.scaleRatio * getAnimalScale(cfg.species);
     drawPet(ctx, pose, {
       x: cv.width * 0.5,
       y: cv.height * act.yRatio,

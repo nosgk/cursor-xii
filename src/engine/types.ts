@@ -1,6 +1,12 @@
 export type BuiltInSpeciesId =
   | 'black-cat'
   | 'orange-cat'
+  | 'brown-dog'
+  | 'pug'
+  | 'dachshund'
+  | 'golden-retriever'
+  | 'hamster'
+  | 'rabbit'
   | 'silver-cat'
   | 'blue-cat'
   | 'cream-cat'

@@ -8,7 +8,9 @@ import {
   drawPet,
   getActiveCoatKey,
   getAllSpeciesOrder,
+  getAnimalScale,
   isBuiltInSpecies,
+  syncActiveAnimal,
   type CatFrame,
 } from './engine/catRuntime';
 import { createCursorXIIPublicApi } from './engine/publicApi';
@@ -56,6 +58,7 @@ const CE = Math.cos(CatRig.ELEVATION);
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
 let config: PetConfig = loadLocalConfig();
+syncActiveAnimal(config.species, config.customColors);
 let currentView: AppView = 'play';
 const reducedMotionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
 const isReducedMotion = () => reducedMotionQuery?.matches ?? false;
@@ -111,7 +114,7 @@ function getBaseLiveScale(): number {
       : window.innerWidth <= 520
         ? 0.90
         : 0.98;
-  return base * clamp(config.scale, 0.5, 2.0);
+  return base * clamp(config.scale, 0.5, 2.0) * getAnimalScale(config.species);
 }
 
 function getYarnScale(): number {
@@ -343,7 +346,7 @@ async function handleImportZipFile(file: File) {
 
 const header = new HeaderController({
   onSelectSpecies: (species: SpeciesId) => {
-    audio.swapCoat();
+    audio.swapCoat(getActiveCoatKey({ ...config, species }));
     applyConfigPatch({ species });
   },
   onToggleSound: () => {
@@ -394,7 +397,7 @@ const playView = new PlayView({
     const catTargetY = clamp(clientY, 108, Math.max(120, window.innerHeight - 160));
     catCtrl.pointerMove(catTargetX, catTargetY, now);
 
-    // Turning volume UP triggers loud MEOW! (meow1-4); turning DOWN or 0 triggers soft MEOW (mew1-2)
+    // Turning volume UP triggers loud vocalization; turning DOWN or 0 triggers soft vocalization
     const loud =
       volume <= 0.02
         ? 0
@@ -419,7 +422,7 @@ const sheetView = new SpriteSheetView();
 
 const petsView = new PetsView({
   onSelectSpecies: (species: SpeciesId) => {
-    audio.swapCoat();
+    audio.swapCoat(getActiveCoatKey({ ...config, species }));
     applyConfigPatch({ species });
   },
   onGoPlay: () => {
@@ -475,12 +478,14 @@ const squareView = new SquareView({
     const order = getAllSpeciesOrder();
     const idx = order.indexOf(config.species);
     const next = order[(idx + 1 + order.length) % order.length];
+    audio.swapCoat(getActiveCoatKey({ ...config, species: next }));
     applyConfigPatch({ species: next });
     squareView.rebuild(config);
   },
 });
 
 function onConfigUpdated(syncNative: boolean): void {
+  syncActiveAnimal(config.species, config.customColors);
   syncAudioSettings();
   yarn.setVisualScale(getYarnScale());
   catCtrl.setScale(getBaseLiveScale() * (1 - 0.42 * menuShrinkBlend));
@@ -1148,6 +1153,7 @@ function tick(now: number): void {
   if (menuShrinkBlend < 0.002) menuShrinkBlend = 0;
 
   if (!config.paused) {
+    syncActiveAnimal(config.species, config.customColors);
     catCtrl.setScale(getBaseLiveScale() * (1 - 0.42 * menuShrinkBlend));
     updateDragYarnDemo(dt, now, lastCatFrame);
     lastCatFrame = catCtrl.update(dt, now);

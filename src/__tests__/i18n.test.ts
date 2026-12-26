@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { getAiPetCreatorPrompt } from '../engine/aiPetPrompt';
 import {
   getLocale,
+  getLocalizedClipLabel,
   getLocalizedSpeciesLabel,
   onLocaleChange,
   setLocale,
@@ -60,16 +61,30 @@ describe('Bilingual i18n coverage (zh / en)', () => {
     setLocale('en');
     expect(getLocale()).toBe('en');
     expect(getLocalizedSpeciesLabel('black-cat', 'fallback', 'en')).toBe('Black Cat');
+    expect(getLocalizedSpeciesLabel('brown-dog', 'fallback', 'en')).toBe('Brown Dog');
+    expect(getLocalizedSpeciesLabel('pug', 'fallback', 'en')).toBe('Pug');
+    expect(getLocalizedSpeciesLabel('dachshund', 'fallback', 'en')).toBe('Dachshund');
+    expect(getLocalizedSpeciesLabel('golden-retriever', 'fallback', 'en')).toBe('Golden Retriever');
+    expect(getLocalizedSpeciesLabel('hamster', 'fallback', 'en')).toBe('Golden Hamster');
+    expect(getLocalizedSpeciesLabel('rabbit', 'fallback', 'en')).toBe('Grey Rabbit');
     expect(getLocalizedSpeciesLabel('maliketh-black-blade', 'fallback', 'en')).toBe(
       'Maliketh, the Black Blade'
     );
+    expect(getLocalizedClipLabel('meow', 'dog', 'en')).toBe('Bark');
+    expect(getLocalizedClipLabel('purr360', 'hamster', 'en')).toBe('Wash the face');
+    expect(getLocalizedClipLabel('meow', 'rabbit', 'en')).toBe('Thump');
 
     setLocale('zh');
     expect(getLocale()).toBe('zh');
     expect(getLocalizedSpeciesLabel('black-cat', 'fallback', 'zh')).toBe('黑猫');
+    expect(getLocalizedSpeciesLabel('brown-dog', 'fallback', 'zh')).toBe('棕毛小狗');
+    expect(getLocalizedSpeciesLabel('rabbit', 'fallback', 'zh')).toBe('灰毛兔');
     expect(getLocalizedSpeciesLabel('maliketh-black-blade', 'fallback', 'zh')).toBe(
       '玛利喀斯 · 黑剑大狗狗'
     );
+    expect(getLocalizedClipLabel('meow', 'dog', 'zh')).toBe('汪叫');
+    expect(getLocalizedClipLabel('purr360', 'hamster', 'zh')).toBe('搓脸洗脸');
+    expect(getLocalizedClipLabel('meow', 'rabbit', 'zh')).toBe('跺脚');
 
     unsub();
     expect(seen.length).toBeGreaterThanOrEqual(1);

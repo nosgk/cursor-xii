@@ -38,7 +38,7 @@ export interface CursorXIIPublicApi {
   downloadAnimalZip(id: string): boolean;
   /** Trigger browser download of the 3D starter `.zip` template (includes AI_PROMPT.md & .obj example). */
   downloadTemplateZip(): void;
-  /** List all 8 built-in 3D pets plus any user-imported 3D `.zip` pets. */
+  /** List all 14 built-in 3D pets plus any user-imported 3D `.zip` pets. */
   listAnimals(): AnimalRegistrySummary[];
   /** Get metadata summary for a single animal by ID. */
   getAnimal(id: string): AnimalRegistrySummary | null;

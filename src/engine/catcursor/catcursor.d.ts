@@ -114,6 +114,8 @@ export interface CatPoseApi {
 
 export interface CatCoatSpec {
   label: string;
+  animal?: string;
+  colour?: string;
   fur: string;
   rim: string;
   eye: string;
@@ -122,6 +124,25 @@ export interface CatCoatSpec {
   spin: [[number, number, number], [number, number, number]];
   stripe: string | null;
   mouth: string;
+  tongue?: string;
+  nose?: string;
+  ear?: string;
+  tan?: string;
+  cream?: string;
+  pink?: string;
+  light?: string;
+}
+
+export interface CatAnimalSpec {
+  kind?: string;
+  scale?: number;
+  badge?: [number, number, number];
+  bubble?: number;
+  room?: Record<string, [number, number]>;
+  word?: string;
+  dim: Record<string, number | number[]>;
+  coats?: Record<string, CatCoatSpec>;
+  [key: string]: unknown;
 }
 
 export interface CatVec3 {
@@ -163,6 +184,8 @@ export interface CatDrawOptions {
   y?: number;
   scale?: number;
   coat?: string;
+  look?: 'flat' | 'lit';
+  light?: boolean;
   shadow?: boolean;
   outline?: boolean;
   rim?: boolean;
@@ -177,11 +200,19 @@ export interface CatRigApi {
   draw(ctx: CanvasRenderingContext2D, pose: CatPoseData, opts?: CatDrawOptions): CatSkeleton;
   drawFx(ctx: CanvasRenderingContext2D, pose: CatPoseData, opts?: CatDrawOptions, sk?: CatSkeleton): void;
   project(p: CatVec3): { x: number; y: number; depth: number };
+  addAnimal(name: string, spec: Record<string, unknown>): CatAnimalSpec;
+  addLit(name: string, spec: Record<string, unknown>): void;
+  LIT: Record<string, unknown>;
+  ANIMALS: Record<string, CatAnimalSpec>;
+  look: 'flat' | 'lit';
+  detail: number;
+  readonly animal: string;
   DIM: Record<string, number | number[]>;
   COLORS: { ink: string; sticker: string; rim: string; amber: string; grey: string; shadow: string };
   COATS: Record<string, CatCoatSpec>;
   ELEVATION: number;
   coat: string;
+  canine?: Record<string, unknown>;
 }
 
 export type CatClipName =
@@ -215,6 +246,10 @@ export interface CatClipDef {
 }
 
 export interface CatClipsApi {
+  animal: string;
+  own: Record<string, Record<string, unknown>>;
+  tools?: Record<string, unknown>;
+  canine?: { moves(name: string, opts: Record<string, unknown>): void };
   clips: Record<CatClipName, CatClipDef>;
   scream(p: CatPoseData, e: number, loud: number, clock: number): CatPoseData;
   meowAt(t: number): number;

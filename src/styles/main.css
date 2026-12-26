@@ -378,7 +378,7 @@ html:not(.play) #topbar {
   display: flex;
   align-items: center;
   gap: 6px;
-  max-width: min(46vw, 480px);
+  max-width: min(52vw, 620px);
   overflow-x: auto;
   scrollbar-width: none;
 }

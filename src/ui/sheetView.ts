@@ -1,15 +1,18 @@
 import type { PetConfig } from '../engine/types';
 import {
   animalRegistry,
-  CatClips,
   CatRig,
   drawPet,
+  getAnimalFamily,
+  getAnimalScale,
+  getClipPose,
   SHEET_CLIPS,
   SHEET_CLIP_MAP,
   getActiveCoatKey,
+  type BuiltInAnimalFamily,
   type CatClipName,
 } from '../engine/catRuntime';
-import { onLocaleChange, t } from '../i18n';
+import { getLocalizedClipLabel, onLocaleChange, t } from '../i18n';
 
 const TAU = Math.PI * 2;
 
@@ -73,6 +76,7 @@ export class SpriteSheetView {
   private pendingStripRow = 0;
   private stripsDirty = true;
   private lastSpeciesKey = '';
+  private activeFamily: BuiltInAnimalFamily = 'cat';
 
   constructor() {
     this.stageCanvas = document.getElementById('view') as HTMLCanvasElement;
@@ -133,7 +137,7 @@ export class SpriteSheetView {
     }
 
     for (const meta of SHEET_CLIPS) {
-      const clipLabel = s.clips[meta.name] ?? meta.label;
+      const clipLabel = getLocalizedClipLabel(meta.name, this.activeFamily);
       const btn = this.clipButtons.get(meta.name);
       if (btn) btn.textContent = clipLabel;
 
@@ -397,6 +401,12 @@ export class SpriteSheetView {
       this.syncActiveStripFrame();
     }
 
+    const nextFamily = getAnimalFamily(cfg.species);
+    if (nextFamily !== this.activeFamily) {
+      this.activeFamily = nextFamily;
+      this.syncLocale();
+    }
+
     const loadedPack = animalRegistry.get(cfg.species);
     const packStamp = loadedPack
       ? `${loadedPack.pack.id}:${loadedPack.pack.report.partCount}:${loadedPack.meshes.size}`
@@ -464,10 +474,10 @@ export class SpriteSheetView {
     const coatKey = getActiveCoatKey(cfg);
     const meta = SHEET_CLIP_MAP[this.clip];
     const phase = (this.frameFloat % meta.frames) / meta.frames;
-    const pose = CatClips.clips[this.clip].pose(phase, this.yaw);
+    const pose = getClipPose(this.clip, phase, this.yaw, cfg.species);
     pose.root.yaw += this.yaw;
 
-    const stageScale = Math.min(cv.width, cv.height) * 0.0053;
+    const stageScale = Math.min(cv.width, cv.height) * 0.0053 * getAnimalScale(cfg.species);
     drawPet(ctx, pose, {
       x: cx,
       y: floorY - dialRy * 0.02,
@@ -488,6 +498,7 @@ export class SpriteSheetView {
 
   private renderStripBatch(cfg: PetConfig, rowsPerTick: number): void {
     const coatKey = getActiveCoatKey(cfg);
+    const animalScale = getAnimalScale(cfg.species);
     const endRow = Math.min(SHEET_CLIPS.length, this.pendingStripRow + rowsPerTick);
 
     for (let r = this.pendingStripRow; r < endRow; r++) {
@@ -495,7 +506,6 @@ export class SpriteSheetView {
       const canvases = this.stripCanvases.get(meta.name);
       if (!canvases) continue;
       const count = canvases.length;
-      const clipDef = CatClips.clips[meta.name];
 
       for (let i = 0; i < count; i++) {
         const cv = canvases[i];
@@ -503,13 +513,13 @@ export class SpriteSheetView {
         if (!ctx) continue;
         ctx.clearRect(0, 0, cv.width, cv.height);
         const phase = i / count;
-        const pose = clipDef.pose(phase, this.yaw);
+        const pose = getClipPose(meta.name, phase, this.yaw, cfg.species);
         pose.root.yaw += this.yaw;
 
         drawPet(ctx, pose, {
           x: cv.width * 0.5,
           y: cv.height * 0.80,
-          scale: cv.width * 0.0074,
+          scale: cv.width * 0.0074 * animalScale,
           species: cfg.species,
           customColors: cfg.customColors,
           coat: coatKey,

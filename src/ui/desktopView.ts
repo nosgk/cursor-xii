@@ -1,8 +1,9 @@
 import type { CursorHintValue, PetConfig, SpeciesId } from '../engine/types';
 import {
   animalRegistry,
-  CatClips,
   getActiveCoatKey,
+  getAnimalScale,
+  getClipPose,
   getCoatMeta,
   renderCoatAvatar,
 } from '../engine/catRuntime';
@@ -603,7 +604,7 @@ export class DesktopView {
     ctx.restore();
 
     const coatKey = getActiveCoatKey(cfg);
-    const scale = 0.92 * Math.min(1.22, Math.max(0.65, cfg.scale));
+    const scale = 0.92 * Math.min(1.22, Math.max(0.65, cfg.scale)) * getAnimalScale(cfg.species);
     const diameter = Math.min(8, Math.max(4, Math.round(cfg.dotDiameter || 6)));
     const gap = Math.min(44, Math.max(0, cfg.pointerGap * 0.75));
 
@@ -661,7 +662,7 @@ export class DesktopView {
     const petX = pointerX + gap + 28 * scale;
     const petY = pointerY - 4 * scale;
 
-    const pose = CatClips.clips.idle.pose(0.12);
+    const pose = getClipPose('idle', 0.12, 0, cfg.species);
     pose.root.yaw = -0.8 + Math.sin(this.previewTime * 0.85) * 0.12;
 
     drawPetWithProfileFix(ctx, pose, {

@@ -137,6 +137,7 @@ export interface LocaleStrings {
     tagNone: string;
   };
   clips: Record<CatClipName, string>;
+  animalClips: Record<'dog' | 'hamster' | 'rabbit', Partial<Record<CatClipName, string>>>;
   sheet: {
     eyebrow: string;
     title: string;
@@ -320,7 +321,7 @@ const ZH: LocaleStrings = {
   htmlLang: 'zh-CN',
   pageTitle: '猫咪光标 — 3D 骨骼桌面宠物与互动游乐场',
   metaDescription:
-    '猫咪光标（Cursor XII）— 内置 8 只 3D 骨骼宠物（含艾尔登法环黑剑大狗狗玛利喀斯），支持 .zip 自定义 3D 骨骼与 .obj/.glb 模型导入解析、精灵表检视与 Windows 11 桌面宠物。',
+    '猫咪光标（Cursor XII）— 内置 14 只 3D 骨骼宠物（含 7 只猫咪、棕毛小狗、巴哥犬、腊肠犬、金毛、黄金仓鼠、灰毛兔与黑剑大狗狗玛利喀斯），配备 65 条真实宠物音效、.zip 自定义 3D 模型导入与 Windows 11 桌面宠物。',
   brandTitle: '猫咪光标',
   brandAriaLabel: '猫咪光标首页',
   navAriaLabel: '页面导航',
@@ -338,15 +339,21 @@ const ZH: LocaleStrings = {
     soundOn: '声音已开启（点击静音）',
     soundOff: '声音已静音（点击开启）',
     soundToggleAria: '切换声音开关',
-    catsTriggerAria: '选择内置 8 只宠物或导入自定义宠物',
-    catsTriggerTitle: '内置 8 只宠物 / 导入自定义宠物',
-    catsGroupAria: '选择内置 8 只宠物或自定义宠物',
+    catsTriggerAria: '选择内置 14 只宠物或导入自定义宠物',
+    catsTriggerTitle: '内置 14 只宠物 / 导入自定义宠物',
+    catsGroupAria: '选择内置 14 只宠物或自定义宠物',
     importZipTitle: '导入自定义 3D 宠物 (.zip)',
     importZipAria: '导入自定义 3D 宠物压缩包 (.zip)',
   },
   species: {
     'black-cat': { label: '黑猫', shortName: '黑猫' },
     'orange-cat': { label: '橘猫', shortName: '橘猫' },
+    'brown-dog': { label: '棕毛小狗', shortName: '小狗' },
+    pug: { label: '巴哥犬', shortName: '巴哥犬' },
+    dachshund: { label: '腊肠犬', shortName: '腊肠犬' },
+    'golden-retriever': { label: '金毛寻回犬', shortName: '金毛' },
+    hamster: { label: '黄金仓鼠', shortName: '仓鼠' },
+    rabbit: { label: '灰毛兔', shortName: '灰兔' },
     'silver-cat': { label: '银渐层', shortName: '银渐层' },
     'blue-cat': { label: '俄蓝猫', shortName: '俄蓝猫' },
     'cream-cat': { label: '奶油猫', shortName: '奶油猫' },
@@ -443,6 +450,11 @@ const ZH: LocaleStrings = {
     meow: '喵叫',
     roll: '翻滚',
   },
+  animalClips: {
+    dog: { meow: '汪叫', purr360: '摇尾转圈' },
+    hamster: { meow: '吱吱叫', purr360: '搓脸洗脸' },
+    rabbit: { meow: '跺脚', purr360: '开心蹦跳' },
+  },
   sheet: {
     eyebrow: '3D 骨骼动画检视器',
     title: '动作精灵表',
@@ -476,10 +488,10 @@ const ZH: LocaleStrings = {
   pets: {
     eyebrow: '宠物工坊与自定义模型',
     title: '内置宠物与 3D 模型导入',
-    subtitle: '自由切换内置 8 只 3D 骨骼宠物，或通过开放的 .zip 接口与 AI 提示词打造专属 3D 桌面伙伴。',
+    subtitle: '自由切换内置 14 只 3D 骨骼宠物（含完整专属动画与真实音效），或通过开放的 .zip 接口与 AI 提示词打造专属 3D 桌面伙伴。',
     importTitle: '导入自定义 3D 宠物（.zip 压缩包）',
     importSub:
-      '与内置 3D 猫咪同源的<strong>真 3D 骨骼建模</strong>导入接口：支持程序化 3D 骨骼模型（<code>manifest.json</code> <code>kind: "rig3d"</code>）与外部 3D 网格（<code>.obj + .mtl</code> / <code>.glb</code> 自动绑骨），导入后自动支持 360° 实时旋转与全部 16 组骨骼动画。',
+      '与内置 3D 宠物同源的<strong>真 3D 骨骼建模</strong>导入接口：支持程序化 3D 骨骼模型（<code>manifest.json</code> <code>kind: "rig3d"</code>）与外部 3D 网格（<code>.obj + .mtl</code> / <code>.glb</code> 自动绑骨），导入后自动支持 360° 实时旋转与全部 16 组骨骼动画。',
     downloadTemplate: '下载 3D 模板 .zip',
     chooseZip: '选择 .zip 导入 3D 宠物',
     dropzoneAria: '拖拽或点击导入 .zip 自定义 3D 宠物压缩包',
@@ -499,9 +511,9 @@ const ZH: LocaleStrings = {
     aiStep2: '粘贴给 AI 并把末尾【】改成你想做的 3D 宠物',
     aiStep3: '将 AI 输出的 <code>manifest.json</code>（或 <code>.obj/.glb</code>）压缩成 <code>.zip</code> 拖入上方即可互动',
     builtinTitle: (importedCount) =>
-      `内置 8 只宠物${importedCount > 0 ? ` · 已额外导入 ${importedCount} 只` : ''}`,
+      `内置 14 只宠物${importedCount > 0 ? ` · 已额外导入 ${importedCount} 只` : ''}`,
     builtinSub:
-      '包含 7 只经典 3D 骨骼猫咪与艾尔登法环 3D 骨骼建模「玛利喀斯 · 黑剑大狗狗」，点击任意宠物卡片即可切换并前往游乐场互动。',
+      '包含 7 只经典猫咪、棕毛小狗、巴哥犬、腊肠犬、金毛寻回犬、黄金仓鼠、灰毛兔（全套独立 3D 骨骼与真实音效）以及艾尔登法环「玛利喀斯 · 黑剑大狗狗」。',
     backToPlay: '前往游乐场互动',
     builtinBadge: '3D 骨骼',
     builtinSubText: (index) => `内置 #${index + 1} · 3D 投影骨骼模型`,
@@ -553,7 +565,7 @@ const ZH: LocaleStrings = {
     startupTitle: '开机自动启动',
     startupDesc: '登录 Windows 11 时自动最小化运行于系统托盘',
     playVoice: '试听语音',
-    sayMeow: '喵一声！',
+    sayMeow: '叫一声！',
     resumePet: '恢复宠物',
     pausePet: '暂停宠物',
     downloadWin11: '下载 Windows 11 桌面版',
@@ -572,7 +584,7 @@ const ZH: LocaleStrings = {
     demoCatch: '演示抓点',
     packsTitle: '内置 3D 宠物与自定义模型包（.zip）',
     packsSub:
-      '已内置 8 只 3D 骨骼宠物（7 只经典 3D 猫咪与艾尔登法环黑剑大狗狗玛利喀斯），并支持导入任意 <code>.zip</code> 3D 宠物包（<code>rig3d</code> 骨骼建模或外部 <code>.obj</code> / <code>.glb</code> 自动绑骨）。',
+      '已内置 14 只 3D 骨骼宠物（7 只猫咪、4 只狗狗、黄金仓鼠、灰毛兔与黑剑大狗狗玛利喀斯），并支持导入任意 <code>.zip</code> 3D 宠物包（<code>rig3d</code> 骨骼建模或外部 <code>.obj</code> / <code>.glb</code> 自动绑骨）。',
     packsEmpty: '暂未导入自定义宠物包。拖入任意 <code>.zip</code> 宠物压缩包即可自动解析。',
     importZipBtn: '导入 3D .zip 宠物',
     dropzoneStrong: '拖拽 3D 宠物 .zip 压缩包到此处，或点击选择文件',
@@ -594,7 +606,7 @@ const ZH: LocaleStrings = {
     reactVolumeTitle: '响应系统音量快捷键',
     reactVolumeDesc: '调节 Windows 系统主音量时触发宠物发声回应',
     paletteTitle: '自定义毛色方案',
-    paletteSub: '为内置 3D 骨骼猫咪自由定制底色、虎斑条纹、瞳色与嘴部点缀色。',
+    paletteSub: '为内置 3D 骨骼宠物自由定制底色、条纹/斑纹、瞳色与嘴部点缀色。',
     resetBtn: '重置默认',
     enableCustomTitle: '启用自定义毛色',
     enableCustomDesc: '同步应用至游乐场、精灵表与 Windows 11 桌面覆盖层',
@@ -636,7 +648,7 @@ const EN: LocaleStrings = {
   htmlLang: 'en',
   pageTitle: 'Cat Cursor — 3D Skeletal Desktop Pet & Playground',
   metaDescription:
-    'Cat Cursor (Cursor XII) — 8 built-in 3D skeletal pets (including Maliketh, the Black Blade), custom .zip 3D rig & .obj/.glb mesh importer, 16-clip sprite sheet inspector, and Windows 11 desktop pet.',
+    'Cat Cursor (Cursor XII) — 14 built-in 3D skeletal pets (7 cats, Brown dog, Pug, Dachshund, Golden retriever, Golden hamster, Grey rabbit, and Maliketh), 65 real pet audio samples, custom .zip 3D importer, and Windows 11 desktop pet.',
   brandTitle: 'Cat Cursor',
   brandAriaLabel: 'Cat Cursor home',
   navAriaLabel: 'Primary navigation',
@@ -654,8 +666,8 @@ const EN: LocaleStrings = {
     soundOn: 'Sound on (click to mute)',
     soundOff: 'Sound muted (click to unmute)',
     soundToggleAria: 'Toggle sound',
-    catsTriggerAria: 'Choose from 8 built-in pets or import a custom pet',
-    catsTriggerTitle: '8 built-in pets / Import custom pet',
+    catsTriggerAria: 'Choose from 14 built-in pets or import a custom pet',
+    catsTriggerTitle: '14 built-in pets / Import custom pet',
     catsGroupAria: 'Choose a built-in or custom 3D pet',
     importZipTitle: 'Import custom 3D pet (.zip)',
     importZipAria: 'Import custom 3D pet archive (.zip)',
@@ -663,6 +675,12 @@ const EN: LocaleStrings = {
   species: {
     'black-cat': { label: 'Black Cat', shortName: 'Black Cat' },
     'orange-cat': { label: 'Orange Tabby', shortName: 'Orange' },
+    'brown-dog': { label: 'Brown Dog', shortName: 'Brown Dog' },
+    pug: { label: 'Pug', shortName: 'Pug' },
+    dachshund: { label: 'Dachshund', shortName: 'Dachshund' },
+    'golden-retriever': { label: 'Golden Retriever', shortName: 'Golden' },
+    hamster: { label: 'Golden Hamster', shortName: 'Hamster' },
+    rabbit: { label: 'Grey Rabbit', shortName: 'Rabbit' },
     'silver-cat': { label: 'Silver Tabby', shortName: 'Silver' },
     'blue-cat': { label: 'Russian Blue', shortName: 'Blue' },
     'cream-cat': { label: 'Cream Tabby', shortName: 'Cream' },
@@ -759,6 +777,11 @@ To do
     meow: 'Meow',
     roll: 'Roll',
   },
+  animalClips: {
+    dog: { meow: 'Bark', purr360: 'Wag and turn' },
+    hamster: { meow: 'Squeak', purr360: 'Wash the face' },
+    rabbit: { meow: 'Thump', purr360: 'Jump for joy' },
+  },
   sheet: {
     eyebrow: '3D Skeletal Rig Inspector',
     title: 'Animation Sprite Sheet',
@@ -794,10 +817,10 @@ To do
     eyebrow: 'Pet Workshop & Custom Models',
     title: 'Built-in Pets & 3D Model Import',
     subtitle:
-      'Switch between 8 built-in 3D skeletal pets or build your own companion using the open .zip format and AI creator prompt.',
+      'Switch between 14 built-in 3D skeletal pets with authentic animations and real sounds, or build your own companion using the open .zip format and AI creator prompt.',
     importTitle: 'Import Custom 3D Pet (.zip Archive)',
     importSub:
-      'True <strong>3D skeletal rigging</strong> powered by the same engine as the built-in cats: supports procedural 3D rigs (<code>manifest.json</code> <code>kind: "rig3d"</code>) and external 3D meshes (<code>.obj + .mtl</code> / <code>.glb</code> auto-rigging) with full 360° rotation and all 16 animation clips.',
+      'True <strong>3D skeletal rigging</strong> powered by the same engine as the built-in pets: supports procedural 3D rigs (<code>manifest.json</code> <code>kind: "rig3d"</code>) and external 3D meshes (<code>.obj + .mtl</code> / <code>.glb</code> auto-rigging) with full 360° rotation and all 16 animation clips.',
     downloadTemplate: 'Download 3D Template .zip',
     chooseZip: 'Choose .zip to Import',
     dropzoneAria: 'Drag and drop or click to import a custom 3D pet .zip archive',
@@ -817,9 +840,9 @@ To do
     aiStep2: 'Paste into your AI assistant and replace the bracketed idea at the end',
     aiStep3: 'Zip the generated <code>manifest.json</code> (or <code>.obj/.glb</code>) and drop it above to play',
     builtinTitle: (importedCount) =>
-      `8 Built-in 3D Pets${importedCount > 0 ? ` · ${importedCount} Custom Imported` : ''}`,
+      `14 Built-in 3D Pets${importedCount > 0 ? ` · ${importedCount} Custom Imported` : ''}`,
     builtinSub:
-      'Includes 7 classic 3D skeletal cats plus Elden Ring 3D skeletal model "Maliketh, the Black Blade". Click any card to switch and play.',
+      'Includes 7 classic cats, Brown Dog, Pug, Dachshund, Golden Retriever, Golden Hamster, Grey Rabbit (each with dedicated 3D rigs & real sounds), plus Maliketh, the Black Blade.',
     backToPlay: 'Go to Playground',
     builtinBadge: '3D Rig',
     builtinSubText: (index) => `Built-in #${index + 1} · 3D projected skeletal rig`,
@@ -872,7 +895,7 @@ To do
     startupTitle: 'Launch on Windows startup',
     startupDesc: 'Start minimized in the Windows 11 system tray on sign-in',
     playVoice: 'Play Voice',
-    sayMeow: 'Say MEOW!',
+    sayMeow: 'Say Hi!',
     resumePet: 'Resume Pet',
     pausePet: 'Pause Pet',
     downloadWin11: 'Download for Windows 11',
@@ -891,7 +914,7 @@ To do
     demoCatch: 'Catch demo',
     packsTitle: 'Built-in 3D Pets & Custom Packs (.zip)',
     packsSub:
-      'Comes with 8 built-in 3D skeletal pets (7 classic 3D cats plus Maliketh, the Black Blade) and supports importing any <code>.zip</code> 3D pet pack (<code>rig3d</code> JSON rigs or external <code>.obj</code> / <code>.glb</code> meshes).',
+      'Comes with 14 built-in 3D skeletal pets (7 cats, 4 dogs, Golden Hamster, Grey Rabbit, plus Maliketh, the Black Blade) and supports importing any <code>.zip</code> 3D pet pack (<code>rig3d</code> JSON rigs or external <code>.obj</code> / <code>.glb</code> meshes).',
     packsEmpty: 'No custom pet packs imported yet. Drop any <code>.zip</code> pet archive to parse automatically.',
     importZipBtn: 'Import 3D .zip Pet',
     dropzoneStrong: 'Drop a 3D pet .zip archive here, or click to browse',
@@ -913,7 +936,7 @@ To do
     reactVolumeTitle: 'React to system volume keys',
     reactVolumeDesc: 'Speak whenever the Windows master audio volume changes',
     paletteTitle: 'Custom Coat Palette',
-    paletteSub: 'Paint the built-in 3D cat rig with your own fur, tabby stripes, eyes, and mouth accents.',
+    paletteSub: 'Paint the built-in 3D pet rig with your own fur, markings, eyes, and mouth accents.',
     resetBtn: 'Reset',
     enableCustomTitle: 'Enable custom colors',
     enableCustomDesc: 'Apply your palette across Play, Sprite Sheet, and the Windows 11 overlay',
@@ -986,6 +1009,19 @@ export function getLocalizedSpeciesDescription(
 ): string | undefined {
   if (id === 'maliketh-black-blade') return DICTIONARIES[locale].maliketh.description;
   return fallbackDesc;
+}
+
+export function getLocalizedClipLabel(
+  clip: CatClipName,
+  family: 'cat' | 'dog' | 'hamster' | 'rabbit' = 'cat',
+  locale: Locale = currentLocale
+): string {
+  const dict = DICTIONARIES[locale];
+  if (family !== 'cat') {
+    const override = dict.animalClips[family]?.[clip];
+    if (override) return override;
+  }
+  return dict.clips[clip];
 }
 
 export function applyDocumentMeta(locale: Locale = currentLocale): void {

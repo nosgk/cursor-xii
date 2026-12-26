@@ -1,6 +1,12 @@
 import './catcursor/pose.js';
 import './catcursor/rig.js';
 import './catcursor/clips.js';
+import './catcursor/dog.js';
+import './catcursor/pug.js';
+import './catcursor/dachshund.js';
+import './catcursor/golden.js';
+import './catcursor/hamster.js';
+import './catcursor/rabbit.js';
 import './catcursor/controller.js';
 import type {
   CatClipName,
@@ -30,9 +36,12 @@ export const CatRig: CatRigApi = g.CatRig;
 export const CatClips: CatClipsApi = g.CatClips;
 export const CatController: CatControllerApi = g.CatController;
 
+export type BuiltInAnimalFamily = 'cat' | 'dog' | 'hamster' | 'rabbit';
+
 export interface CoatMeta {
   id: SpeciesId;
   coatKey: string;
+  animal: string;
   label: string;
   shortName: string;
   voicePitch: number;
@@ -43,7 +52,7 @@ export interface CoatMeta {
   spec: CatCoatSpec;
 }
 
-// Register 5 additional authentic CatRig coats alongside the exact built-in 'black' and 'orange' coats
+// Register 5 additional authentic CatRig cat coats alongside the 8 official cat-cursor-xi.vercel.app animals/coats
 const EXTRA_COATS: Record<string, CatCoatSpec> = {
   silver: {
     label: 'Silver tabby',
@@ -133,6 +142,12 @@ export const MALIKETH_SPECIES_ID = 'maliketh-black-blade' as const;
 export const COAT_ORDER: BuiltInSpeciesId[] = [
   'black-cat',
   'orange-cat',
+  'brown-dog',
+  'pug',
+  'dachshund',
+  'golden-retriever',
+  'hamster',
+  'rabbit',
   'silver-cat',
   'blue-cat',
   'cream-cat',
@@ -140,12 +155,13 @@ export const COAT_ORDER: BuiltInSpeciesId[] = [
   'ivory-cat',
 ];
 
-/** All 8 built-in 3D pets (7 classic 3D procedural cats + 3D Maliketh the Black Blade). */
+/** All 14 built-in 3D pets (8 official multi-species rigs + 5 extra cat coats + 3D Maliketh the Black Blade). */
 export const BUILTIN_PET_ORDER: SpeciesId[] = [...COAT_ORDER, MALIKETH_SPECIES_ID];
 
 const MALIKETH_META: CoatMeta = {
   id: MALIKETH_SPECIES_ID,
   coatKey: MALIKETH_SPECIES_ID,
+  animal: 'cat',
   label: '玛利喀斯 · 黑剑大狗狗 (Maliketh)',
   shortName: '玛利喀斯',
   voicePitch: 0.74,
@@ -161,9 +177,10 @@ const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
   'black-cat': {
     id: 'black-cat',
     coatKey: 'black',
+    animal: 'cat',
     label: '黑猫 · Black cat',
     shortName: '黑猫',
-    voicePitch: 1.0,
+    voicePitch: 1.06,
     kind: 'builtin-coat',
     source: 'builtin',
     spec: CatRig.COATS.black,
@@ -171,19 +188,87 @@ const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
   'orange-cat': {
     id: 'orange-cat',
     coatKey: 'orange',
+    animal: 'cat',
     label: '橘猫 · Orange striped cat',
     shortName: '橘猫',
-    voicePitch: 1.12,
+    voicePitch: 0.88,
     kind: 'builtin-coat',
     source: 'builtin',
     spec: CatRig.COATS.orange,
   },
+  'brown-dog': {
+    id: 'brown-dog',
+    coatKey: 'dog',
+    animal: 'dog',
+    label: '棕毛小狗 · Brown dog',
+    shortName: '小狗',
+    voicePitch: 1.0,
+    kind: 'builtin-coat',
+    source: 'builtin',
+    spec: CatRig.COATS.dog,
+  },
+  pug: {
+    id: 'pug',
+    coatKey: 'pug',
+    animal: 'pug',
+    label: '巴哥犬 · Pug',
+    shortName: '巴哥犬',
+    voicePitch: 1.0,
+    kind: 'builtin-coat',
+    source: 'builtin',
+    spec: CatRig.COATS.pug,
+  },
+  dachshund: {
+    id: 'dachshund',
+    coatKey: 'dachshund',
+    animal: 'dachshund',
+    label: '腊肠犬 · Dachshund',
+    shortName: '腊肠犬',
+    voicePitch: 1.0,
+    kind: 'builtin-coat',
+    source: 'builtin',
+    spec: CatRig.COATS.dachshund,
+  },
+  'golden-retriever': {
+    id: 'golden-retriever',
+    coatKey: 'golden',
+    animal: 'golden',
+    label: '金毛寻回犬 · Golden retriever',
+    shortName: '金毛',
+    voicePitch: 1.0,
+    kind: 'builtin-coat',
+    source: 'builtin',
+    spec: CatRig.COATS.golden,
+  },
+  hamster: {
+    id: 'hamster',
+    coatKey: 'hamster',
+    animal: 'hamster',
+    label: '黄金仓鼠 · Golden hamster',
+    shortName: '仓鼠',
+    voicePitch: 1.0,
+    kind: 'builtin-coat',
+    source: 'builtin',
+    spec: CatRig.COATS.hamster,
+  },
+  rabbit: {
+    id: 'rabbit',
+    coatKey: 'rabbit',
+    animal: 'rabbit',
+    label: '灰毛兔 · Grey rabbit',
+    shortName: '灰兔',
+    voicePitch: 1.0,
+    kind: 'builtin-coat',
+    source: 'builtin',
+    spec: CatRig.COATS.rabbit,
+  },
   'silver-cat': {
     id: 'silver-cat',
     coatKey: 'silver',
+    animal: 'cat',
     label: '银渐层 · Silver tabby',
     shortName: '银渐层',
-    voicePitch: 1.06,
+    voicePitch: 1.02,
     kind: 'builtin-coat',
     source: 'builtin',
     spec: CatRig.COATS.silver,
@@ -191,6 +276,7 @@ const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
   'blue-cat': {
     id: 'blue-cat',
     coatKey: 'blue',
+    animal: 'cat',
     label: '俄蓝猫 · Russian blue',
     shortName: '俄蓝猫',
     voicePitch: 0.94,
@@ -201,9 +287,10 @@ const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
   'cream-cat': {
     id: 'cream-cat',
     coatKey: 'cream',
+    animal: 'cat',
     label: '奶油猫 · Cream tabby',
     shortName: '奶油猫',
-    voicePitch: 1.18,
+    voicePitch: 1.08,
     kind: 'builtin-coat',
     source: 'builtin',
     spec: CatRig.COATS.cream,
@@ -211,9 +298,10 @@ const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
   'mocha-cat': {
     id: 'mocha-cat',
     coatKey: 'mocha',
+    animal: 'cat',
     label: '摩卡猫 · Mocha tabby',
     shortName: '摩卡猫',
-    voicePitch: 0.92,
+    voicePitch: 0.9,
     kind: 'builtin-coat',
     source: 'builtin',
     spec: CatRig.COATS.mocha,
@@ -221,9 +309,10 @@ const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
   'ivory-cat': {
     id: 'ivory-cat',
     coatKey: 'ivory',
+    animal: 'cat',
     label: '雪猫 · Snow cat',
     shortName: '雪猫',
-    voicePitch: 1.24,
+    voicePitch: 1.12,
     kind: 'builtin-coat',
     source: 'builtin',
     spec: CatRig.COATS.ivory,
@@ -233,11 +322,10 @@ const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
 const LEGACY_SPECIES_ALIAS: Record<string, BuiltInSpeciesId> = {
   black: 'black-cat',
   orange: 'orange-cat',
-  'brown-dog': 'mocha-cat',
-  pug: 'cream-cat',
-  dachshund: 'silver-cat',
-  hamster: 'blue-cat',
-  rabbit: 'ivory-cat',
+  dog: 'brown-dog',
+  golden: 'golden-retriever',
+  'golden-hamster': 'hamster',
+  'grey-rabbit': 'rabbit',
 };
 
 export function isBuiltInSpecies(id: string | undefined): boolean {
@@ -246,7 +334,7 @@ export function isBuiltInSpecies(id: string | undefined): boolean {
 
 /**
  * Returns all selectable species IDs in display order:
- * all 8 built-in 3D pets (7 procedural cats + 3D Maliketh the Black Blade) followed by user-imported `.zip` 3D pets.
+ * all 14 built-in 3D pets followed by user-imported `.zip` 3D pets.
  */
 export function getAllSpeciesOrder(): SpeciesId[] {
   const customIds = animalRegistry
@@ -344,6 +432,7 @@ export function getCoatMeta(id: string | undefined): CoatMeta {
     return {
       id: custom.pack.id,
       coatKey: custom.pack.id,
+      animal: m.coat?.animal ?? 'cat',
       label: m.name,
       shortName: m.shortName,
       voicePitch: m.audio?.voicePitch ?? 1.0,
@@ -358,6 +447,61 @@ export function getCoatMeta(id: string | undefined): CoatMeta {
     return MALIKETH_META;
   }
   return COAT_META_MAP['black-cat'];
+}
+
+/** Returns the CatRig/CatClips animal key (`cat`, `dog`, `pug`, `dachshund`, `golden`, `hamster`, `rabbit`) for a species or coat key. */
+export function getAnimalNameForCoat(speciesOrCoat: string | undefined): string {
+  if (!speciesOrCoat) return 'cat';
+  if (isRig3DAnimal(speciesOrCoat)) return 'cat';
+  const directCoat = CatRig.COATS[speciesOrCoat];
+  if (directCoat) return directCoat.animal || 'cat';
+  const meta = getCoatMeta(speciesOrCoat);
+  return CatRig.COATS[meta.coatKey]?.animal || meta.animal || 'cat';
+}
+
+/** Returns the broad animal family (`cat` | `dog` | `hamster` | `rabbit`) used for clip labels and canine grouping. */
+export function getAnimalFamily(speciesOrCoat: string | undefined): BuiltInAnimalFamily {
+  const animal = getAnimalNameForCoat(speciesOrCoat);
+  const kind = CatRig.ANIMALS[animal]?.kind || animal;
+  if (kind === 'dog' || kind === 'hamster' || kind === 'rabbit') return kind;
+  return 'cat';
+}
+
+/** Returns the proportional scale factor defined by upstream `CatRig.ANIMALS[animal].scale` (e.g. pug 0.95, golden 1.04, hamster 0.94). */
+export function getAnimalScale(species: string | undefined): number {
+  if (!species || isRig3DAnimal(species)) return 1;
+  const animal = getAnimalNameForCoat(species);
+  return CatRig.ANIMALS[animal]?.scale ?? 1;
+}
+
+/** Synchronizes global `CatRig.coat` and `CatClips.animal` to the active live species. */
+export function syncActiveAnimal(species: string | undefined, customColors?: CustomColors): string {
+  const coatKey = resolveCoatKey(species, customColors);
+  if (isRig3DAnimal(species)) {
+    CatRig.coat = 'black';
+    CatClips.animal = 'cat';
+    return coatKey;
+  }
+  const safeCoat = CatRig.COATS[coatKey] ? coatKey : 'black';
+  CatRig.coat = safeCoat;
+  CatClips.animal = CatRig.COATS[safeCoat]?.animal || 'cat';
+  return safeCoat;
+}
+
+/** Evaluates a clip pose for a specific species/coat without clobbering global `CatClips.animal`. */
+export function getClipPose(
+  clipName: CatClipName,
+  phase: number,
+  yaw = 0,
+  speciesOrCoat?: string
+): CatPoseData {
+  const prevAnimal = CatClips.animal;
+  CatClips.animal = getAnimalNameForCoat(speciesOrCoat);
+  try {
+    return CatClips.clips[clipName].pose(phase, yaw);
+  } finally {
+    CatClips.animal = prevAnimal;
+  }
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -395,12 +539,17 @@ export function resolveCoatKey(species: string | undefined, custom?: CustomColor
   const meta = getCoatMeta(species);
   if (meta.kind === 'rig3d' || !custom || !custom.enabled) return meta.coatKey;
 
+  const baseSpec = CatRig.COATS[meta.coatKey] ?? meta.spec;
+  const baseAnimal = baseSpec.animal || 'cat';
   const isDark = luminance(custom.primary) < 0.25;
-  const hasStripe = custom.secondary.toLowerCase() !== custom.primary.toLowerCase();
+  const hasStripe =
+    baseAnimal === 'cat' && custom.secondary.toLowerCase() !== custom.primary.toLowerCase();
   const [sr, sg, sb] = hexToRgb(darkenHex(custom.primary, 0.72));
 
   CatRig.COATS.custom = {
+    ...baseSpec,
     label: 'Custom coat',
+    animal: baseAnimal,
     fur: custom.primary,
     rim: isDark ? '#444444' : darkenHex(custom.primary, 0.65),
     eye: isDark ? custom.eye : '#FFFDF6',
@@ -412,6 +561,7 @@ export function resolveCoatKey(species: string | undefined, custom?: CustomColor
     ],
     stripe: hasStripe ? custom.secondary : null,
     mouth: custom.accent || '#A32A38',
+    ...(baseAnimal !== 'cat' ? { ear: darkenHex(custom.primary, 0.62), tan: custom.secondary } : {}),
   };
   return 'custom';
 }
@@ -430,7 +580,8 @@ export interface PetDrawOptions extends Rig3DDrawOptions {
  * Unified 3D pet renderer:
  * - For `rig3d` 3D skeletal models (Maliketh the Black Blade + user/AI imported 3D `.zip` / `.obj` / `.glb` pets):
  *   renders via the true 3D cel-shaded skeletal renderer (`drawRig3DAnimal`).
- * - For built-in 3D cats and custom coat packs: renders via `CatRig.draw`.
+ * - For built-in 3D multi-species rigs (cats, dogs, pug, dachshund, golden retriever, hamster, rabbit)
+ *   and custom coat packs: renders via `CatRig.draw`.
  */
 export function drawPet(
   ctx: CanvasRenderingContext2D,
@@ -472,7 +623,9 @@ export function drawPet(
 }
 
 /**
- * Renders a circular live-3D close-up portrait avatar of any built-in or imported 3D pet.
+ * Renders a circular live-3D close-up portrait avatar of any built-in or imported 3D pet,
+ * using each animal's exact upstream `badge` framing coordinates so tall rabbit ears,
+ * round hamster cheeks, and canine muzzles all sit cleanly inside the circular frame.
  */
 export function renderCoatAvatar(
   ctx: CanvasRenderingContext2D,
@@ -486,7 +639,7 @@ export function renderCoatAvatar(
       size,
       rigPack.pack.manifest.rig3d,
       rigPack.meshes,
-      CatClips.clips.sit.pose(0.08),
+      getClipPose('sit', 0.08, 0, 'cat'),
       (p) => CatRig.solve(p)
     );
     return;
@@ -498,11 +651,17 @@ export function renderCoatAvatar(
       size,
       MALIKETH_3D_MODEL,
       new Map(),
-      CatClips.clips.sit.pose(0.08),
+      getClipPose('sit', 0.08, 0, 'cat'),
       (p) => CatRig.solve(p)
     );
     return;
   }
+
+  const safeCoat = CatRig.COATS[coatKey] ? coatKey : resolveCoatKey(coatKey);
+  const resolvedCoat = CatRig.COATS[safeCoat] ? safeCoat : 'black';
+  const animal = CatRig.COATS[resolvedCoat]?.animal || 'cat';
+  const badge = CatRig.ANIMALS[animal]?.badge ?? [25, 61, 0.66];
+  const k = size / 44;
 
   ctx.clearRect(0, 0, size, size);
   ctx.save();
@@ -510,16 +669,15 @@ export function renderCoatAvatar(
   ctx.arc(size * 0.5, size * 0.5, size * 0.48, 0, Math.PI * 2);
   ctx.clip();
 
-  const pose = CatClips.clips.sit.pose(0.08);
-  pose.root.yaw = -0.34;
-  pose.head.yaw = 0.12;
-  pose.head.pitch = -0.04;
+  const yaw = -Math.PI / 4;
+  const pose = getClipPose('sit', 0, yaw, resolvedCoat);
+  pose.root.yaw += yaw;
 
   CatRig.draw(ctx, pose, {
-    x: size * 0.49,
-    y: size * 1.46,
-    scale: size * 0.0148,
-    coat: CatRig.COATS[coatKey] ? coatKey : 'black',
+    x: badge[0] * k,
+    y: badge[1] * k,
+    scale: badge[2] * k,
+    coat: resolvedCoat,
     shadow: false,
     fx: false,
     outline: true,

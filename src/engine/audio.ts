@@ -1,28 +1,25 @@
 import soundBank from './catcursor/sounds.json';
 
-export type SoundClipName =
-  | 'meow1'
-  | 'meow2'
-  | 'meow3'
-  | 'meow4'
-  | 'mew1'
-  | 'mew2'
-  | 'pat'
-  | 'pats'
-  | 'rub'
-  | 'drop'
-  | 'fall'
-  | 'roll'
-  | 'purr'
-  | 'sleep';
+export type SoundClipName = keyof typeof soundBank.clips;
 
-export type LoopClipName = 'roll' | 'purr' | 'sleep';
+export type LoopClipName = keyof typeof soundBank.loops;
+
+export type VoiceProfileName = keyof typeof soundBank.voices;
+
+export interface VoiceProfile {
+  loud: SoundClipName[];
+  soft: SoundClipName[];
+  happy: LoopClipName;
+  sleep: LoopClipName;
+  wait?: number;
+  again?: number;
+}
+
+export type CustomAudioPresetName = VoiceProfileName | 'wolf' | 'dragon';
 
 export const SOUND_CLIPS = soundBank.clips as Record<SoundClipName, string>;
 export const SOUND_LOOPS = soundBank.loops as Record<LoopClipName, [number, number]>;
-
-const LOUD_MEOWS: SoundClipName[] = ['meow1', 'meow2', 'meow3', 'meow4'];
-const SOFT_MEWS: SoundClipName[] = ['mew1', 'mew2'];
+export const SOUND_VOICES = soundBank.voices as Record<VoiceProfileName, VoiceProfile>;
 
 const COAT_PITCH: Record<string, number> = {
   black: 1.06,
@@ -30,9 +27,49 @@ const COAT_PITCH: Record<string, number> = {
   silver: 1.02,
   blue: 0.94,
   cream: 1.08,
-  mocha: 0.90,
+  mocha: 0.9,
   ivory: 1.12,
+  dog: 1.0,
+  pug: 1.0,
+  dachshund: 1.0,
+  golden: 1.0,
+  hamster: 1.0,
+  rabbit: 1.0,
+  fox: 1.0,
+  redpanda: 1.0,
+  crab: 1.0,
   custom: 1.0,
+};
+
+const COAT_TO_VOICE: Record<string, VoiceProfileName> = {
+  black: 'cat',
+  'black-cat': 'cat',
+  orange: 'cat',
+  'orange-cat': 'cat',
+  silver: 'cat',
+  'silver-cat': 'cat',
+  blue: 'cat',
+  'blue-cat': 'cat',
+  cream: 'cat',
+  'cream-cat': 'cat',
+  mocha: 'cat',
+  'mocha-cat': 'cat',
+  ivory: 'cat',
+  'ivory-cat': 'cat',
+  dog: 'dog',
+  'brown-dog': 'dog',
+  pug: 'pug',
+  dachshund: 'dachshund',
+  golden: 'golden',
+  'golden-retriever': 'golden',
+  hamster: 'hamster',
+  'golden-hamster': 'hamster',
+  rabbit: 'rabbit',
+  'grey-rabbit': 'rabbit',
+  fox: 'fox',
+  redpanda: 'redpanda',
+  'red-panda': 'redpanda',
+  crab: 'crab',
 };
 
 interface ActiveLoop {
@@ -67,14 +104,21 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
+function isVoiceProfileName(v: string): v is VoiceProfileName {
+  return v in SOUND_VOICES;
+}
+
 /**
- * Sample-based Web Audio engine matching cat-cursor-xi.vercel.app 1:1:
- * - Lazy AudioContext creation & decoding of all 14 cat MP3 samples on first user gesture
- * - Exact coat pitch multipliers (black: 1.06x, orange: 0.88x) & random pitch jitter
- * - Exact non-repeating loud meow cycling (0.7s gap) & soft mew (0.35s gap)
+ * Multi-animal sample-based Web Audio engine matching cat-cursor-xi.vercel.app 1:1:
+ * - Lazy AudioContext creation & decoding of all 65 real MP3 samples across 10 animal voice banks
+ *   (cat, dog, pug, dachshund, golden, hamster, rabbit + fox, redpanda, crab voice banks)
+ * - Exact coat pitch multipliers (black: 1.06x, orange: 0.88x, non-cat animals: 1.0x) & random pitch jitter
+ * - Exact non-repeating loud vocalization cycling (0.7s gap), soft vocalization (0.35s gap),
+ *   optional pre-delay (`wait`, e.g. rabbit thump 0.1s), and cute double-call follow-up (`again` @ 0.8 gain)
  * - Exact paw pat / double-paw pats (vary 0.16), stretch rub / drop, spinFall fall (vary 0)
- * - Exact seamless loop regions for roll, purr, and 14-second sleep breathing with fade-in/out
- * - Automatic fade-out & suspend on document.hidden or mute toggle
+ * - Exact seamless loop regions for roll and every animal's happy (purr/pant/nibble/munch/foxchatter/bamboo/bubbles)
+ *   and 14-second sleep breathing (sleep/dogsleep/hamsleep/rabbitsleep/tide) loops
+ * - Automatic fade-out & suspend on document.hidden, mute toggle, or pet switching
  */
 export class PetAudio {
   private ctx: AudioContext | null = null;
@@ -85,12 +129,14 @@ export class PetAudio {
   private lastPlayedAt = new Map<string, number>();
   private loops = new Map<LoopClipName, ActiveLoop>();
   private fallSource: AudioBufferSourceNode | null = null;
-  private lastLoudIdx = -1;
+  private lastLoudIdx = 0;
   private sleepEnteredAt = 0;
   private gesturesBound = false;
+  private activeVoiceKey: VoiceProfileName = 'cat';
+  private pendingTimers = new Set<ReturnType<typeof setTimeout>>();
   private customBuffers = new Map<string, Map<SoundClipName, AudioBuffer>>();
   private customRawAudio = new Map<string, Partial<Record<SoundClipName, Uint8Array>>>();
-  private customPresets = new Map<string, { preset: 'cat' | 'dog' | 'wolf'; pitch: number }>();
+  private customPresets = new Map<string, { preset: CustomAudioPresetName; pitch: number }>();
 
   constructor() {
     this.bindLifecycle();
@@ -100,17 +146,15 @@ export class PetAudio {
   registerCustomAudio(
     animalId: string,
     opts: {
-      preset?: 'cat' | 'dog' | 'wolf' | 'fox' | 'dragon';
+      preset?: CustomAudioPresetName;
       voicePitch?: number;
       clips?: Partial<Record<SoundClipName, Uint8Array>>;
     }
   ): void {
-    const rawPreset = opts.preset ?? 'cat';
-    const mappedPreset: 'cat' | 'dog' | 'wolf' =
-      rawPreset === 'dragon' ? 'wolf' : rawPreset === 'fox' ? 'dog' : rawPreset;
-    const defaultPitch = rawPreset === 'dragon' ? 0.62 : rawPreset === 'fox' ? 1.28 : 1.0;
+    const rawPreset: CustomAudioPresetName = opts.preset ?? 'cat';
+    const defaultPitch = rawPreset === 'dragon' ? 0.62 : 1.0;
     this.customPresets.set(animalId, {
-      preset: mappedPreset,
+      preset: rawPreset,
       pitch: opts.voicePitch ?? defaultPitch,
     });
     if (opts.clips && Object.keys(opts.clips).length > 0) {
@@ -128,6 +172,21 @@ export class PetAudio {
     this.customPresets.delete(animalId);
     this.customRawAudio.delete(animalId);
     this.customBuffers.delete(animalId);
+  }
+
+  private clearPendingTimers(): void {
+    for (const timer of this.pendingTimers) {
+      clearTimeout(timer);
+    }
+    this.pendingTimers.clear();
+  }
+
+  private scheduleTimer(fn: () => void, delayMs: number): void {
+    const timer = setTimeout(() => {
+      this.pendingTimers.delete(timer);
+      fn();
+    }, delayMs);
+    this.pendingTimers.add(timer);
   }
 
   private decodeCustomClipsFor(
@@ -205,7 +264,7 @@ export class PetAudio {
 
   /** Kept for config compatibility; master gain remains 1.0 matching original sound engine. */
   setVolume(_vol: number): void {
-    // Original #vol HUD adjusts loud/soft meow state without scaling master AudioContext gain.
+    // Original #vol HUD adjusts loud/soft vocalization state without scaling master AudioContext gain.
   }
 
   private wake(): void {
@@ -262,6 +321,33 @@ export class PetAudio {
     }
   }
 
+  /** Resolve the voice profile key for any built-in coat, species ID, or custom pack ID. */
+  resolveVoiceKey(coatKey = 'black'): VoiceProfileName {
+    const custom = this.customPresets.get(coatKey);
+    if (custom) {
+      if (isVoiceProfileName(custom.preset)) return custom.preset;
+      if (custom.preset === 'wolf' || custom.preset === 'dragon') return 'dog';
+    }
+    const direct = COAT_TO_VOICE[coatKey];
+    if (direct) return direct;
+    if (isVoiceProfileName(coatKey)) return coatKey;
+
+    const rig = (globalThis as unknown as {
+      CatRig?: { COATS?: Record<string, { animal?: string }>; ANIMALS?: Record<string, { kind?: string }> };
+    }).CatRig;
+    const coatAnimal = rig?.COATS?.[coatKey]?.animal;
+    if (coatAnimal) {
+      if (isVoiceProfileName(coatAnimal)) return coatAnimal;
+      const kind = rig?.ANIMALS?.[coatAnimal]?.kind;
+      if (kind && isVoiceProfileName(kind)) return kind;
+    }
+    return 'cat';
+  }
+
+  getVoiceProfile(coatKey = 'black'): VoiceProfile {
+    return SOUND_VOICES[this.resolveVoiceKey(coatKey)] ?? SOUND_VOICES.cat;
+  }
+
   private coatRate(coatKey: string): number {
     const custom = this.customPresets.get(coatKey);
     if (custom) return custom.pitch;
@@ -310,8 +396,8 @@ export class PetAudio {
     return src;
   }
 
-  /** Synthesized playful-yet-noble wolf/dog bark & howl for wolf/dog custom pets. */
-  private synthWolfVoice(loud: number, pitch: number, isWolf: boolean): boolean {
+  /** Synthesized playful-yet-noble wolf/dragon howl for `wolf` / `dragon` custom 3D packs (e.g. Maliketh). */
+  private synthWolfVoice(loud: number, pitch: number): boolean {
     if (!this.enabled || !this.ctx || !this.masterGain || this.ctx.state !== 'running') {
       return false;
     }
@@ -327,14 +413,13 @@ export class PetAudio {
     const gain = this.ctx.createGain();
 
     const jitter = 1 + (Math.random() - 0.5) * 0.08;
-    const baseF = (isWolf ? 175 : 225) * pitch * jitter;
-    const dur = loud > 0.5 ? (isWolf ? 0.44 : 0.24) : 0.16;
+    const baseF = 175 * pitch * jitter;
+    const dur = loud > 0.5 ? 0.44 : 0.16;
 
     osc.type = 'sawtooth';
     sub.type = 'triangle';
 
-    if (loud > 0.5 && isWolf) {
-      // Adorable mini-wolf AWOO! contour
+    if (loud > 0.5) {
       osc.frequency.setValueAtTime(baseF * 0.92, now);
       osc.frequency.exponentialRampToValueAtTime(baseF * 1.65, now + 0.14);
       osc.frequency.exponentialRampToValueAtTime(baseF * 1.15, now + dur);
@@ -342,7 +427,6 @@ export class PetAudio {
       sub.frequency.exponentialRampToValueAtTime(baseF * 0.82, now + 0.14);
       sub.frequency.exponentialRampToValueAtTime(baseF * 0.58, now + dur);
     } else {
-      // Crisp cute WOOF! bark envelope
       osc.frequency.setValueAtTime(baseF * 1.4, now);
       osc.frequency.exponentialRampToValueAtTime(baseF * 0.72, now + dur);
       sub.frequency.setValueAtTime(baseF * 0.7, now);
@@ -425,6 +509,7 @@ export class PetAudio {
   }
 
   private silenceAll(outSec = 0.05): void {
+    this.clearPendingTimers();
     for (const name of [...this.loops.keys()]) {
       this.setLoop(name, false, { out: outSec });
     }
@@ -438,10 +523,21 @@ export class PetAudio {
     }
   }
 
-  /** Fade out coat-pitched loops smoothly when switching cat coats. */
-  swapCoat(): void {
-    this.setLoop('purr', false, { out: 0.15 });
-    this.setLoop('sleep', false, { out: 0.15 });
+  /** Fade out previous animal's happy/sleep loops smoothly when switching pets or coats. */
+  swapCoat(nextCoatKey?: string): void {
+    this.clearPendingTimers();
+    const keepVoice = nextCoatKey ? this.getVoiceProfile(nextCoatKey) : null;
+    if (nextCoatKey) {
+      this.activeVoiceKey = this.resolveVoiceKey(nextCoatKey);
+    }
+    for (const voice of Object.values(SOUND_VOICES)) {
+      if (!keepVoice || voice.happy !== keepVoice.happy) {
+        this.setLoop(voice.happy, false, { out: 0.15 });
+      }
+      if (!keepVoice || voice.sleep !== keepVoice.sleep) {
+        this.setLoop(voice.sleep, false, { out: 0.15 });
+      }
+    }
   }
 
   /** Left/Right (`pat`) or Middle (`pats`) paw impact sound with ±8% pitch jitter. */
@@ -449,12 +545,11 @@ export class PetAudio {
     this.playOneShot(side === 'both' ? 'pats' : 'pat', { vary: 0.16 }, animalKey);
   }
 
-  /** Loud meow (`meow1`–`meow4`, 0.7s cooldown) vs soft mew (`mew1`–`mew2`, 0.35s cooldown). */
-  meow(loud: number, coatKey = 'black'): void {
+  private triggerVoiceNow(loud: number, coatKey: string, voiceKey: VoiceProfileName): void {
     const customMap = this.customBuffers.get(coatKey);
     const customPreset = this.customPresets.get(coatKey);
 
-    // If the custom pack supplied its own meow/bark audio sample, play it directly
+    // Custom uploaded audio clip inside a user `.zip` takes top priority
     if (customMap && (customMap.has('meow1') || customMap.has('mew1'))) {
       const target: SoundClipName = loud > 0.5 && customMap.has('meow1') ? 'meow1' : 'mew1';
       this.playOneShot(
@@ -465,36 +560,58 @@ export class PetAudio {
       return;
     }
 
-    // Use synthesized wolf/dog voice when preset is wolf/dog
-    if (customPreset && (customPreset.preset === 'wolf' || customPreset.preset === 'dog')) {
-      if (this.synthWolfVoice(loud, customPreset.pitch, customPreset.preset === 'wolf')) {
+    // Synthesized howl for `wolf` / `dragon` custom 3D packs (e.g. Maliketh)
+    if (customPreset && (customPreset.preset === 'wolf' || customPreset.preset === 'dragon')) {
+      if (this.synthWolfVoice(loud, customPreset.pitch)) {
         return;
       }
     }
 
+    const voice = SOUND_VOICES[voiceKey] ?? SOUND_VOICES.cat;
+    const loudList = voice.loud;
     const rate = this.coatRate(coatKey);
+    let pick: SoundClipName;
     if (loud > 0.5) {
-      const next =
-        this.lastLoudIdx < 0
-          ? Math.floor(Math.random() * LOUD_MEOWS.length)
-          : (this.lastLoudIdx + 1 + Math.floor(Math.random() * 2)) % LOUD_MEOWS.length;
-      this.lastLoudIdx = next;
-      this.playOneShot(LOUD_MEOWS[next], {
-        rate,
-        vary: 0.1,
-        gap: 0.7,
-        group: 'meow',
-        gain: 1,
-      });
+      this.lastLoudIdx = (this.lastLoudIdx + 1 + Math.floor(Math.random() * 2)) % loudList.length;
+      pick = loudList[this.lastLoudIdx];
     } else {
-      const pick = SOFT_MEWS[Math.floor(Math.random() * SOFT_MEWS.length)];
-      this.playOneShot(pick, {
-        rate,
-        vary: 0.1,
-        gap: 0.35,
-        group: 'meow',
-        gain: 1,
-      });
+      pick = voice.soft[Math.floor(Math.random() * voice.soft.length)];
+    }
+
+    const played = this.playOneShot(pick, {
+      rate,
+      vary: 0.1,
+      gap: loud > 0.5 ? 0.7 : 0.35,
+      group: 'meow',
+      gain: 1,
+    });
+
+    if (!played || !voice.again || loud <= 0.5) return;
+
+    const followUp = loudList[(this.lastLoudIdx + 1) % loudList.length];
+    this.scheduleTimer(() => {
+      if (this.enabled && this.activeVoiceKey === voiceKey) {
+        this.playOneShot(followUp, { rate, gain: 0.8 });
+      }
+    }, voice.again * 1000);
+  }
+
+  /**
+   * Animal-aware vocalization (meow / bark / arf / ruff / wuf / squeak / thump / yip / huff / clack),
+   * including exact upstream `wait` delay (rabbit/crab) and `again` follow-up call timing.
+   */
+  meow(loud: number, coatKey = 'black'): void {
+    const voiceKey = this.resolveVoiceKey(coatKey);
+    this.activeVoiceKey = voiceKey;
+    const voice = SOUND_VOICES[voiceKey] ?? SOUND_VOICES.cat;
+    if (voice.wait) {
+      this.scheduleTimer(() => {
+        if (this.enabled && this.activeVoiceKey === voiceKey) {
+          this.triggerVoiceNow(loud, coatKey, voiceKey);
+        }
+      }, voice.wait * 1000);
+    } else {
+      this.triggerVoiceNow(loud, coatKey, voiceKey);
     }
   }
 
@@ -524,22 +641,34 @@ export class PetAudio {
     }
   }
 
-  /** Per-frame continuous loop controller for `purr360`, `roll`, and 14s `sleep`. */
+  /** Per-frame continuous loop controller for `purr360`, `roll`, and 14s `sleep` across all animals. */
   frame(state: string, coatKey = 'black'): void {
+    const voiceKey = this.resolveVoiceKey(coatKey);
+    this.activeVoiceKey = voiceKey;
+    const voice = SOUND_VOICES[voiceKey] ?? SOUND_VOICES.cat;
+
     if (!this.enabled || !state) {
-      this.setLoop('purr', false, { out: 0.2 });
-      this.setLoop('roll', false, { out: 0.12 });
-      this.setLoop('sleep', false, { out: 0.4 });
+      for (const name of [...this.loops.keys()]) {
+        const out = name === 'roll' ? 0.12 : name === voice.sleep ? 0.4 : 0.2;
+        this.setLoop(name, false, { out });
+      }
       return;
+    }
+
+    // Ensure loops from previously active animals are stopped cleanly
+    for (const activeName of [...this.loops.keys()]) {
+      if (activeName !== 'roll' && activeName !== voice.happy && activeName !== voice.sleep) {
+        this.setLoop(activeName, false, { out: 0.15 });
+      }
     }
 
     const rate = this.coatRate(coatKey);
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
-    this.setLoop('purr', state === 'purr360', { rate, fade: 0.35, out: 0.6 }, coatKey);
+    this.setLoop(voice.happy, state === 'purr360', { rate, fade: 0.35, out: 0.6 }, coatKey);
     this.setLoop('roll', state === 'roll', { rate: 1, fade: 0.08, out: 0.12 }, coatKey);
     this.setLoop(
-      'sleep',
+      voice.sleep,
       state === 'sleep' && nowMs - this.sleepEnteredAt < 14000,
       { rate, fade: 1.2, out: 1.6 },
       coatKey

@@ -4,7 +4,9 @@ import {
   CatPose,
   CatRig,
   drawPet,
+  getAnimalNameForCoat,
   isRig3DAnimal,
+  syncActiveAnimal,
   type CatClipName,
   type CatControllerInstance,
   type CatFrame,
@@ -412,7 +414,8 @@ export function drawPetWithProfileFix(
   }
 ): void {
   const isCustomRig3d = isRig3DAnimal(opts.species);
-  if (isCustomRig3d) {
+  const isCatAnimal = !isCustomRig3d && getAnimalNameForCoat(opts.coatKey) === 'cat';
+  if (!isCatAnimal) {
     drawPet(ctx, pose, {
       x: opts.x,
       y: opts.y,
@@ -431,7 +434,7 @@ export function drawPetWithProfileFix(
   }
 
   let drawPose = pose;
-  const skull = CatRig.DIM.skull as number[];
+  const skull = CatRig.ANIMALS.cat.dim.skull as number[];
   const yaw = pose.root.yaw + pose.head.yaw;
   const s = Math.sin(yaw);
   const side = s * s;
@@ -1701,6 +1704,8 @@ export class OverlayChoreography {
       useExternalSleepMarks = false,
       opacity = 1,
     } = input;
+
+    syncActiveAnimal(species, customColors);
 
     const anchorCanvasX = input.anchorCanvasX ?? screenX;
     const anchorCanvasY = input.anchorCanvasY ?? screenY;

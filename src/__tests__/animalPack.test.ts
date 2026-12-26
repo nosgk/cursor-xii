@@ -83,11 +83,17 @@ afterEach(() => {
 });
 
 describe('Open Custom 3D Animal ZIP Pack parser, 3D Maliketh, & OBJ/GLB loaders', () => {
-  it('registers all 8 built-in 3D pets synchronously including 3D Maliketh', () => {
-    expect(BUILTIN_PET_ORDER).toHaveLength(8);
+  it('registers all 14 built-in 3D pets synchronously including extracted animals and 3D Maliketh', () => {
+    expect(BUILTIN_PET_ORDER).toHaveLength(14);
+    expect(BUILTIN_PET_ORDER).toContain('brown-dog');
+    expect(BUILTIN_PET_ORDER).toContain('pug');
+    expect(BUILTIN_PET_ORDER).toContain('dachshund');
+    expect(BUILTIN_PET_ORDER).toContain('golden-retriever');
+    expect(BUILTIN_PET_ORDER).toContain('hamster');
+    expect(BUILTIN_PET_ORDER).toContain('rabbit');
     expect(BUILTIN_PET_ORDER).toContain(MALIKETH_SPECIES_ID);
     const order = getAllSpeciesOrder();
-    expect(order.slice(0, 8)).toEqual(BUILTIN_PET_ORDER);
+    expect(order.slice(0, 14)).toEqual(BUILTIN_PET_ORDER);
     const loadedMaliketh = animalRegistry.get(MALIKETH_SPECIES_ID);
     expect(loadedMaliketh).toBeDefined();
     expect(loadedMaliketh?.pack.manifest.kind).toBe('rig3d');

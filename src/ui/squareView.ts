@@ -3,12 +3,21 @@ import {
   CatClips,
   drawPet,
   getAllSpeciesOrder,
+  getAnimalFamily,
+  getAnimalScale,
+  getClipPose,
   SHEET_CLIPS,
   getActiveCoatKey,
   getCoatMeta,
   type CatClipName,
 } from '../engine/catRuntime';
-import { getLocale, getLocalizedSpeciesShortName, onLocaleChange, t } from '../i18n';
+import {
+  getLocale,
+  getLocalizedClipLabel,
+  getLocalizedSpeciesShortName,
+  onLocaleChange,
+  t,
+} from '../i18n';
 import { DOCK_ACTIONS } from './playView';
 
 type SqTab = 'play' | 'sheet' | 'mechanism';
@@ -118,13 +127,14 @@ export class SquareView {
 
       this.contentEl.replaceChildren(grid);
     } else if (this.activeTab === 'sheet') {
+      const family = getAnimalFamily(cfg?.species);
       const grid = document.createElement('div');
       grid.className = 'sq-clips-grid';
       for (const clip of SHEET_CLIPS) {
         const card = document.createElement('button');
         card.type = 'button';
         card.className = 'sq-clip-card';
-        const clipLabel = s.clips[clip.name] ?? clip.label;
+        const clipLabel = getLocalizedClipLabel(clip.name, family, locale);
         card.innerHTML = `<span>${clipLabel}</span><span style="font-weight:500;color:var(--text);font-size:12px">${sq.clipMeta(clip.frames, clip.duration)}</span>`;
         card.addEventListener('click', () => {
           this.mechClip = clip.name;
@@ -134,6 +144,7 @@ export class SquareView {
       }
       this.contentEl.replaceChildren(grid);
     } else {
+      const family = getAnimalFamily(cfg?.species);
       const wrap = document.createElement('div');
       wrap.style.display = 'flex';
       wrap.style.flexDirection = 'column';
@@ -177,7 +188,7 @@ export class SquareView {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = `pill-btn${c.name === this.mechClip ? ' active' : ''}`;
-        b.textContent = s.clips[c.name] ?? c.label;
+        b.textContent = getLocalizedClipLabel(c.name, family, locale);
         b.addEventListener('click', () => {
           this.mechClip = c.name;
           this.rebuild(cfg);
@@ -194,6 +205,7 @@ export class SquareView {
     this.time += dt;
     this.animAccum += dt;
     const coatKey = getActiveCoatKey(cfg);
+    const animalScale = getAnimalScale(cfg.species);
 
     if (this.activeTab === 'play') {
       if (this.animAccum < 1 / 20) return;
@@ -206,12 +218,12 @@ export class SquareView {
         ctx.clearRect(0, 0, cv.width, cv.height);
         const clipDef = CatClips.clips[act.clip];
         const phase = (this.time / Math.max(0.5, clipDef.duration)) % 1;
-        const pose = clipDef.pose(phase, act.yaw);
+        const pose = getClipPose(act.clip, phase, act.yaw, cfg.species);
         pose.root.yaw += act.yaw;
         drawPet(ctx, pose, {
           x: cv.width * 0.5,
           y: cv.height * act.yRatio,
-          scale: cv.height * act.scaleRatio,
+          scale: cv.height * act.scaleRatio * animalScale,
           species: cfg.species,
           customColors: cfg.customColors,
           coat: coatKey,
@@ -230,12 +242,12 @@ export class SquareView {
       ctx.clearRect(0, 0, this.mechCanvas.width, this.mechCanvas.height);
       const clipDef = CatClips.clips[this.mechClip];
       const phase = (this.time / Math.max(0.5, clipDef.duration)) % 1;
-      const pose = clipDef.pose(phase, this.mechYaw);
+      const pose = getClipPose(this.mechClip, phase, this.mechYaw, cfg.species);
       pose.root.yaw += this.mechYaw;
       drawPet(ctx, pose, {
         x: this.mechCanvas.width * 0.5,
         y: this.mechCanvas.height * 0.74,
-        scale: 2.35,
+        scale: 2.35 * animalScale,
         species: cfg.species,
         customColors: cfg.customColors,
         coat: coatKey,

@@ -18,7 +18,19 @@ import { MALIKETH_3D_MODEL } from './maliketh3dModel';
 import { AI_PET_CREATOR_PROMPT } from './aiPetPrompt';
 
 export type AnimalPackKind = 'rig3d' | 'coat';
-export type AnimalAudioPreset = 'cat' | 'wolf' | 'dog' | 'fox' | 'dragon';
+export type AnimalAudioPreset =
+  | 'cat'
+  | 'dog'
+  | 'pug'
+  | 'dachshund'
+  | 'golden'
+  | 'hamster'
+  | 'rabbit'
+  | 'fox'
+  | 'redpanda'
+  | 'crab'
+  | 'wolf'
+  | 'dragon';
 
 export interface AnimalPackAudioSpec {
   preset?: AnimalAudioPreset;
