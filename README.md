@@ -18,17 +18,18 @@
 - **系统托盘 & 全局快捷键**：Windows 11 托盘右键菜单一键切换角色/开关覆盖层/暂停/退出，支持全局 `Ctrl + Alt + P` 随时暂停与恢复，以及 `HKCU\...\Run` 开机自启。
 
 ### 2. 1:1 Play 游乐场 & Sprite Sheet 3D 骨骼检视器
-- **7 种全部可玩动物 + 自定义毛色工坊**：
-  1. 黑猫（`Black cat` — 琥珀金环眼）
-  2. 橘猫（`Orange striped cat` — 完整虎斑纹）
-  3. 棕狗（`Brown dog` — 动态垂耳 + 奶油腹毛）
-  4. 巴哥（`Pug` — 黑脸面具 + 卷尾巴）
-  5. 腊肠（`Dachshund` — 超长香肠背脊 + 棕黄眉毛与短腿）
-  6. 金丝熊（`Golden hamster` — 圆润体型 + 鼓腮白脸颊）
-  7. 灰兔（`Grey rabbit` — 超长兔耳 + 棉花糖圆尾 + 蹦跳步态）
+- **7 种内置 3D 骨骼猫咪 + 精选「艾尔登法环·黑剑大狗狗（玛利喀斯）」+ 自定义 `.zip` 动物导入系统**：
+  - 内置 7 种 3D SDF 骨骼猫咪与自定义毛色工坊（黑猫 / 橘猫 / 银渐层 / 俄蓝 / 奶油 / 摩卡 / 雪猫）。
+  - **精选宠物「黑剑大狗狗 · 玛利喀斯」（`public/animals/maliketh-black-blade.zip`）**：基于艾尔登法环「黑剑」玛利喀斯风格使用 Banana 3 制作多视角透明精灵（3/4 正面站姿、背面视角、四足行走、命定之死黑红奔跑、黑剑挥斩、死亡卢恩爪击、乖巧端坐、蜷缩打盹、团球翻滚、独立黑剑掉落道具与专属狼嚎音效）。
+- **开放自定义动物 `.zip` 接口**：
+  - 支持直接拖拽 `.zip` 到窗口、点击顶部 `+` 按钮、在 `#desktop` 面板导入/导出/下载模板，或通过开放 JS 接口调用：
+    - `await window.CursorXII.importAnimalZip(fileOrBytesOrUrl)`
+    - `window.CursorXII.parseAnimalZip(uint8Array)`
+    - `window.CursorXII.exportAnimalZip(id)` / `window.CursorXII.downloadTemplateZip()`
+    - `window.CursorXII.listAnimals()` / `selectAnimal(id)` / `removeAnimal(id)`
+  - 支持 `manifest.json` 完整配置与**零配置自动解析**（自动识别图片目录/文件名中的 8 方向与 16 动作、精灵表 `colsxrows` 切片、以及 `sounds/` 自定义音效），并支持 Windows 11 Tauri 控制中心与桌面覆盖层跨窗口持久同步。
 - **Play 游乐场（`#play`）**：可拖拽物理毛线球（Verlet 拖尾毛线）、拟真桌面文件 `meow.txt`（支持拖拽、右键菜单、打开窗口、重命名、压缩 `.zip`、复制、别名、7 色标签、移至废纸篓与恢复）、左侧浮出式音量滑条、底部 11 项实时动态动作栏。
 - **Sprite Sheet 检视器（`#sheet`）**：16 组完整 3D 骨骼动画片段、8 方向罗盘与刻度圆盘、逐帧播放/进度条、`0.25x / 0.5x / 1x` 倍速、`Show bones` 分色 3D 骨骼透视（琥珀脊柱 / 翠绿头耳 / 青蓝左肢 / 珊瑚粉右肢 / 薰衣草紫 12 节样条尾），以及下方 16 条完整可点击精灵带。
-- **纯程序化引擎**：零外部位图精灵、零外部音频文件，全部由 3D 投影骨骼 Canvas 管线与 Web Audio API 合成驱动。
 
 ---
 

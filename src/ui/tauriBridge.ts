@@ -1,5 +1,6 @@
 import { DEFAULT_PET_CONFIG, type GlobalInputEvent, type PetConfig } from '../engine/types';
 import { normalizeSpeciesId } from '../engine/catRuntime';
+import type { NativeAnimalBridge, StoredAnimalRecord } from '../engine/animalStore';
 
 const STORAGE_KEY = 'cursor-xii:config:v1';
 
@@ -11,7 +12,7 @@ function normalizeConfig(parsed: Partial<PetConfig>): PetConfig {
   return {
     ...DEFAULT_PET_CONFIG,
     ...parsed,
-    species: normalizeSpeciesId(parsed.species),
+    species: normalizeSpeciesId(parsed.species, true),
     pointerGap:
       typeof parsed.pointerGap === 'number' && Number.isFinite(parsed.pointerGap)
         ? parsed.pointerGap
@@ -120,4 +121,83 @@ export async function fetchOverlayBounds(): Promise<OverlayBounds | null> {
   } catch {
     return null;
   }
+}
+
+interface NativeAnimalPackDto {
+  id: string;
+  filename: string;
+  base64: string;
+  importedAt: number;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+/**
+ * Native Tauri bridge for persisting & syncing custom `.zip` animal packs
+ * across the Control Center (`main`) and Windows 11 Overlay (`overlay`) windows.
+ */
+export function createTauriAnimalBridge(): NativeAnimalBridge | null {
+  if (!isTauriEnv()) return null;
+  return {
+    async listPacks(): Promise<StoredAnimalRecord[]> {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const rows = await invoke<NativeAnimalPackDto[]>('list_animal_packs');
+        return rows.map((r) => ({
+          id: r.id,
+          filename: r.filename,
+          bytes: base64ToBytes(r.base64),
+          importedAt: r.importedAt,
+        }));
+      } catch {
+        return [];
+      }
+    },
+    async savePack(record: StoredAnimalRecord): Promise<void> {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        await invoke('import_animal_pack', {
+          id: record.id,
+          filename: record.filename,
+          base64: bytesToBase64(record.bytes),
+        });
+      } catch (err) {
+        console.warn('[tauriBridge] import_animal_pack failed:', err);
+      }
+    },
+    async deletePack(id: string): Promise<void> {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        await invoke('delete_animal_pack', { id });
+      } catch (err) {
+        console.warn('[tauriBridge] delete_animal_pack failed:', err);
+      }
+    },
+    async subscribe(onUpdate: () => void): Promise<() => void> {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        return await listen('pet://animals', () => {
+          onUpdate();
+        });
+      } catch {
+        return () => {};
+      }
+    },
+  };
 }

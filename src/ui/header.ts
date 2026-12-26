@@ -1,6 +1,7 @@
 import type { PetConfig, SpeciesId } from '../engine/types';
 import {
-  COAT_ORDER,
+  animalRegistry,
+  getAllSpeciesOrder,
   getCoatMeta,
   renderCoatAvatar,
   resolveCoatKey,
@@ -8,10 +9,12 @@ import {
 
 const SPEAKER_ON_SVG = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
 const SPEAKER_OFF_SVG = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`;
+const IMPORT_PLUS_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
 
 export interface HeaderCallbacks {
   onSelectSpecies: (species: SpeciesId) => void;
   onToggleSound: () => void;
+  onImportZipFile?: (file: File) => void;
 }
 
 export class HeaderController {
@@ -21,7 +24,10 @@ export class HeaderController {
   private buttons = new Map<SpeciesId, HTMLButtonElement>();
   private canvases = new Map<SpeciesId, HTMLCanvasElement>();
   private triggerCanvas: HTMLCanvasElement;
+  private fileInput: HTMLInputElement;
   private lastRenderKey = '';
+  private lastSpeciesListKey = '';
+  private lastConfig: PetConfig | null = null;
 
   constructor(private callbacks: HeaderCallbacks) {
     this.soundBtn = document.getElementById('sound') as HTMLButtonElement;
@@ -34,6 +40,19 @@ export class HeaderController {
     this.triggerCanvas.style.width = '38px';
     this.triggerCanvas.style.height = '38px';
     this.triggerBtn.appendChild(this.triggerCanvas);
+
+    this.fileInput = document.createElement('input');
+    this.fileInput.type = 'file';
+    this.fileInput.accept = '.zip,application/zip,application/x-zip-compressed';
+    this.fileInput.style.display = 'none';
+    document.body.appendChild(this.fileInput);
+    this.fileInput.addEventListener('change', () => {
+      const f = this.fileInput.files?.[0];
+      if (f && this.callbacks.onImportZipFile) {
+        this.callbacks.onImportZipFile(f);
+      }
+      this.fileInput.value = '';
+    });
 
     this.soundBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -55,15 +74,37 @@ export class HeaderController {
     });
 
     this.buildCoatButtons();
+
+    animalRegistry.onChange(() => {
+      this.lastSpeciesListKey = '';
+      this.lastRenderKey = '';
+      this.buildCoatButtons();
+      if (this.lastConfig) {
+        this.sync(this.lastConfig);
+      }
+    });
   }
 
   private buildCoatButtons(): void {
+    const order = getAllSpeciesOrder();
+    const listKey = order.join(',');
+    if (listKey === this.lastSpeciesListKey && this.buttons.size === order.length) return;
+    this.lastSpeciesListKey = listKey;
+
     this.catsEl.innerHTML = '';
-    for (const id of COAT_ORDER) {
+    this.buttons.clear();
+    this.canvases.clear();
+
+    for (const id of order) {
       const meta = getCoatMeta(id);
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'coat-btn';
+      if (meta.source === 'bundled') {
+        btn.classList.add('featured-pet');
+      } else if (meta.source === 'imported') {
+        btn.classList.add('custom-pet');
+      }
       btn.dataset.coat = id;
       btn.setAttribute('role', 'radio');
       btn.setAttribute('aria-label', meta.label);
@@ -85,14 +126,35 @@ export class HeaderController {
       this.canvases.set(id, cv);
       this.catsEl.appendChild(btn);
     }
+
+    if (this.callbacks.onImportZipFile) {
+      const addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.id = 'btn-import-animal-top';
+      addBtn.className = 'coat-btn coat-import-btn';
+      addBtn.title = '导入自定义动物 (.zip)';
+      addBtn.setAttribute('aria-label', '导入自定义动物压缩包 (.zip)');
+      addBtn.innerHTML = IMPORT_PLUS_SVG;
+      addBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.catsEl.classList.remove('open');
+        this.triggerBtn.setAttribute('aria-expanded', 'false');
+        this.fileInput.click();
+      });
+      this.catsEl.appendChild(addBtn);
+    }
   }
 
   sync(cfg: PetConfig): void {
+    this.lastConfig = cfg;
+    this.buildCoatButtons();
+
     this.soundBtn.setAttribute('aria-pressed', String(cfg.soundEnabled));
     this.soundBtn.title = cfg.soundEnabled ? 'Sound on' : 'Sound off';
     this.soundBtn.innerHTML = cfg.soundEnabled ? SPEAKER_ON_SVG : SPEAKER_OFF_SVG;
 
-    for (const id of COAT_ORDER) {
+    const order = getAllSpeciesOrder();
+    for (const id of order) {
       const btn = this.buttons.get(id);
       if (!btn) continue;
       const isActive = cfg.species === id;
@@ -100,11 +162,15 @@ export class HeaderController {
       btn.setAttribute('aria-checked', String(isActive));
     }
 
-    const renderKey = `${cfg.species}:${cfg.customColors.enabled}:${cfg.customColors.primary}:${cfg.customColors.secondary}:${cfg.customColors.eye}:${cfg.customColors.accent}`;
+    const customIdsKey = animalRegistry
+      .listLoaded()
+      .map((l) => `${l.pack.id}:${l.sprites.size}`)
+      .join('|');
+    const renderKey = `${cfg.species}:${cfg.customColors.enabled}:${cfg.customColors.primary}:${cfg.customColors.secondary}:${cfg.customColors.eye}:${cfg.customColors.accent}:${customIdsKey}`;
     if (renderKey === this.lastRenderKey) return;
     this.lastRenderKey = renderKey;
 
-    for (const id of COAT_ORDER) {
+    for (const id of order) {
       const cv = this.canvases.get(id);
       if (!cv) continue;
       const isActive = cfg.species === id;

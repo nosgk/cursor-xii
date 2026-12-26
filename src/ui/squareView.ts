@@ -1,8 +1,8 @@
 import type { ActionId, PetConfig } from '../engine/types';
 import {
   CatClips,
-  CatRig,
-  COAT_ORDER,
+  drawPet,
+  getAllSpeciesOrder,
   SHEET_CLIPS,
   getActiveCoatKey,
   getCoatMeta,
@@ -80,9 +80,10 @@ export class SquareView {
       swapBtn.id = 'swap';
       swapBtn.className = 'move-btn';
       swapBtn.style.height = '102px';
+      const order = getAllSpeciesOrder();
       const nextName = cfg
-        ? getCoatMeta(COAT_ORDER[(COAT_ORDER.indexOf(cfg.species) + 1) % COAT_ORDER.length]).shortName
-        : 'Next cat';
+        ? getCoatMeta(order[(order.indexOf(cfg.species) + 1) % order.length]).shortName
+        : 'Next pet';
       swapBtn.innerHTML = `<span style="background:var(--paper);padding:8px 12px;border-radius:999px;font-weight:700;color:var(--ink)">${nextName}</span>`;
       swapBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -177,13 +178,18 @@ export class SquareView {
         if (!ctx) continue;
         ctx.clearRect(0, 0, cv.width, cv.height);
         const clipDef = CatClips.clips[act.clip];
-        const pose = clipDef.pose((this.time / Math.max(0.5, clipDef.duration)) % 1, act.yaw);
+        const phase = (this.time / Math.max(0.5, clipDef.duration)) % 1;
+        const pose = clipDef.pose(phase, act.yaw);
         pose.root.yaw += act.yaw;
-        CatRig.draw(ctx, pose, {
+        drawPet(ctx, pose, {
           x: cv.width * 0.5,
           y: cv.height * act.yRatio,
           scale: cv.height * act.scaleRatio,
+          species: cfg.species,
+          customColors: cfg.customColors,
           coat: coatKey,
+          clip: act.clip,
+          phase,
           shadow: true,
           outline: true,
           rim: true,
@@ -196,13 +202,18 @@ export class SquareView {
       if (!ctx) return;
       ctx.clearRect(0, 0, this.mechCanvas.width, this.mechCanvas.height);
       const clipDef = CatClips.clips[this.mechClip];
-      const pose = clipDef.pose((this.time / Math.max(0.5, clipDef.duration)) % 1, this.mechYaw);
+      const phase = (this.time / Math.max(0.5, clipDef.duration)) % 1;
+      const pose = clipDef.pose(phase, this.mechYaw);
       pose.root.yaw += this.mechYaw;
-      CatRig.draw(ctx, pose, {
+      drawPet(ctx, pose, {
         x: this.mechCanvas.width * 0.5,
         y: this.mechCanvas.height * 0.74,
         scale: 2.35,
+        species: cfg.species,
+        customColors: cfg.customColors,
         coat: coatKey,
+        clip: this.mechClip,
+        phase,
         debug: this.mechBones,
         shadow: true,
         outline: true,

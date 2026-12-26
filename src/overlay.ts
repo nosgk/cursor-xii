@@ -1,9 +1,11 @@
 import type { GlobalInputEvent, PetConfig } from './engine/types';
 import {
+  animalRegistry,
   CatClips,
   CatController,
   CatPose,
   CatRig,
+  drawPet,
   getActiveCoatKey,
   type CatControllerInstance,
   type CatFrame,
@@ -11,6 +13,7 @@ import {
 } from './engine/catRuntime';
 import { PetAudio } from './engine/audio';
 import {
+  createTauriAnimalBridge,
   fetchNativeConfig,
   fetchOverlayBounds,
   loadLocalConfig,
@@ -55,6 +58,17 @@ let smoothGap = 0;
 let lastFrame: CatFrame | null = null;
 let cat: CatControllerInstance = createOverlayController(targetX, targetY);
 
+function syncCustomAudio(): void {
+  for (const loaded of animalRegistry.listLoaded()) {
+    const a = loaded.pack.manifest.audio;
+    audio.registerCustomAudio(loaded.pack.id, {
+      preset: a?.preset,
+      voicePitch: a?.voicePitch,
+      clips: loaded.audioFiles,
+    });
+  }
+}
+
 function createOverlayController(x: number, y: number, heading?: number): CatControllerInstance {
   const ctrl = CatController.create({
     x,
@@ -68,7 +82,7 @@ function createOverlayController(x: number, y: number, heading?: number): CatCon
 
   ctrl.on('hit', ({ side }) => {
     if (config.paused) return;
-    audio.paw(side);
+    audio.paw(side, getActiveCoatKey(config));
   });
   ctrl.on('meow', ({ loud }) => {
     if (config.paused) return;
@@ -76,7 +90,7 @@ function createOverlayController(x: number, y: number, heading?: number): CatCon
   });
   ctrl.on('state', ({ state, prev }) => {
     if (config.paused) return;
-    audio.onStateChange(state, prev);
+    audio.onStateChange(state, prev, getActiveCoatKey(config));
   });
 
   return ctrl;
@@ -199,7 +213,19 @@ function handleGlobalEvent(ev: GlobalInputEvent): void {
   }
 }
 
+animalRegistry.onChange(() => {
+  syncCustomAudio();
+});
+
+const nativeAnimals = createTauriAnimalBridge();
+if (nativeAnimals) {
+  animalRegistry.setNativeBridge(nativeAnimals);
+}
+
 void (async () => {
+  await animalRegistry.hydrate();
+  syncCustomAudio();
+
   const [nativeCfg, nativeBounds] = await Promise.all([
     fetchNativeConfig(),
     fetchOverlayBounds(),
@@ -332,11 +358,14 @@ function tick(now: number): void {
         ctx.restore();
       }
 
-      CatRig.draw(ctx, pose, {
+      drawPet(ctx, pose, {
         x: drawX,
         y: drawY,
         scale,
+        species: config.species,
+        customColors: config.customColors,
         coat: getActiveCoatKey(config),
+        clip: frame.state,
         shadow: true,
         outline: true,
         rim: true,

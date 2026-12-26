@@ -1,13 +1,17 @@
 import './styles/main.css';
 import type { ActionId, PetConfig, SpeciesId } from './engine/types';
 import {
+  animalRegistry,
   CatController,
   CatRig,
-  COAT_ORDER,
   controllerStateToAction,
+  drawPet,
   getActiveCoatKey,
+  getAllSpeciesOrder,
+  isBuiltInSpecies,
   type CatFrame,
 } from './engine/catRuntime';
+import { createCursorXIIPublicApi } from './engine/publicApi';
 import { PetAudio } from './engine/audio';
 import { RippleSystem } from './engine/ripples';
 import { YarnBall } from './engine/yarn';
@@ -18,6 +22,7 @@ import { SpriteSheetView } from './ui/sheetView';
 import { DesktopView } from './ui/desktopView';
 import { SquareView } from './ui/squareView';
 import {
+  createTauriAnimalBridge,
   fetchNativeConfig,
   loadLocalConfig,
   pushNativeConfig,
@@ -41,6 +46,36 @@ const catCanvas = document.getElementById('cat') as HTMLCanvasElement;
 const overCanvas = document.getElementById('over') as HTMLCanvasElement;
 const audio = new PetAudio();
 const ripples = new RippleSystem();
+
+function syncCustomAudioRegistry(): void {
+  for (const loaded of animalRegistry.listLoaded()) {
+    const a = loaded.pack.manifest.audio;
+    audio.registerCustomAudio(loaded.pack.id, {
+      preset: a?.preset,
+      voicePitch: a?.voicePitch,
+      clips: loaded.audioFiles,
+    });
+  }
+}
+
+let toastTimer = 0;
+function showToast(text: string, isError = false): void {
+  let el = document.getElementById('animal-toast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'animal-toast';
+    el.className = 'animal-toast';
+    el.setAttribute('role', 'status');
+    document.body.appendChild(el);
+  }
+  el.textContent = text;
+  el.classList.toggle('err', isError);
+  el.classList.add('show');
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    el?.classList.remove('show');
+  }, 4200);
+}
 
 const navPills = document.querySelectorAll<HTMLAnchorElement>('#main-nav .nav-pill');
 const viewEls: Record<AppView, HTMLElement> = {
@@ -120,7 +155,7 @@ let prevCatFloor = { x: initX, z: initY / SE };
 // Wire CatController events to PetAudio, Click Ripples, and Yarn Ball Batting!
 catCtrl.on('hit', ({ side, x, y }) => {
   if (config.paused) return;
-  audio.paw(side);
+  audio.paw(side, getActiveCoatKey(config));
 
   if (currentView === 'play') {
     const scale = getBaseLiveScale();
@@ -141,7 +176,7 @@ catCtrl.on('meow', ({ loud }) => {
 
 catCtrl.on('state', ({ state, prev }) => {
   if (config.paused) return;
-  audio.onStateChange(state, prev);
+  audio.onStateChange(state, prev, getActiveCoatKey(config));
 });
 
 function syncAudioSettings(): void {
@@ -250,6 +285,36 @@ function handleDockAction(action: ActionId): void {
   }
 }
 
+const publicApi = createCursorXIIPublicApi({
+  onSelectSpecies: (species: SpeciesId) => {
+    audio.swapCoat();
+    applyConfigPatch({ species });
+  },
+  onAfterRemove: (removedId: string) => {
+    audio.unregisterCustomAudio(removedId);
+    if (config.species === removedId) {
+      applyConfigPatch({ species: 'black-cat' });
+    }
+  },
+});
+
+async function handleImportZipFile(file: File) {
+  try {
+    const res = await publicApi.importAnimalZip(file, { select: true });
+    const r = res.report;
+    const modeLabel = r.mode === 'manifest' ? 'Manifest' : '自动解析';
+    const msg = `已导入「${res.name}」（${modeLabel}：${r.clipCount || 1} 动作 / ${r.viewCount || 1} 视图）`;
+    showToast(msg, false);
+    desktopView.setImportStatus(true, msg);
+    return { ok: true, message: msg, report: r };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '导入 .zip 动物包失败';
+    showToast(msg, true);
+    desktopView.setImportStatus(false, msg);
+    return { ok: false, message: msg };
+  }
+}
+
 const header = new HeaderController({
   onSelectSpecies: (species: SpeciesId) => {
     audio.swapCoat();
@@ -257,6 +322,9 @@ const header = new HeaderController({
   },
   onToggleSound: () => {
     applyConfigPatch({ soundEnabled: !config.soundEnabled });
+  },
+  onImportZipFile: (file) => {
+    void handleImportZipFile(file);
   },
 });
 
@@ -337,13 +405,27 @@ const desktopView = new DesktopView({
       applyConfigPatch({ paused: res }, false);
     }
   },
+  onImportZipFile: (file) => handleImportZipFile(file),
+  onExportAnimalZip: (id) => {
+    publicApi.downloadAnimalZip(id);
+  },
+  onDownloadTemplateZip: () => {
+    publicApi.downloadTemplateZip();
+  },
+  onRemoveAnimal: async (id) => {
+    const removed = await publicApi.removeAnimal(id);
+    if (removed) {
+      showToast('已移除自定义动物包', false);
+    }
+  },
 });
 
 const squareView = new SquareView({
   onAction: (action) => handleDockAction(action),
   onCycleSpecies: () => {
-    const idx = COAT_ORDER.indexOf(config.species);
-    const next = COAT_ORDER[(idx + 1) % COAT_ORDER.length];
+    const order = getAllSpeciesOrder();
+    const idx = order.indexOf(config.species);
+    const next = order[(idx + 1 + order.length) % order.length];
     applyConfigPatch({ species: next });
     squareView.rebuild(config);
   },
@@ -833,8 +915,80 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-// Sync with Tauri native backend if available
+// Global drag-and-drop `.zip` animal pack importer
+let globalDragDepth = 0;
+function setGlobalDropBanner(visible: boolean): void {
+  let overlay = document.getElementById('global-zip-drop');
+  if (!overlay && visible) {
+    overlay = document.createElement('div');
+    overlay.id = 'global-zip-drop';
+    overlay.className = 'global-zip-drop';
+    overlay.innerHTML = `<div class="global-zip-drop-box"><strong>松开导入自定义动物 .zip 压缩包</strong><span>自动解析多视角精灵、动作与自定义音效</span></div>`;
+    document.body.appendChild(overlay);
+  }
+  overlay?.classList.toggle('show', visible);
+}
+
+window.addEventListener('dragenter', (e) => {
+  if (e.dataTransfer?.types?.includes('Files')) {
+    globalDragDepth += 1;
+    setGlobalDropBanner(true);
+  }
+});
+
+window.addEventListener('dragover', (e) => {
+  if (e.dataTransfer?.types?.includes('Files')) {
+    e.preventDefault();
+  }
+});
+
+window.addEventListener('dragleave', () => {
+  globalDragDepth = Math.max(0, globalDragDepth - 1);
+  if (globalDragDepth === 0) setGlobalDropBanner(false);
+});
+
+window.addEventListener('drop', (e) => {
+  globalDragDepth = 0;
+  setGlobalDropBanner(false);
+  const files = e.dataTransfer?.files;
+  if (!files || files.length === 0) return;
+  const zipFile = [...files].find((f) => /\.zip$/i.test(f.name) || f.type.includes('zip')) ?? files[0];
+  if (zipFile) {
+    e.preventDefault();
+    void handleImportZipFile(zipFile);
+  }
+});
+
+// Sync custom animal packs (bundled Maliketh + IndexedDB + Tauri disk) & native config
+animalRegistry.onChange(() => {
+  syncCustomAudioRegistry();
+  header.sync(config);
+  sheetView.markDirty();
+  if (currentView === 'desktop') {
+    desktopView.sync(config);
+  } else if (currentView === 'square') {
+    squareView.rebuild(config);
+  }
+});
+
+const nativeAnimalBridge = createTauriAnimalBridge();
+if (nativeAnimalBridge) {
+  animalRegistry.setNativeBridge(nativeAnimalBridge);
+}
+
 void (async () => {
+  await animalRegistry.hydrate();
+  syncCustomAudioRegistry();
+
+  // Optional URL param ?pet=<id> to open directly with a chosen animal (e.g. maliketh-black-blade)
+  const urlPet = new URLSearchParams(window.location.search).get('pet');
+  if (urlPet && (isBuiltInSpecies(urlPet) || animalRegistry.has(urlPet))) {
+    config = { ...config, species: urlPet };
+  } else if (!isBuiltInSpecies(config.species) && !animalRegistry.has(config.species)) {
+    config = { ...config, species: 'black-cat' };
+  }
+  onConfigUpdated(false);
+
   const nativeCfg = await fetchNativeConfig();
   if (nativeCfg) {
     config = nativeCfg;
@@ -1056,11 +1210,14 @@ function tick(now: number): void {
       }
 
       const drawCat = (ctx: CanvasRenderingContext2D) => {
-        CatRig.draw(ctx, lastCatFrame!.pose, {
+        drawPet(ctx, lastCatFrame!.pose, {
           x: lastCatFrame!.x,
           y: lastCatFrame!.y,
           scale: lastCatFrame!.scale,
+          species: config.species,
+          customColors: config.customColors,
           coat: coatKey,
+          clip: lastCatFrame!.state,
           shadow: true,
           outline: true,
           rim: true,

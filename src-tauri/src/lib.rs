@@ -1,8 +1,10 @@
+pub mod animals;
 pub mod config;
 pub mod events;
 pub mod tray;
 pub mod win32;
 
+use animals::StoredAnimalPackDto;
 use config::{load_config, save_config, PetConfig};
 use events::OverlayBounds;
 use std::sync::Mutex;
@@ -72,6 +74,25 @@ fn get_overlay_bounds(state: tauri::State<AppState>) -> OverlayBounds {
     *state.overlay_bounds.lock().unwrap()
 }
 
+#[tauri::command]
+fn list_animal_packs() -> Vec<StoredAnimalPackDto> {
+    animals::list_animal_packs()
+}
+
+#[tauri::command]
+fn import_animal_pack(app: AppHandle, id: String, filename: String, base64: String) -> Result<String, String> {
+    let saved = animals::save_animal_pack(&id, &filename, &base64)?;
+    let _ = app.emit("pet://animals", saved.clone());
+    Ok(saved)
+}
+
+#[tauri::command]
+fn delete_animal_pack(app: AppHandle, id: String) -> Result<(), String> {
+    animals::delete_animal_pack(&id)?;
+    let _ = app.emit("pet://animals", id);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Safety net: always restore Windows system cursors even on unexpected panic
@@ -106,6 +127,9 @@ pub fn run() {
             update_config,
             toggle_pause,
             get_overlay_bounds,
+            list_animal_packs,
+            import_animal_pack,
+            delete_animal_pack,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

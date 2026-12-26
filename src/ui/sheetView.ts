@@ -1,7 +1,9 @@
 import type { PetConfig } from '../engine/types';
 import {
+  animalRegistry,
   CatClips,
   CatRig,
+  drawPet,
   SHEET_CLIPS,
   SHEET_CLIP_MAP,
   getActiveCoatKey,
@@ -282,7 +284,9 @@ export class SpriteSheetView {
       this.syncActiveStripFrame();
     }
 
-    const spKey = `${cfg.species}:${JSON.stringify(cfg.customColors)}:${this.showBones}:${this.yaw.toFixed(2)}`;
+    const loadedPack = animalRegistry.get(cfg.species);
+    const packStamp = loadedPack ? `${loadedPack.pack.id}:${loadedPack.sprites.size}` : '';
+    const spKey = `${cfg.species}:${packStamp}:${JSON.stringify(cfg.customColors)}:${this.showBones}:${this.yaw.toFixed(2)}`;
     if (spKey !== this.lastSpeciesKey) {
       this.lastSpeciesKey = spKey;
       this.markDirty();
@@ -349,11 +353,15 @@ export class SpriteSheetView {
     pose.root.yaw += this.yaw;
 
     const stageScale = Math.min(cv.width, cv.height) * 0.0053;
-    CatRig.draw(ctx, pose, {
+    drawPet(ctx, pose, {
       x: cx,
       y: floorY - dialRy * 0.02,
       scale: stageScale,
+      species: cfg.species,
+      customColors: cfg.customColors,
       coat: coatKey,
+      clip: this.clip,
+      phase,
       debug: this.showBones,
       shadow: true,
       outline: true,
@@ -383,11 +391,15 @@ export class SpriteSheetView {
         const pose = clipDef.pose(phase, this.yaw);
         pose.root.yaw += this.yaw;
 
-        CatRig.draw(ctx, pose, {
+        drawPet(ctx, pose, {
           x: cv.width * 0.5,
           y: cv.height * 0.80,
           scale: cv.width * 0.0074,
+          species: cfg.species,
+          customColors: cfg.customColors,
           coat: coatKey,
+          clip: meta.name,
+          phase,
           debug: this.showBones,
           shadow: true,
           outline: true,

@@ -1,4 +1,4 @@
-export type SpeciesId =
+export type BuiltInSpeciesId =
   | 'black-cat'
   | 'orange-cat'
   | 'silver-cat'
@@ -6,6 +6,8 @@ export type SpeciesId =
   | 'cream-cat'
   | 'mocha-cat'
   | 'ivory-cat';
+
+export type SpeciesId = BuiltInSpeciesId | (string & {});
 
 export type ActionId =
   | 'move'

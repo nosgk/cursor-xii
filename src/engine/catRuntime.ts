@@ -7,10 +7,15 @@ import type {
   CatClipsApi,
   CatCoatSpec,
   CatControllerApi,
+  CatDrawOptions,
   CatPoseApi,
+  CatPoseData,
   CatRigApi,
+  CatSkeleton,
 } from './catcursor/catcursor.d.ts';
-import type { ActionId, CustomColors, PetConfig, SpeciesId } from './types';
+import type { ActionId, BuiltInSpeciesId, CustomColors, PetConfig, SpeciesId } from './types';
+import { animalRegistry, type AnimalRegistrySummary, type LoadedAnimalPack } from './animalStore';
+import { drawSpriteAnimal, renderSpriteAvatar, type SpriteDrawOptions } from './spriteRenderer';
 
 const g = globalThis as unknown as {
   CatPose: CatPoseApi;
@@ -30,6 +35,10 @@ export interface CoatMeta {
   label: string;
   shortName: string;
   voicePitch: number;
+  kind: 'builtin-coat' | 'sprite' | 'coat';
+  source: 'builtin' | 'bundled' | 'imported';
+  description?: string;
+  author?: string;
   spec: CatCoatSpec;
 }
 
@@ -113,7 +122,12 @@ for (const [k, spec] of Object.entries(EXTRA_COATS)) {
   }
 }
 
-export const COAT_ORDER: SpeciesId[] = [
+// Wire custom coat-based ZIP packs straight into CatRig.COATS
+animalRegistry.setCoatRegistrar((id, spec) => {
+  CatRig.COATS[id] = spec;
+});
+
+export const COAT_ORDER: BuiltInSpeciesId[] = [
   'black-cat',
   'orange-cat',
   'silver-cat',
@@ -123,13 +137,15 @@ export const COAT_ORDER: SpeciesId[] = [
   'ivory-cat',
 ];
 
-const COAT_META_MAP: Record<SpeciesId, CoatMeta> = {
+const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
   'black-cat': {
     id: 'black-cat',
     coatKey: 'black',
     label: 'Black cat',
     shortName: 'Black cat',
     voicePitch: 1.0,
+    kind: 'builtin-coat',
+    source: 'builtin',
     spec: CatRig.COATS.black,
   },
   'orange-cat': {
@@ -138,6 +154,8 @@ const COAT_META_MAP: Record<SpeciesId, CoatMeta> = {
     label: 'Orange striped cat',
     shortName: 'Orange cat',
     voicePitch: 1.12,
+    kind: 'builtin-coat',
+    source: 'builtin',
     spec: CatRig.COATS.orange,
   },
   'silver-cat': {
@@ -146,6 +164,8 @@ const COAT_META_MAP: Record<SpeciesId, CoatMeta> = {
     label: 'Silver tabby',
     shortName: 'Silver tabby',
     voicePitch: 1.06,
+    kind: 'builtin-coat',
+    source: 'builtin',
     spec: CatRig.COATS.silver,
   },
   'blue-cat': {
@@ -154,6 +174,8 @@ const COAT_META_MAP: Record<SpeciesId, CoatMeta> = {
     label: 'Russian blue',
     shortName: 'Russian blue',
     voicePitch: 0.94,
+    kind: 'builtin-coat',
+    source: 'builtin',
     spec: CatRig.COATS.blue,
   },
   'cream-cat': {
@@ -162,6 +184,8 @@ const COAT_META_MAP: Record<SpeciesId, CoatMeta> = {
     label: 'Cream tabby',
     shortName: 'Cream cat',
     voicePitch: 1.18,
+    kind: 'builtin-coat',
+    source: 'builtin',
     spec: CatRig.COATS.cream,
   },
   'mocha-cat': {
@@ -170,6 +194,8 @@ const COAT_META_MAP: Record<SpeciesId, CoatMeta> = {
     label: 'Mocha tabby',
     shortName: 'Mocha cat',
     voicePitch: 0.92,
+    kind: 'builtin-coat',
+    source: 'builtin',
     spec: CatRig.COATS.mocha,
   },
   'ivory-cat': {
@@ -178,11 +204,13 @@ const COAT_META_MAP: Record<SpeciesId, CoatMeta> = {
     label: 'Snow cat',
     shortName: 'Snow cat',
     voicePitch: 1.24,
+    kind: 'builtin-coat',
+    source: 'builtin',
     spec: CatRig.COATS.ivory,
   },
 };
 
-const LEGACY_SPECIES_ALIAS: Record<string, SpeciesId> = {
+const LEGACY_SPECIES_ALIAS: Record<string, BuiltInSpeciesId> = {
   black: 'black-cat',
   orange: 'orange-cat',
   'brown-dog': 'mocha-cat',
@@ -192,15 +220,90 @@ const LEGACY_SPECIES_ALIAS: Record<string, SpeciesId> = {
   rabbit: 'ivory-cat',
 };
 
-export function normalizeSpeciesId(id: string | undefined): SpeciesId {
-  if (!id) return 'black-cat';
-  if (id in COAT_META_MAP) return id as SpeciesId;
-  if (id in LEGACY_SPECIES_ALIAS) return LEGACY_SPECIES_ALIAS[id];
+export function isBuiltInSpecies(id: string | undefined): id is BuiltInSpeciesId {
+  return Boolean(id && id in COAT_META_MAP);
+}
+
+/**
+ * Returns all selectable species IDs in display order:
+ * built-in procedural cats followed by bundled featured pets (e.g. Maliketh) and imported `.zip` pets.
+ */
+export function getAllSpeciesOrder(): SpeciesId[] {
+  const customIds = animalRegistry.listIds().filter((id) => !(id in COAT_META_MAP));
+  return [...COAT_ORDER, ...customIds];
+}
+
+export function listAllAnimalSummaries(): AnimalRegistrySummary[] {
+  const builtins: AnimalRegistrySummary[] = COAT_ORDER.map((id) => {
+    const m = COAT_META_MAP[id];
+    return {
+      id: m.id,
+      name: m.label,
+      shortName: m.shortName,
+      kind: 'builtin-coat',
+      source: 'builtin',
+    };
+  });
+
+  const customs: AnimalRegistrySummary[] = animalRegistry.listLoaded().map((loaded) => ({
+    id: loaded.pack.id,
+    name: loaded.pack.manifest.name,
+    shortName: loaded.pack.manifest.shortName,
+    author: loaded.pack.manifest.author,
+    description: loaded.pack.manifest.description,
+    kind: loaded.pack.manifest.kind,
+    source: loaded.pack.source,
+    report: loaded.pack.report,
+    filename: loaded.pack.filename,
+  }));
+
+  return [...builtins, ...customs];
+}
+
+export function normalizeSpeciesId(id: string | undefined, preservePendingCustom = true): SpeciesId {
+  if (!id || !id.trim()) return 'black-cat';
+  const trimmed = id.trim();
+  if (trimmed in COAT_META_MAP) return trimmed as BuiltInSpeciesId;
+  if (trimmed in LEGACY_SPECIES_ALIAS) return LEGACY_SPECIES_ALIAS[trimmed];
+  if (animalRegistry.has(trimmed)) return trimmed;
+  if (preservePendingCustom && /^[a-z0-9\u4e00-\u9fff_-]{2,48}$/i.test(trimmed)) {
+    return trimmed;
+  }
   return 'black-cat';
 }
 
+export function getCustomAnimalPack(id: string | undefined): LoadedAnimalPack | undefined {
+  if (!id) return undefined;
+  return animalRegistry.get(id);
+}
+
+export function isSpriteAnimal(id: string | undefined): boolean {
+  const loaded = getCustomAnimalPack(id);
+  return Boolean(loaded && loaded.pack.manifest.kind === 'sprite');
+}
+
 export function getCoatMeta(id: string | undefined): CoatMeta {
-  return COAT_META_MAP[normalizeSpeciesId(id)];
+  const norm = normalizeSpeciesId(id);
+  if (norm in COAT_META_MAP) {
+    return COAT_META_MAP[norm as BuiltInSpeciesId];
+  }
+  const custom = animalRegistry.get(norm);
+  if (custom) {
+    const m = custom.pack.manifest;
+    return {
+      id: custom.pack.id,
+      coatKey: custom.pack.id,
+      label: m.name,
+      shortName: m.shortName,
+      voicePitch: m.audio?.voicePitch ?? 1.0,
+      kind: m.kind,
+      source: custom.pack.source,
+      description: m.description,
+      author: m.author,
+      spec: m.coat ?? CatRig.COATS.black,
+    };
+  }
+  return COAT_META_MAP['black-cat'];
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -224,6 +327,17 @@ function luminance(hex: string): number {
 }
 
 export function resolveCoatKey(species: string | undefined, custom?: CustomColors): string {
+  const loaded = getCustomAnimalPack(species);
+  if (loaded) {
+    if (loaded.pack.manifest.kind === 'sprite') {
+      return loaded.pack.id;
+    }
+    if (loaded.pack.manifest.coat && !custom?.enabled) {
+      CatRig.COATS[loaded.pack.id] = loaded.pack.manifest.coat;
+      return loaded.pack.id;
+    }
+  }
+
   const meta = getCoatMeta(species);
   if (!custom || !custom.enabled) return meta.coatKey;
 
@@ -252,6 +366,36 @@ export function getActiveCoatKey(cfg: Pick<PetConfig, 'species' | 'customColors'
   return resolveCoatKey(cfg.species, cfg.customColors);
 }
 
+export interface PetDrawOptions extends SpriteDrawOptions {
+  species?: SpeciesId;
+  customColors?: CustomColors;
+}
+
+/**
+ * Unified pet renderer: renders either a multi-view custom sprite animal pack
+ * (such as Maliketh the Black Blade or any user-imported `.zip` pet) or the
+ * 3D isometric SDF procedural cat rig.
+ */
+export function drawPet(
+  ctx: CanvasRenderingContext2D,
+  pose: CatPoseData,
+  opts: PetDrawOptions = {}
+): CatSkeleton {
+  const speciesId = opts.species ?? opts.coat;
+  const customPack = getCustomAnimalPack(speciesId);
+  if (customPack && customPack.pack.manifest.kind === 'sprite' && customPack.sprites.size > 0) {
+    const sk = drawSpriteAnimal(ctx, customPack, pose, opts, (p) => CatRig.solve(p));
+    return sk ?? CatRig.solve(pose);
+  }
+
+  const coatKey = opts.species
+    ? resolveCoatKey(opts.species, opts.customColors)
+    : opts.coat && CatRig.COATS[opts.coat]
+      ? opts.coat
+      : 'black';
+  return CatRig.draw(ctx, pose, { ...(opts as CatDrawOptions), coat: coatKey });
+}
+
 /**
  * Renders a circular close-up avatar of any CatRig coat matching the header badges
  * on cat-cursor-xi.vercel.app.
@@ -261,6 +405,12 @@ export function renderCoatAvatar(
   size: number,
   coatKey: string
 ): void {
+  const spritePack = getCustomAnimalPack(coatKey);
+  if (spritePack && spritePack.pack.manifest.kind === 'sprite' && spritePack.sprites.size > 0) {
+    renderSpriteAvatar(ctx, size, spritePack);
+    return;
+  }
+
   ctx.clearRect(0, 0, size, size);
   ctx.save();
   ctx.beginPath();
@@ -276,7 +426,7 @@ export function renderCoatAvatar(
     x: size * 0.49,
     y: size * 1.46,
     scale: size * 0.0148,
-    coat: coatKey,
+    coat: CatRig.COATS[coatKey] ? coatKey : 'black',
     shadow: false,
     fx: false,
     outline: true,
@@ -351,4 +501,11 @@ export function controllerStateToAction(
   }
 }
 
-export type { CatClipName, CatCoatSpec, CatPoseData, CatFrame, CatControllerInstance } from './catcursor/catcursor.d.ts';
+export { animalRegistry };
+export type {
+  CatClipName,
+  CatCoatSpec,
+  CatPoseData,
+  CatFrame,
+  CatControllerInstance,
+} from './catcursor/catcursor.d.ts';

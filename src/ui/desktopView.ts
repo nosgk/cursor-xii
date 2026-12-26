@@ -1,10 +1,13 @@
-import type { PetConfig } from '../engine/types';
+import type { PetConfig, SpeciesId } from '../engine/types';
 import {
+  animalRegistry,
   CatClips,
-  CatRig,
+  drawPet,
   getActiveCoatKey,
   getCoatMeta,
+  renderCoatAvatar,
 } from '../engine/catRuntime';
+import type { AnimalPackParseReport } from '../engine/animalPack';
 import { isTauriEnv } from './tauriBridge';
 
 const TAU = Math.PI * 2;
@@ -14,6 +17,27 @@ export interface DesktopViewCallbacks {
   onCustomColorChange: (patch: Partial<PetConfig['customColors']>) => void;
   onTestMeow: () => void;
   onTogglePause: () => void;
+  onImportZipFile: (file: File) => Promise<{
+    ok: boolean;
+    message: string;
+    report?: AnimalPackParseReport;
+  }>;
+  onExportAnimalZip: (id: string) => void;
+  onDownloadTemplateZip: () => void;
+  onRemoveAnimal: (id: string) => Promise<void>;
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatKb(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
 export class DesktopView {
@@ -21,15 +45,83 @@ export class DesktopView {
   private previewCanvas: HTMLCanvasElement | null = null;
   private previewTime = 0;
   private built = false;
+  private lastConfig: PetConfig | null = null;
+  private statusMessage: { ok: boolean; text: string } | null = null;
 
   constructor(private callbacks: DesktopViewCallbacks) {
     this.root = document.getElementById('view-desktop') as HTMLElement;
+    animalRegistry.onChange(() => {
+      if (this.built && this.lastConfig) {
+        this.renderDom(this.lastConfig);
+      }
+    });
+  }
+
+  setImportStatus(ok: boolean, text: string): void {
+    this.statusMessage = { ok, text };
+    if (this.built && this.lastConfig) {
+      this.renderDom(this.lastConfig);
+    }
+  }
+
+  private renderCustomPacksHtml(cfg: PetConfig): string {
+    const loadedPacks = animalRegistry.listLoaded();
+    if (loadedPacks.length === 0) {
+      return `<div class="pack-empty">暂未导入自定义动物包。拖入任意 <code>.zip</code> 动物压缩包即可自动解析。</div>`;
+    }
+
+    return loadedPacks
+      .map((loaded) => {
+        const m = loaded.pack.manifest;
+        const r = loaded.pack.report;
+        const isActive = cfg.species === loaded.pack.id;
+        const isBundled = loaded.pack.source === 'bundled';
+        const badgeText = isBundled ? '内置精选 · Banana 3' : r.mode === 'manifest' ? 'Manifest ZIP' : '自动解析 ZIP';
+        const stats = [
+          m.kind === 'sprite' ? `${r.clipCount || 1} 动作` : '3D 涂装',
+          m.kind === 'sprite' ? `${r.viewCount || 1} 视图` : null,
+          r.soundCount > 0 ? `${r.soundCount} 音效` : null,
+          formatKb(r.totalBytes),
+        ]
+          .filter(Boolean)
+          .join(' · ');
+
+        return `
+          <div class="pack-item ${isActive ? 'active' : ''}" data-pack-id="${escapeHtml(loaded.pack.id)}">
+            <canvas class="pack-avatar" width="96" height="96" data-pack-avatar="${escapeHtml(loaded.pack.id)}"></canvas>
+            <div class="pack-info">
+              <div class="pack-title-row">
+                <strong>${escapeHtml(m.name)}</strong>
+                <span class="pack-badge ${isBundled ? 'featured' : ''}">${escapeHtml(badgeText)}</span>
+              </div>
+              <div class="pack-desc">${escapeHtml(m.description || `ID: ${loaded.pack.id}`)}</div>
+              <div class="pack-meta">${escapeHtml(stats)}</div>
+            </div>
+            <div class="pack-actions">
+              <button type="button" class="pill-btn ${isActive ? 'active' : ''}" data-pack-select="${escapeHtml(loaded.pack.id)}">
+                ${isActive ? '使用中' : '切换'}
+              </button>
+              <button type="button" class="pill-btn" data-pack-export="${escapeHtml(loaded.pack.id)}" title="导出 .zip 压缩包">
+                导出 .zip
+              </button>
+              ${
+                isBundled
+                  ? ''
+                  : `<button type="button" class="pill-btn pack-del-btn" data-pack-delete="${escapeHtml(loaded.pack.id)}" title="移除此动物">删除</button>`
+              }
+            </div>
+          </div>
+        `;
+      })
+      .join('');
   }
 
   private renderDom(cfg: PetConfig): void {
+    this.lastConfig = cfg;
     const native = isTauriEnv();
     const meta = getCoatMeta(cfg.species);
     const speedLabel = cfg.followSpeed >= 1.98 ? 'Instant' : `${cfg.followSpeed.toFixed(2)}x`;
+    const isSprite = meta.kind === 'sprite';
 
     this.root.innerHTML = `
       <section class="desk-hero">
@@ -46,15 +138,15 @@ export class DesktopView {
           </div>
 
           <div class="setting-list">
-            ${this.switchHtml('overlayEnabled', 'Desktop pet overlay', 'Show your cat roaming across all Windows 11 monitors', cfg.overlayEnabled)}
+            ${this.switchHtml('overlayEnabled', 'Desktop pet overlay', 'Show your pet roaming across all Windows 11 monitors', cfg.overlayEnabled)}
             ${this.switchHtml('paused', 'Pause pet (Ctrl + Alt + P)', 'Freeze overlay and immediately restore native system cursor', cfg.paused)}
             ${this.switchHtml('hideSystemCursor', 'Replace system cursor', 'Hide Windows arrow and use the crisp hotspot dot (auto-restores on exit)', cfg.hideSystemCursor)}
-            ${this.switchHtml('showHotspotDot', 'Show precision click dot', 'Display the subtle pointer tip when the cursor moves ahead of your cat', cfg.showHotspotDot)}
+            ${this.switchHtml('showHotspotDot', 'Show precision click dot', 'Display the subtle pointer tip when the cursor moves ahead of your pet', cfg.showHotspotDot)}
             ${this.switchHtml('launchAtStartup', 'Launch on Windows startup', 'Start minimized in the Windows 11 system tray on sign-in', cfg.launchAtStartup)}
           </div>
 
           <div class="desk-actions">
-            <button type="button" class="primary-pill amber" id="desk-btn-meow">Say MEOW!</button>
+            <button type="button" class="primary-pill amber" id="desk-btn-meow">${isSprite ? 'Play Voice!' : 'Say MEOW!'}</button>
             <button type="button" class="primary-pill" id="desk-btn-pause">${cfg.paused ? 'Resume pet' : 'Pause pet'}</button>
             ${
               native
@@ -67,9 +159,46 @@ export class DesktopView {
         <div class="desk-card desk-preview-box">
           <canvas id="desk-preview-canvas" width="520" height="420"></canvas>
           <div style="text-align:center">
-            <strong style="font-size:16px">${cfg.customColors.enabled ? 'Custom coat' : meta.label}</strong>
+            <strong style="font-size:16px">${!isSprite && cfg.customColors.enabled ? 'Custom coat' : escapeHtml(meta.label)}</strong>
             <div class="desk-sub" style="margin-top:2px">Scale ${cfg.scale.toFixed(2)}x · Speed ${speedLabel} · Gap ${Math.round(cfg.pointerGap)} px</div>
           </div>
+        </div>
+      </section>
+
+      <section class="desk-card" id="custom-animal-card">
+        <div class="desk-card-head">
+          <div>
+            <h2>自定义动物包 &amp; 开放接口 · Custom Animals (.zip)</h2>
+            <p class="desk-sub">支持导入标准 <code>.zip</code> 动物压缩包（含 <code>manifest.json</code> 或无配置图片文件夹自动解析），支持多视角透明精灵、精灵表切片、自定义音效与 3D 涂装。</p>
+          </div>
+          <div class="desk-actions">
+            <button type="button" class="pill-btn" id="btn-download-template">下载模板 .zip</button>
+            <button type="button" class="primary-pill amber" id="btn-import-zip">导入 .zip 动物</button>
+            <input type="file" id="inp-animal-zip" accept=".zip,application/zip,application/x-zip-compressed" style="display:none" />
+          </div>
+        </div>
+
+        <div class="zip-dropzone" id="zip-dropzone" tabindex="0" role="button" aria-label="拖拽或点击导入 .zip 自定义动物压缩包">
+          <strong>拖拽 .zip 动物压缩包到此处，或点击选择文件</strong>
+          <span>自动解析 <code>manifest.json</code> / <code>sprites/*.png</code>（支持 8 方向与 16 动作自动映射）/ <code>sounds/*</code> 自定义音效</span>
+        </div>
+
+        ${
+          this.statusMessage
+            ? `<div class="pack-status ${this.statusMessage.ok ? 'ok' : 'err'}">${escapeHtml(this.statusMessage.text)}</div>`
+            : ''
+        }
+
+        <div class="pack-list" id="pack-list">
+          ${this.renderCustomPacksHtml(cfg)}
+        </div>
+
+        <div class="api-hint">
+          <strong>开放接口 (Open JS &amp; Tauri API)：</strong>
+          <code>await window.CursorXII.importAnimalZip(zipFile)</code> ·
+          <code>window.CursorXII.parseAnimalZip(uint8Array)</code> ·
+          <code>window.CursorXII.exportAnimalZip(id)</code> ·
+          <code>window.CursorXII.listAnimals()</code>
         </div>
       </section>
 
@@ -78,7 +207,7 @@ export class DesktopView {
           <h2>Size, Physics &amp; Triggers</h2>
           <div class="setting-list">
             <div class="range-row">
-              <div class="range-head"><strong>Cat size</strong><span id="val-scale">${cfg.scale.toFixed(2)}x</span></div>
+              <div class="range-head"><strong>Pet size</strong><span id="val-scale">${cfg.scale.toFixed(2)}x</span></div>
               <input class="clean-range" type="range" id="rng-scale" min="0.5" max="2.0" step="0.05" value="${cfg.scale}" />
             </div>
             <div class="range-row">
@@ -97,7 +226,7 @@ export class DesktopView {
             ${this.switchHtml('reactClicks', 'React to global clicks', 'Left, right & middle clicks swat paws anywhere in Windows', cfg.reactClicks)}
             ${this.switchHtml('reactScroll', 'React to scroll wheel', 'Curl into a rolling ball when scrolling any window', cfg.reactScroll)}
             ${this.switchHtml('reactBusyCursor', 'Detect Windows loading cursor', 'Sit with spinning forehead dots when Windows shows busy ring', cfg.reactBusyCursor)}
-            ${this.switchHtml('reactSystemVolume', 'React to system volume keys', 'Meow when Windows master audio volume changes', cfg.reactSystemVolume)}
+            ${this.switchHtml('reactSystemVolume', 'React to system volume keys', 'Speak when Windows master audio volume changes', cfg.reactSystemVolume)}
           </div>
         </div>
 
@@ -129,8 +258,20 @@ export class DesktopView {
     `;
 
     this.previewCanvas = this.root.querySelector('#desk-preview-canvas') as HTMLCanvasElement | null;
+    this.paintPackAvatars();
     this.bindEvents();
     this.built = true;
+  }
+
+  private paintPackAvatars(): void {
+    this.root.querySelectorAll<HTMLCanvasElement>('[data-pack-avatar]').forEach((cv) => {
+      const id = cv.dataset.packAvatar;
+      if (!id) return;
+      const ctx = cv.getContext('2d');
+      if (ctx) {
+        renderCoatAvatar(ctx, cv.width, id);
+      }
+    });
   }
 
   private switchHtml(key: string, title: string, desc: string, checked: boolean): string {
@@ -143,6 +284,11 @@ export class DesktopView {
         <button type="button" class="switch" role="switch" data-switch="${key}" aria-checked="${checked}" aria-label="${title}"></button>
       </div>
     `;
+  }
+
+  private async handleZipFile(file: File): Promise<void> {
+    const res = await this.callbacks.onImportZipFile(file);
+    this.setImportStatus(res.ok, res.message);
   }
 
   private bindEvents(): void {
@@ -211,6 +357,65 @@ export class DesktopView {
     this.root.querySelector('#desk-btn-pause')?.addEventListener('click', () => {
       this.callbacks.onTogglePause();
     });
+
+    // Custom Animal ZIP Import / Export / Template / Delete controls
+    const zipInput = this.root.querySelector<HTMLInputElement>('#inp-animal-zip');
+    const dropzone = this.root.querySelector<HTMLElement>('#zip-dropzone');
+
+    this.root.querySelector('#btn-import-zip')?.addEventListener('click', () => {
+      zipInput?.click();
+    });
+    this.root.querySelector('#btn-download-template')?.addEventListener('click', () => {
+      this.callbacks.onDownloadTemplateZip();
+    });
+    zipInput?.addEventListener('change', () => {
+      const f = zipInput.files?.[0];
+      if (f) void this.handleZipFile(f);
+      zipInput.value = '';
+    });
+
+    if (dropzone) {
+      dropzone.addEventListener('click', () => zipInput?.click());
+      dropzone.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          zipInput?.click();
+        }
+      });
+      dropzone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        dropzone.classList.add('over');
+      });
+      dropzone.addEventListener('dragleave', () => {
+        dropzone.classList.remove('over');
+      });
+      dropzone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropzone.classList.remove('over');
+        const f = e.dataTransfer?.files?.[0];
+        if (f) void this.handleZipFile(f);
+      });
+    }
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-pack-select]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.packSelect as SpeciesId;
+        this.callbacks.onConfigChange({ species: id });
+      });
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-pack-export]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.packExport!;
+        this.callbacks.onExportAnimalZip(id);
+      });
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-pack-delete]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.packDelete!;
+        void this.callbacks.onRemoveAnimal(id);
+      });
+    });
   }
 
   sync(cfg: PetConfig): void {
@@ -238,14 +443,19 @@ export class DesktopView {
     ctx.restore();
 
     const coatKey = getActiveCoatKey(cfg);
-    const pose = CatClips.clips.sit.pose((this.previewTime * 0.25) % 1);
+    const phase = (this.previewTime * 0.25) % 1;
+    const pose = CatClips.clips.sit.pose(phase);
     pose.root.yaw += -0.62 + Math.sin(this.previewTime * 0.7) * 0.14;
 
-    CatRig.draw(ctx, pose, {
+    drawPet(ctx, pose, {
       x: cx,
       y: cy,
       scale: cv.height * 0.0054 * Math.min(1.22, Math.max(0.75, cfg.scale)),
+      species: cfg.species,
+      customColors: cfg.customColors,
       coat: coatKey,
+      clip: 'sit',
+      phase,
       shadow: true,
       outline: true,
       rim: true,

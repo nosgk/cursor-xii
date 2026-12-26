@@ -88,9 +88,72 @@ export class PetAudio {
   private lastLoudIdx = -1;
   private sleepEnteredAt = 0;
   private gesturesBound = false;
+  private customBuffers = new Map<string, Map<SoundClipName, AudioBuffer>>();
+  private customRawAudio = new Map<string, Partial<Record<SoundClipName, Uint8Array>>>();
+  private customPresets = new Map<string, { preset: 'cat' | 'dog' | 'wolf'; pitch: number }>();
 
   constructor() {
     this.bindLifecycle();
+  }
+
+  /** Register custom sound clips and/or voice preset from an imported animal `.zip` pack. */
+  registerCustomAudio(
+    animalId: string,
+    opts: {
+      preset?: 'cat' | 'dog' | 'wolf';
+      voicePitch?: number;
+      clips?: Partial<Record<SoundClipName, Uint8Array>>;
+    }
+  ): void {
+    this.customPresets.set(animalId, {
+      preset: opts.preset ?? 'cat',
+      pitch: opts.voicePitch ?? 1.0,
+    });
+    if (opts.clips && Object.keys(opts.clips).length > 0) {
+      this.customRawAudio.set(animalId, opts.clips);
+      if (this.ctx) {
+        this.decodeCustomClipsFor(animalId, opts.clips);
+      }
+    } else {
+      this.customRawAudio.delete(animalId);
+      this.customBuffers.delete(animalId);
+    }
+  }
+
+  unregisterCustomAudio(animalId: string): void {
+    this.customPresets.delete(animalId);
+    this.customRawAudio.delete(animalId);
+    this.customBuffers.delete(animalId);
+  }
+
+  private decodeCustomClipsFor(
+    animalId: string,
+    clips: Partial<Record<SoundClipName, Uint8Array>>
+  ): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    let map = this.customBuffers.get(animalId);
+    if (!map) {
+      map = new Map();
+      this.customBuffers.set(animalId, map);
+    }
+    for (const [key, bytes] of Object.entries(clips) as [SoundClipName, Uint8Array][]) {
+      if (!bytes || bytes.byteLength === 0) continue;
+      try {
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        ctx
+          .decodeAudioData(copy.buffer)
+          .then((decoded) => {
+            map!.set(key, decoded);
+          })
+          .catch(() => {
+            // Ignore undecodable audio format
+          });
+      } catch {
+        // Ignore
+      }
+    }
   }
 
   private bindLifecycle(): void {
@@ -168,6 +231,9 @@ export class PetAudio {
     if (!this.decodingStarted) {
       this.decodingStarted = true;
       this.decodeAllSamples();
+      for (const [id, clips] of this.customRawAudio.entries()) {
+        this.decodeCustomClipsFor(id, clips);
+      }
     }
   }
 
@@ -193,18 +259,28 @@ export class PetAudio {
   }
 
   private coatRate(coatKey: string): number {
+    const custom = this.customPresets.get(coatKey);
+    if (custom) return custom.pitch;
     return COAT_PITCH[coatKey] ?? 1.0;
   }
 
-  private canPlay(name: SoundClipName): AudioBuffer | null {
+  private canPlay(name: SoundClipName, animalKey?: string): AudioBuffer | null {
     if (!this.enabled) return null;
     if (typeof document !== 'undefined' && document.hidden) return null;
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return null;
+    if (animalKey) {
+      const custom = this.customBuffers.get(animalKey)?.get(name);
+      if (custom) return custom;
+    }
     return this.buffers.get(name) ?? null;
   }
 
-  private playOneShot(name: SoundClipName, opts: OneShotOpts = {}): AudioBufferSourceNode | null {
-    const buffer = this.canPlay(name);
+  private playOneShot(
+    name: SoundClipName,
+    opts: OneShotOpts = {},
+    animalKey?: string
+  ): AudioBufferSourceNode | null {
+    const buffer = this.canPlay(name, animalKey);
     if (!buffer || !this.ctx || !this.masterGain) return null;
 
     const nowSec = this.ctx.currentTime;
@@ -230,7 +306,97 @@ export class PetAudio {
     return src;
   }
 
-  private setLoop(name: LoopClipName, active: boolean, opts: LoopOpts = {}): void {
+  /** Synthesized playful-yet-noble wolf/dog bark & howl for wolf/dog custom pets. */
+  private synthWolfVoice(loud: number, pitch: number, isWolf: boolean): boolean {
+    if (!this.enabled || !this.ctx || !this.masterGain || this.ctx.state !== 'running') {
+      return false;
+    }
+    const now = this.ctx.currentTime;
+    const prev = this.lastPlayedAt.get('meow') ?? -1e9;
+    const gap = loud > 0.5 ? 0.55 : 0.32;
+    if (now - prev < gap) return true;
+    this.lastPlayedAt.set('meow', now);
+
+    const osc = this.ctx.createOscillator();
+    const sub = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+
+    const jitter = 1 + (Math.random() - 0.5) * 0.08;
+    const baseF = (isWolf ? 175 : 225) * pitch * jitter;
+    const dur = loud > 0.5 ? (isWolf ? 0.44 : 0.24) : 0.16;
+
+    osc.type = 'sawtooth';
+    sub.type = 'triangle';
+
+    if (loud > 0.5 && isWolf) {
+      // Adorable mini-wolf AWOO! contour
+      osc.frequency.setValueAtTime(baseF * 0.92, now);
+      osc.frequency.exponentialRampToValueAtTime(baseF * 1.65, now + 0.14);
+      osc.frequency.exponentialRampToValueAtTime(baseF * 1.15, now + dur);
+      sub.frequency.setValueAtTime(baseF * 0.46, now);
+      sub.frequency.exponentialRampToValueAtTime(baseF * 0.82, now + 0.14);
+      sub.frequency.exponentialRampToValueAtTime(baseF * 0.58, now + dur);
+    } else {
+      // Crisp cute WOOF! bark envelope
+      osc.frequency.setValueAtTime(baseF * 1.4, now);
+      osc.frequency.exponentialRampToValueAtTime(baseF * 0.72, now + dur);
+      sub.frequency.setValueAtTime(baseF * 0.7, now);
+      sub.frequency.exponentialRampToValueAtTime(baseF * 0.38, now + dur);
+    }
+
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(loud > 0.5 ? 640 : 480, now);
+    filter.Q.setValueAtTime(2.6, now);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(loud > 0.5 ? 0.24 : 0.14, now + 0.035);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    osc.connect(filter);
+    sub.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+
+    osc.start(now);
+    sub.start(now);
+    osc.stop(now + dur + 0.02);
+    sub.stop(now + dur + 0.02);
+    return true;
+  }
+
+  /** Synthesized crisp Black Blade whoosh layered over paw pat for wolf/sword pets. */
+  private synthBladeWhoosh(side: 'left' | 'right' | 'both'): void {
+    if (!this.enabled || !this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const dur = side === 'both' ? 0.22 : 0.14;
+    const len = Math.floor(this.ctx.sampleRate * dur);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const env = Math.sin((i / len) * Math.PI);
+      ch[i] = (Math.random() * 2 - 1) * env;
+    }
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = buf;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(side === 'both' ? 1400 : 1900, now);
+    filter.frequency.exponentialRampToValueAtTime(320, now + dur);
+    filter.Q.value = 1.8;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(side === 'both' ? 0.18 : 0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    noise.start(now);
+  }
+
+  private setLoop(name: LoopClipName, active: boolean, opts: LoopOpts = {}, animalKey?: string): void {
     const existing = this.loops.get(name);
     if (!active) {
       if (existing && this.ctx) {
@@ -250,10 +416,13 @@ export class PetAudio {
 
     if (existing) return;
 
-    const buffer = this.canPlay(name);
+    const customBuf = animalKey ? this.customBuffers.get(animalKey)?.get(name) : undefined;
+    const buffer = customBuf ?? this.canPlay(name);
     if (!buffer || !this.ctx || !this.masterGain) return;
 
-    const [loopStart, loopDur] = SOUND_LOOPS[name];
+    const [loopStart, loopDur] = customBuf
+      ? [0, Math.max(0.1, buffer.duration)]
+      : SOUND_LOOPS[name];
     const now = this.ctx.currentTime;
     const rate = opts.rate ?? 1;
     const fade = opts.fade ?? 0.2;
@@ -303,12 +472,36 @@ export class PetAudio {
   }
 
   /** Left/Right (`pat`) or Middle (`pats`) paw impact sound with ±8% pitch jitter. */
-  paw(side: 'left' | 'right' | 'both'): void {
-    this.playOneShot(side === 'both' ? 'pats' : 'pat', { vary: 0.16 });
+  paw(side: 'left' | 'right' | 'both', animalKey?: string): void {
+    this.playOneShot(side === 'both' ? 'pats' : 'pat', { vary: 0.16 }, animalKey);
+    if (animalKey && this.customPresets.get(animalKey)?.preset === 'wolf') {
+      this.synthBladeWhoosh(side);
+    }
   }
 
   /** Loud meow (`meow1`–`meow4`, 0.7s cooldown) vs soft mew (`mew1`–`mew2`, 0.35s cooldown). */
   meow(loud: number, coatKey = 'black'): void {
+    const customMap = this.customBuffers.get(coatKey);
+    const customPreset = this.customPresets.get(coatKey);
+
+    // If the custom pack supplied its own meow/bark audio sample, play it directly
+    if (customMap && (customMap.has('meow1') || customMap.has('mew1'))) {
+      const target: SoundClipName = loud > 0.5 && customMap.has('meow1') ? 'meow1' : 'mew1';
+      this.playOneShot(
+        customMap.has(target) ? target : 'meow1',
+        { rate: this.coatRate(coatKey), vary: 0.1, gap: loud > 0.5 ? 0.6 : 0.35, group: 'meow' },
+        coatKey
+      );
+      return;
+    }
+
+    // Use synthesized wolf/dog voice when preset is wolf/dog
+    if (customPreset && (customPreset.preset === 'wolf' || customPreset.preset === 'dog')) {
+      if (this.synthWolfVoice(loud, customPreset.pitch, customPreset.preset === 'wolf')) {
+        return;
+      }
+    }
+
     const rate = this.coatRate(coatKey);
     if (loud > 0.5) {
       const next =
@@ -336,11 +529,11 @@ export class PetAudio {
   }
 
   /** State transition one-shots: grab `rub`, release `drop`, dizzy `fall`, sleep timer reset. */
-  onStateChange(state: string, prev: string): void {
+  onStateChange(state: string, prev: string, animalKey?: string): void {
     if (state === 'stretch' && prev !== 'stretch') {
-      this.playOneShot('rub');
+      this.playOneShot('rub', {}, animalKey);
     } else if (prev === 'stretch' && state !== 'stretch' && state !== 'spinFall') {
-      this.playOneShot('drop');
+      this.playOneShot('drop', {}, animalKey);
     }
 
     if (state === 'spinFall' && prev !== 'spinFall') {
@@ -351,7 +544,7 @@ export class PetAudio {
           // Ignore
         }
       }
-      this.fallSource = this.playOneShot('fall', { vary: 0 });
+      this.fallSource = this.playOneShot('fall', { vary: 0 }, animalKey);
     } else if (prev === 'spinFall' && state !== 'spinFall') {
       this.fallSource = null;
     }
@@ -373,12 +566,13 @@ export class PetAudio {
     const rate = this.coatRate(coatKey);
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
-    this.setLoop('purr', state === 'purr360', { rate, fade: 0.35, out: 0.6 });
-    this.setLoop('roll', state === 'roll', { rate: 1, fade: 0.08, out: 0.12 });
-    this.setLoop('sleep', state === 'sleep' && nowMs - this.sleepEnteredAt < 14000, {
-      rate,
-      fade: 1.2,
-      out: 1.6,
-    });
+    this.setLoop('purr', state === 'purr360', { rate, fade: 0.35, out: 0.6 }, coatKey);
+    this.setLoop('roll', state === 'roll', { rate: 1, fade: 0.08, out: 0.12 }, coatKey);
+    this.setLoop(
+      'sleep',
+      state === 'sleep' && nowMs - this.sleepEnteredAt < 14000,
+      { rate, fade: 1.2, out: 1.6 },
+      coatKey
+    );
   }
 }

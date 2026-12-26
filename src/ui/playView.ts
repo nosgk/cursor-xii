@@ -1,7 +1,8 @@
 import type { ActionId, PetConfig } from '../engine/types';
 import {
+  animalRegistry,
   CatClips,
-  CatRig,
+  drawPet,
   getActiveCoatKey,
   type CatClipName,
 } from '../engine/catRuntime';
@@ -263,6 +264,7 @@ export class PlayView {
   private renderDockIcon(
     act: DockActionDef,
     cv: HTMLCanvasElement,
+    cfg: PetConfig,
     coatKey: string,
     phase: number,
     isActive: boolean,
@@ -286,11 +288,15 @@ export class PlayView {
     }
 
     const scale = cv.height * act.scaleRatio;
-    CatRig.draw(ctx, pose, {
+    drawPet(ctx, pose, {
       x: cv.width * 0.5,
       y: cv.height * act.yRatio,
       scale,
+      species: cfg.species,
+      customColors: cfg.customColors,
       coat: coatKey,
+      clip: act.clip,
+      phase,
       shadow: !isActive,
       outline: true,
       rim: true,
@@ -307,7 +313,9 @@ export class PlayView {
     const coatKey = getActiveCoatKey(cfg);
     const volLevel = clamp(cfg.volume, 0, 1);
     const volBucket = volLevel <= 0.01 ? '0' : volLevel > 0.5 ? '2' : '1';
-    const staticKey = `${coatKey}:${volBucket}:${cfg.customColors.enabled ? cfg.customColors.primary + cfg.customColors.secondary + cfg.customColors.eye : ''}`;
+    const loadedPack = animalRegistry.get(cfg.species);
+    const packStamp = loadedPack ? `${loadedPack.pack.id}:${loadedPack.sprites.size}` : '';
+    const staticKey = `${cfg.species}:${coatKey}:${packStamp}:${volBucket}:${cfg.customColors.enabled ? cfg.customColors.primary + cfg.customColors.secondary + cfg.customColors.eye : ''}`;
 
     const fullRedraw = staticKey !== this.lastStaticKey;
     const activeChanged = dock.activeAction !== this.lastActiveId;
@@ -342,7 +350,7 @@ export class PlayView {
         const phase = isAnimating
           ? ((this.previewTime / Math.max(0.45, clipDef.duration)) % 1 + 1) % 1
           : act.iconPhase;
-        this.renderDockIcon(act, cv, coatKey, phase, isActive, volLevel);
+        this.renderDockIcon(act, cv, cfg, coatKey, phase, isActive, volLevel);
       }
     }
 
