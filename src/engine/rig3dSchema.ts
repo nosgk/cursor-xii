@@ -292,6 +292,105 @@ export interface Rig3DFxTheme {
   accent?: string;
 }
 
+/**
+ * Blender-authored CatRig-native Analytical SDF + Vector Z-Buffer model specification.
+ * Uses the exact same 3D ellipsoid projection, 2D SDF smooth-min fusion, Marching Squares
+ * contours, analytical `depthAt` occlusion, surface-locked armor bands, and internal rim lines
+ * as the built-in `CatRig` cats — completely eliminating mesh clipping and Painter's depth flips.
+ */
+export interface SdfManePlumeSpec {
+  id: string;
+  bone: 'head' | 'neck' | 'chest';
+  pos: Vec3Tuple;
+  dir: Vec3Tuple;
+  length: number;
+  /** Ellipsoid cross-section radii [base, mid, tip]. */
+  radii: [number, number, number];
+  /** Upward/downward curl along plume length. */
+  curve: number;
+  mirrorX?: boolean;
+}
+
+export interface SdfRigSpec {
+  /** Metadata provenance (e.g. exported from Blender CatRig SDF prototype). */
+  source?: string;
+  scale?: number;
+  skull: Vec3Tuple;
+  snout?: {
+    pos: Vec3Tuple;
+    radius: Vec3Tuple;
+    nosePos: Vec3Tuple;
+    noseRadius: number;
+    noseColor?: string;
+  };
+  torso: {
+    /** [standing, sitting] radii for pelvis, mid, chest, neck */
+    rp: [number, number];
+    rm: [number, number];
+    rc: [number, number];
+    rn: [number, number];
+  };
+  legs: {
+    front: [number, number, number];
+    back: [number, number, number];
+    backSit: [number, number, number];
+    paw: Vec3Tuple;
+    pawPadColor?: string;
+  };
+  ears: {
+    base: Vec3Tuple;
+    tip: Vec3Tuple;
+    widthBase: number;
+    thicknessBase: number;
+    material?: string;
+    trim?: string;
+  };
+  mane: SdfManePlumeSpec[];
+  tail: {
+    style: 'tied-plume' | 'fluffy' | 'taper';
+    bandAt: number;
+    baseR: number;
+    swellR: number;
+    pinch: number;
+    bandMaterial?: string;
+    bandTrim?: string;
+  };
+  ribbons?: {
+    points: Vec3Tuple[];
+    widths: number[];
+    material?: string;
+    trim?: string;
+  };
+  armorStyle?: 'maliketh' | 'none';
+  weapon?: {
+    style: 'black-blade' | 'none';
+    backSpineT: number;
+    backOffset: Vec3Tuple;
+    backUpBoost: Vec3Tuple;
+    backAxis: Vec3Tuple;
+    scale: number;
+    sleepFloorPos: Vec3Tuple;
+    sleepDir: Vec3Tuple;
+  };
+  palette: {
+    fur: string;
+    furShade: string;
+    outline: string;
+    sticker: string;
+    rim: string;
+    armor: string;
+    armorShade: string;
+    gold: string;
+    goldHighlight: string;
+    blade: string;
+    bladeShade: string;
+    crimson: string;
+    blush: string;
+    mouth: string;
+    tongue: string;
+  };
+}
+
 export interface Rig3DModelSpec {
   skeleton: Rig3DSkeletonSpec;
   materials: Record<string, Rig3DMaterialSpec>;
@@ -299,6 +398,8 @@ export interface Rig3DModelSpec {
   parts: Rig3DPrimitive[];
   weapon?: Rig3DWeaponSpec;
   fxTheme?: Rig3DFxTheme;
+  /** Optional CatRig-native Analytical SDF + Vector Z-Buffer rig definition. */
+  sdfRig?: SdfRigSpec;
 }
 
 export const RIG3D_BONE_NAMES: readonly Rig3DBoneName[] = [

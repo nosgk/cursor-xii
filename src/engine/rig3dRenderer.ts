@@ -31,6 +31,7 @@ import type {
   Vec3Tuple,
 } from './rig3dSchema';
 import { shadeHex, type CompiledMesh3D } from './meshLoaders';
+import { drawSdfRigAnimal } from './sdfRigRenderer';
 
 const E = (22 * Math.PI) / 180;
 const SE = Math.sin(E);
@@ -1891,9 +1892,19 @@ export function drawRig3DAnimal(
   solveSkeleton: (p: CatPoseData) => CatSkeleton,
   drawCatFx?: (ctx: CanvasRenderingContext2D, pose: CatPoseData, o: Record<string, unknown>, sk: CatSkeleton) => void
 ): CatSkeleton {
+  const stateTag = inferRig3DState(pose, opts.clip);
+
+  // Route CatRig-native Analytical SDF + Vector Z-Buffer models directly to the zero-clipping SDF renderer!
+  if (model.sdfRig) {
+    return drawSdfRigAnimal(ctx, model, model.sdfRig, pose, stateTag, opts, solveSkeleton, {
+      drawCatFx,
+      drawSlash: drawDestinedDeathSlash,
+      drawSpeech: drawHandBubble,
+    });
+  }
+
   const sk = solveSkeleton(pose);
   const skInt = getSkInternals(sk);
-  const stateTag = inferRig3DState(pose, opts.clip);
   const skel = model.skeleton;
   const userScale = opts.scale ?? 1;
   const scale = userScale * (skel.scale ?? 1);
@@ -2654,8 +2665,8 @@ export function renderRig3DAvatar(
     pose,
     {
       x: size * 0.5,
-      y: size * 1.38,
-      scale: size * 0.0132,
+      y: size * (model.sdfRig ? 1.24 : 1.38),
+      scale: size * (model.sdfRig ? 0.0118 : 0.0132),
       clip: 'sit',
       shadow: false,
       outline: true,

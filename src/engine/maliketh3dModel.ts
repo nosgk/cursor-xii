@@ -422,10 +422,10 @@ export const MALIKETH_3D_MODEL: Rig3DModelSpec = {
       material: 'armor',
       trimMaterial: 'gold',
     },
-    outlineWidth: 2.35,
+    outlineWidth: 2.0,
     outlineColor: '#242226',
     stickerColor: '#F6F6F3',
-    stickerWidth: 3.1,
+    stickerWidth: 3.0,
   },
 
   materials: {
@@ -807,5 +807,107 @@ export const MALIKETH_3D_MODEL: Rig3DModelSpec = {
     primary: '#D92638',
     secondary: '#1A1216',
     accent: '#E8BE40',
+  },
+
+  // ---- Anatomical Canine CatRig-SDF Maliketh ----
+  sdfRig: {
+    source: 'Blender 5.2.5 canine-anatomy verified CatRig-SDF Maliketh v5',
+    scale: 0.96,
+    // Sleek canine cranium + elongated wolf muzzle + hinged lower jaw
+    skull: [18.4, 16.0, 17.6],
+    snout: {
+      pos: [0.0, -3.2, 15.2],
+      radius: [8.8, 6.4, 12.2],
+      nosePos: [0.0, -1.2, 27.6],
+      noseRadius: 2.5,
+      noseColor: '#242226',
+    },
+    torso: {
+      // Athletic canine proportions: muscular croup, slim tucked lumbar waist, deep ribcage, muscular diagonal neck
+      rp: [12.0, 15.4],
+      rm: [10.4, 14.2],
+      rc: [12.4, 14.4],
+      rn: [9.4, 10.6],
+    },
+    legs: {
+      // Forelimb (scapula->shoulder->elbow->wrist) & Digitigrade Wolf Hindlimb (hip->stifle->hock->metatarsus)
+      front: [6.4, 5.2, 4.1],
+      back: [8.8, 6.5, 4.3],
+      backSit: [10.4, 7.6, 4.4],
+      paw: [5.0, 3.6, 5.6],
+      pawPadColor: '#F598AC',
+    },
+    ears: {
+      // Soft leaf-curved armored wolf ears nestled neatly along the upper-temple of the gothic V-helm!
+      base: [12.0, 11.4, 2.2],
+      tip: [24.2, 21.6, -0.4],
+      widthBase: 8.6,
+      thicknessBase: 4.5,
+      material: 'armor',
+      trim: 'gold',
+    },
+    mane: [
+      // MASSIVE sweeping windswept white lion-wolf mane fused seamlessly around crown, cheeks, neck & withers!
+      { id: 'mane_crown_top', bone: 'head', pos: [0.0, 12.2, -3.0], dir: [0.0, 0.72, -0.69], length: 29.0, radii: [12.4, 9.4, 2.2], curve: -0.22, mirrorX: false },
+      { id: 'mane_crown_back', bone: 'head', pos: [0.0, 4.5, -4.5], dir: [0.0, 0.24, -0.97], length: 25.0, radii: [14.0, 10.6, 2.4], curve: -0.22, mirrorX: false },
+      { id: 'mane_crown_diag', bone: 'head', pos: [8.6, 11.0, -2.5], dir: [0.50, 0.58, -0.64], length: 29.5, radii: [11.6, 8.8, 2.1], curve: -0.22, mirrorX: true },
+      { id: 'mane_side_high', bone: 'head', pos: [13.2, 4.0, -2.0], dir: [0.70, 0.16, -0.70], length: 28.0, radii: [11.0, 8.4, 2.1], curve: -0.18, mirrorX: true },
+      { id: 'mane_side_low', bone: 'head', pos: [12.6, -3.8, -1.5], dir: [0.68, -0.18, -0.71], length: 25.0, radii: [10.0, 7.6, 2.0], curve: -0.15, mirrorX: true },
+      { id: 'mane_cheek_ruff', bone: 'head', pos: [11.4, -8.2, 4.8], dir: [0.76, -0.22, -0.60], length: 14.5, radii: [6.8, 5.0, 1.6], curve: 0.10, mirrorX: true },
+      { id: 'mane_neck_top', bone: 'neck', pos: [0.0, 7.5, -2.0], dir: [0.0, 0.14, -0.99], length: 29.0, radii: [12.6, 9.4, 2.2], curve: -0.24, mirrorX: false },
+      { id: 'mane_neck_side', bone: 'neck', pos: [8.4, 4.8, -1.8], dir: [0.52, 0.02, -0.85], length: 26.0, radii: [11.2, 8.4, 2.0], curve: -0.20, mirrorX: true },
+      { id: 'mane_back_center', bone: 'chest', pos: [0.0, 5.2, -3.0], dir: [0.0, -0.06, -1.0], length: 23.0, radii: [10.4, 7.8, 2.0], curve: -0.20, mirrorX: false },
+      { id: 'mane_back_side', bone: 'chest', pos: [8.0, 3.8, -2.5], dir: [0.42, -0.08, -0.90], length: 21.5, radii: [9.4, 6.8, 1.8], curve: -0.16, mirrorX: true },
+    ],
+    tail: {
+      style: 'tied-plume',
+      bandAt: 0.65,
+      baseR: 3.3,
+      swellR: 5.4,
+      pinch: 0.70,
+      bandMaterial: 'armor',
+      bandTrim: 'gold',
+    },
+    ribbons: {
+      // Sleek scalloped crescent back sash sweeping behind the waist/hips
+      points: [
+        [10.8, 0.4, 7.2],
+        [13.6, -0.4, -2.0],
+        [13.4, 2.0, -11.5],
+        [8.6, 5.4, -18.5],
+        [0.0, 6.6, -20.5],
+      ],
+      widths: [1.8, 2.7, 3.1, 2.9, 2.7],
+      material: 'armor',
+      trim: 'gold',
+    },
+    armorStyle: 'maliketh',
+    weapon: {
+      style: 'black-blade',
+      backSpineT: 0.54,
+      backOffset: [10.5, 22.5, -2.0],
+      backUpBoost: [0.0, 3.8, -3.5],
+      backAxis: [-0.68, -0.18, -0.71],
+      scale: 0.92,
+      sleepFloorPos: [-35.0, 3.4, 24.0],
+      sleepDir: [0.42, 0.0, 0.91],
+    },
+    palette: {
+      fur: '#FCF9F7',
+      furShade: '#DFCDD1',
+      outline: '#242226',
+      sticker: '#F6F6F3',
+      rim: '#3A353B',
+      armor: '#3C3B40',
+      armorShade: '#28272C',
+      gold: '#E5B742',
+      goldHighlight: '#F7DB82',
+      blade: '#343238',
+      bladeShade: '#201E24',
+      crimson: '#D62839',
+      blush: '#F498AA',
+      mouth: '#782232',
+      tongue: '#F08A98',
+    },
   },
 };
