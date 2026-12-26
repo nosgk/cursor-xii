@@ -32,6 +32,7 @@ import type {
 } from './rig3dSchema';
 import { shadeHex, type CompiledMesh3D } from './meshLoaders';
 import { drawSdfRigAnimal } from './sdfRigRenderer';
+import { drawWebGLMalikethAnimal } from './webglMalikethRenderer';
 
 const E = (22 * Math.PI) / 180;
 const SE = Math.sin(E);
@@ -1894,12 +1895,14 @@ export function drawRig3DAnimal(
 ): CatSkeleton {
   const stateTag = inferRig3DState(pose, opts.clip);
 
-  // Route CatRig-native Analytical SDF + Vector Z-Buffer models directly to the zero-clipping SDF renderer!
+  // Route Maliketh / canine rig models to the true 3D WebGL2 MRT hardware Z-buffer renderer
+  // (gracefully falls back to drawSdfRigAnimal in headless non-WebGL test environments).
   if (model.sdfRig) {
-    return drawSdfRigAnimal(ctx, model, model.sdfRig, pose, stateTag, opts, solveSkeleton, {
+    return drawWebGLMalikethAnimal(ctx, model, model.sdfRig, pose, stateTag, opts, solveSkeleton, {
       drawCatFx,
       drawSlash: drawDestinedDeathSlash,
       drawSpeech: drawHandBubble,
+      fallback: drawSdfRigAnimal,
     });
   }
 
