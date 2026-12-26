@@ -1,4 +1,4 @@
-import type { CursorHintValue } from './types';
+import type { CursorHintValue, PointerStyle } from './types';
 
 const TAU = Math.PI * 2;
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
@@ -17,6 +17,9 @@ export const CursorHint = {
   Descending: 6 as CursorHintValue,
   Ascending: 7 as CursorHintValue,
   Text: 8 as CursorHintValue,
+  Move: 9 as CursorHintValue,
+  Crosshair: 10 as CursorHintValue,
+  Forbidden: 11 as CursorHintValue,
 } as const;
 
 export function isLensHint(hint: CursorHintValue): boolean {
@@ -53,8 +56,9 @@ function remainderPi(value: number): number {
 }
 
 /**
- * Reversible vector glyph state for the native/overlay pointer dot.
- * Ported from 0xlau/CatCursor PR #1 `CursorFeedback.swift` (`PointerGlyph`).
+ * Reversible vector glyph state for the native/overlay pointer dot & glowing red laser pointer.
+ * Combines 0xlau/CatCursor PR #1 `PointerGlyph` with SpaceX-Vision/CatCursor PR #15 adaptive laser
+ * shapes (I-beam, resize arrows, 4-way move, precision crosshair, forbidden ring, and link mouse).
  */
 export class PointerGlyph {
   lens = 0;
@@ -62,6 +66,10 @@ export class PointerGlyph {
   arrows = 0;
   angle = 0;
   beam = 0;
+  moveAll = 0;
+  cross = 0;
+  forbidden = 0;
+  linkMouse = 0;
 
   reset(): void {
     this.lens = 0;
@@ -69,6 +77,10 @@ export class PointerGlyph {
     this.arrows = 0;
     this.angle = 0;
     this.beam = 0;
+    this.moveAll = 0;
+    this.cross = 0;
+    this.forbidden = 0;
+    this.linkMouse = 0;
   }
 
   advance(toward: CursorHintValue, dt: number, reduced: boolean): void {
@@ -96,6 +108,10 @@ export class PointerGlyph {
     this.beam = move(this.beam, toward === CursorHint.Text, toward === CursorHint.Text ? 0.11 : 0.1);
     this.lens = move(this.lens, isLensHint(toward), isLensHint(toward) ? 0.12 : 0.1);
     this.arrows = move(this.arrows, axis !== null, axis !== null ? 0.125 : 0.1);
+    this.moveAll = move(this.moveAll, toward === CursorHint.Move, toward === CursorHint.Move ? 0.12 : 0.1);
+    this.cross = move(this.cross, toward === CursorHint.Crosshair, toward === CursorHint.Crosshair ? 0.11 : 0.1);
+    this.forbidden = move(this.forbidden, toward === CursorHint.Forbidden, toward === CursorHint.Forbidden ? 0.12 : 0.1);
+    this.linkMouse = move(this.linkMouse, toward === CursorHint.Link, toward === CursorHint.Link ? 0.12 : 0.1);
   }
 
   draw(
@@ -103,9 +119,13 @@ export class PointerGlyph {
     cx: number,
     cy: number,
     diameter: number,
-    offset: number
+    offset: number,
+    style: Exclude<PointerStyle, 'system'> = 'dot'
   ): void {
-    const edge = 'rgba(255, 255, 255, 0.68)';
+    const isLaser = style === 'laser';
+    const edge = isLaser ? 'rgba(255, 42, 56, 0.48)' : 'rgba(255, 255, 255, 0.68)';
+    const coreColor = isLaser ? '#ff1224' : '#000000';
+    const hotCore = isLaser ? 'rgba(255, 255, 255, 0.92)' : null;
     const expanded = ease(this.lens) * (1 - ease(this.beam));
     const radius = clamp((diameter + offset) * 0.5, 1.5, 5.25);
     const r = radius + expanded * (6.9 + (diameter - 6) * 0.3 + offset * 0.31 - radius);
@@ -113,20 +133,175 @@ export class PointerGlyph {
     const outlined = (trace: () => void, width: number): void => {
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      ctx.strokeStyle = edge;
-      ctx.lineWidth = width + 1.1;
-      ctx.beginPath();
-      trace();
-      ctx.stroke();
+      if (isLaser) {
+        // Outer red laser bloom halo
+        ctx.strokeStyle = 'rgba(255, 18, 36, 0.34)';
+        ctx.lineWidth = width + 4.4;
+        ctx.beginPath();
+        trace();
+        ctx.stroke();
 
-      ctx.strokeStyle = '#000000';
-      ctx.lineWidth = width;
-      ctx.beginPath();
-      trace();
-      ctx.stroke();
+        // Vivid laser body
+        ctx.strokeStyle = '#ff1224';
+        ctx.lineWidth = width + 0.9;
+        ctx.beginPath();
+        trace();
+        ctx.stroke();
+
+        // White-hot center core
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+        ctx.lineWidth = Math.max(0.85, width * 0.45);
+        ctx.beginPath();
+        trace();
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = edge;
+        ctx.lineWidth = width + 1.1;
+        ctx.beginPath();
+        trace();
+        ctx.stroke();
+
+        ctx.strokeStyle = coreColor;
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        trace();
+        ctx.stroke();
+      }
     };
 
     ctx.save();
+
+    // 1. Forbidden circle-slash glyph (IDC_NO)
+    if (this.forbidden > 0.01 && this.beam < 0.8) {
+      const f = ease(this.forbidden) * (1 - ease(this.beam));
+      const ringR = 7.4 * f + r * (1 - f);
+      const d = ringR * 0.66;
+      outlined(() => {
+        ctx.arc(cx, cy, ringR, 0, TAU);
+      }, 1.75);
+      outlined(() => {
+        ctx.moveTo(cx - d, cy - d);
+        ctx.lineTo(cx + d, cy + d);
+      }, 1.65);
+      ctx.restore();
+      return;
+    }
+
+    // 2. Precision crosshair glyph (IDC_CROSS)
+    if (this.cross > 0.01 && this.beam < 0.8) {
+      const f = ease(this.cross) * (1 - ease(this.beam));
+      const arm = 9.5 * f;
+      outlined(() => {
+        ctx.moveTo(cx - arm, cy);
+        ctx.lineTo(cx + arm, cy);
+        ctx.moveTo(cx, cy - arm);
+        ctx.lineTo(cx, cy + arm);
+      }, 1.45);
+      ctx.restore();
+      return;
+    }
+
+    // 3. 4-way Move arrows glyph (IDC_SIZEALL)
+    if (this.moveAll > 0.01 && this.beam < 0.8) {
+      const f = ease(this.moveAll) * (1 - ease(this.beam));
+      const tip = r + 8.6 * f;
+      const barb = 3.0 * f;
+      outlined(() => {
+        ctx.moveTo(cx - tip, cy);
+        ctx.lineTo(cx + tip, cy);
+        ctx.moveTo(cx, cy - tip);
+        ctx.lineTo(cx, cy + tip);
+        for (const [ux, uy] of [
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ]) {
+          const vx = -uy;
+          const vy = ux;
+          ctx.moveTo(cx + ux * (tip - barb) + vx * barb, cy + uy * (tip - barb) + vy * barb);
+          ctx.lineTo(cx + ux * tip, cy + uy * tip);
+          ctx.lineTo(cx + ux * (tip - barb) - vx * barb, cy + uy * (tip - barb) - vy * barb);
+        }
+      }, 1.5);
+      ctx.restore();
+      return;
+    }
+
+    // 4. Cute glowing red laser mouse on Link hover in laser mode (SpaceX-Vision PR #15!)
+    if (isLaser && this.linkMouse > 0.15 && this.beam < 0.5 && expanded < 0.2 && this.arrows < 0.2) {
+      const f = ease(this.linkMouse);
+      const s = (0.72 + 0.04 * (diameter - 6)) * (0.75 + 0.25 * f);
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(s, s);
+      // Soft ambient laser glow behind mouse
+      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 16);
+      glow.addColorStop(0, `rgba(255, 20, 38, ${0.42 * f})`);
+      glow.addColorStop(1, 'rgba(255, 20, 38, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 16, 0, TAU);
+      ctx.fill();
+
+      // Tail curl
+      outlined(() => {
+        ctx.moveTo(-7.2, 3.6);
+        ctx.quadraticCurveTo(-12.4, 2.2, -12.0, -0.8);
+        ctx.quadraticCurveTo(-11.6, -3.4, -10.0, -3.8);
+      }, 1.35);
+
+      // Oval mouse body, round head, snout, and two round ears
+      ctx.fillStyle = '#ff1224';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.ellipse(-1.4, 2.1, 6.4, 4.1, -0.1, 0, TAU);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(6.0, 1.3, 3.4, 0, TAU);
+      ctx.fill();
+      ctx.stroke();
+
+      // Pointed snout
+      ctx.beginPath();
+      ctx.moveTo(8.0, 0.1);
+      ctx.lineTo(11.4, 2.5);
+      ctx.lineTo(7.4, 3.3);
+      ctx.closePath();
+      ctx.fill();
+
+      // Two cute round ears with bright inner core
+      for (const [ex, ey, er] of [
+        [5.4, -3.2, 2.5],
+        [1.5, -3.7, 2.3],
+      ]) {
+        ctx.fillStyle = '#ff1224';
+        ctx.beginPath();
+        ctx.arc(ex, ey, er, 0, TAU);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.arc(ex, ey, er * 0.48, 0, TAU);
+        ctx.stroke();
+      }
+
+      // White-hot spine highlight
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.lineWidth = 1.1;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-5.2, 2.4);
+      ctx.quadraticCurveTo(2.4, 1.6, 10.2, 2.4);
+      ctx.stroke();
+
+      ctx.restore();
+      ctx.restore();
+      return;
+    }
 
     // Double-headed resize arrows
     if (this.arrows > 0 && this.beam < 1) {
@@ -177,16 +352,45 @@ export class PointerGlyph {
       return;
     }
 
-    // Core black dot with white contrast rim
-    ctx.fillStyle = edge;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r + 0.5, 0, TAU);
-    ctx.fill();
+    // Core dot: either SpaceX-Vision red laser glow or crisp monochrome black dot
+    if (isLaser) {
+      const glowR = r * 3.1 + 3.5;
+      const grad = ctx.createRadialGradient(cx, cy, r * 0.35, cx, cy, glowR);
+      grad.addColorStop(0, 'rgba(255, 16, 32, 0.82)');
+      grad.addColorStop(0.5, 'rgba(255, 16, 32, 0.28)');
+      grad.addColorStop(1, 'rgba(255, 16, 32, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, glowR, 0, TAU);
+      ctx.fill();
 
-    ctx.fillStyle = '#000000';
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, TAU);
-    ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(cx, cy, r + 1.0, 0, TAU);
+      ctx.fill();
+
+      ctx.fillStyle = coreColor;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, TAU);
+      ctx.fill();
+
+      if (hotCore && expanded < 0.2) {
+        ctx.fillStyle = hotCore;
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.max(1.0, r * 0.42), 0, TAU);
+        ctx.fill();
+      }
+    } else {
+      ctx.fillStyle = edge;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r + 0.5, 0, TAU);
+      ctx.fill();
+
+      ctx.fillStyle = coreColor;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, TAU);
+      ctx.fill();
+    }
 
     // Plus / minus sign inside zoom lens
     if (expanded > 0) {
@@ -278,7 +482,10 @@ export class PointerFeedbackController {
     const activeTool =
       isLensHint(this.hint) ||
       resizeAxisAngle(this.hint) !== null ||
-      this.hint === CursorHint.Text;
+      this.hint === CursorHint.Text ||
+      this.hint === CursorHint.Move ||
+      this.hint === CursorHint.Crosshair ||
+      this.hint === CursorHint.Forbidden;
     this.nextSample = timeSec + (activeTool ? 0.05 : 0.085);
   }
 

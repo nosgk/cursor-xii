@@ -24,6 +24,10 @@ pub struct GlobalInputEvent {
     pub monitor_rect: Option<[f64; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub taskbar_insets: Option<[f64; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elevated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlay_bounds: Option<[f64; 5]>,
 }
 
 impl GlobalInputEvent {
@@ -41,11 +45,13 @@ impl GlobalInputEvent {
             surface_covered: None,
             monitor_rect: None,
             taskbar_insets: None,
+            elevated: None,
+            overlay_bounds: None,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayBounds {
     pub x: i32,
@@ -65,4 +71,12 @@ impl Default for OverlayBounds {
             scale_factor: 1.0,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeStatus {
+    pub elevated: bool,
+    pub elevated_foreground: bool,
+    pub remote_session: bool,
 }

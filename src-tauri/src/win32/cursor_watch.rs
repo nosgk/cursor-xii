@@ -1,14 +1,14 @@
 #[cfg(windows)]
 mod imp {
     use crate::events::GlobalInputEvent;
-    use crate::win32::cursor_hide;
+    use crate::win32::{cursor_hide, elevation};
     use std::mem::size_of;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
     use std::time::Duration;
     use tauri::{AppHandle, Emitter};
     use windows::core::PWSTR;
-    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Foundation::{CloseHandle, HWND};
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
@@ -17,9 +17,10 @@ mod imp {
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetCursorInfo, GetForegroundWindow, GetWindowThreadProcessId, LoadCursorW,
-        CURSORINFO, CURSOR_SHOWING, HCURSOR, IDC_APPSTARTING, IDC_HAND, IDC_IBEAM, IDC_SIZENESW,
-        IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT,
+        GetClassNameW, GetCursorInfo, GetForegroundWindow, GetSystemMetrics,
+        GetWindowThreadProcessId, LoadCursorW, CURSORINFO, CURSOR_SHOWING, HCURSOR,
+        IDC_APPSTARTING, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW,
+        IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, SM_REMOTESESSION,
     };
 
     static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -33,6 +34,9 @@ mod imp {
         size_ns: Option<HCURSOR>,
         size_nwse: Option<HCURSOR>,
         size_nesw: Option<HCURSOR>,
+        size_all: Option<HCURSOR>,
+        cross: Option<HCURSOR>,
+        no: Option<HCURSOR>,
     }
 
     unsafe fn load_standard_cursors() -> StandardCursors {
@@ -45,6 +49,9 @@ mod imp {
             size_ns: LoadCursorW(None, IDC_SIZENS).ok(),
             size_nwse: LoadCursorW(None, IDC_SIZENWSE).ok(),
             size_nesw: LoadCursorW(None, IDC_SIZENESW).ok(),
+            size_all: LoadCursorW(None, IDC_SIZEALL).ok(),
+            cross: LoadCursorW(None, IDC_CROSS).ok(),
+            no: LoadCursorW(None, IDC_NO).ok(),
         }
     }
 
@@ -62,20 +69,54 @@ mod imp {
             7 // Ascending diagonal (/)
         } else if h == std_cur.ibeam {
             8 // Text caret (I-beam)
+        } else if h == std_cur.size_all {
+            9 // 4-way move (PR #15)
+        } else if h == std_cur.cross {
+            10 // Precision crosshair (PR #15)
+        } else if h == std_cur.no {
+            11 // Forbidden / not-allowed (PR #15)
         } else {
             0 // Plain
         }
     }
 
+    unsafe fn foreground_exe_name(hwnd: HWND) -> Option<String> {
+        let mut pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid as *mut u32));
+        if pid == 0 {
+            return None;
+        }
+        let proc_handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut path_buf = [0u16; 260];
+        let mut size = path_buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            proc_handle,
+            PROCESS_NAME_WIN32,
+            PWSTR::from_raw(path_buf.as_mut_ptr()),
+            &mut size,
+        )
+        .is_ok();
+        let _ = CloseHandle(proc_handle);
+        if !ok || size == 0 {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&path_buf[..size as usize]);
+        Some(
+            path.rsplit('\\')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase(),
+        )
+    }
+
     /// Detects Windows system overlays/prompts (Task View, Start/Search, Credential/UAC, Lock)
     /// locally via foreground window class & process image filename only — never reading window titles.
-    unsafe fn detect_system_surface() -> bool {
-        let hwnd = GetForegroundWindow();
-        if hwnd.0.is_null() {
+    unsafe fn detect_system_surface(fg: HWND, fg_exe: Option<&str>) -> bool {
+        if fg.0.is_null() {
             return false;
         }
         let mut class_buf = [0u16; 128];
-        let len = GetClassNameW(hwnd, &mut class_buf);
+        let len = GetClassNameW(fg, &mut class_buf);
         if len <= 0 {
             return false;
         }
@@ -93,46 +134,45 @@ mod imp {
         if class_name == "Windows.UI.Core.CoreWindow"
             || class_name == "XamlExplorerHostIslandWindow"
         {
-            let mut pid: u32 = 0;
-            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid as *mut u32));
-            if pid != 0 {
-                if let Ok(proc_handle) =
-                    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
-                {
-                    let mut path_buf = [0u16; 260];
-                    let mut size = path_buf.len() as u32;
-                    let ok = QueryFullProcessImageNameW(
-                        proc_handle,
-                        PROCESS_NAME_WIN32,
-                        PWSTR::from_raw(path_buf.as_mut_ptr()),
-                        &mut size,
-                    )
-                    .is_ok();
-                    let _ = CloseHandle(proc_handle);
-                    if ok && size > 0 {
-                        let path = String::from_utf16_lossy(&path_buf[..size as usize]);
-                        let exe = path
-                            .rsplit('\\')
-                            .next()
-                            .unwrap_or("")
-                            .to_ascii_lowercase();
-                        if matches!(
-                            exe.as_str(),
-                            "startmenuexperiencehost.exe"
-                                | "searchhost.exe"
-                                | "searchapp.exe"
-                                | "shellexperiencehost.exe"
-                                | "lockapp.exe"
-                                | "consent.exe"
-                                | "credentialuibroker.exe"
-                        ) {
-                            return true;
-                        }
-                    }
+            if let Some(exe) = fg_exe {
+                if matches!(
+                    exe,
+                    "startmenuexperiencehost.exe"
+                        | "searchhost.exe"
+                        | "searchapp.exe"
+                        | "shellexperiencehost.exe"
+                        | "lockapp.exe"
+                        | "consent.exe"
+                        | "credentialuibroker.exe"
+                ) {
+                    return true;
                 }
             }
         }
         false
+    }
+
+    /// Detects RDP sessions or popular remote desktop client windows (SpaceX-Vision remote safety)
+    /// so native system cursor hiding yields cleanly and remote operators never lose their pointer.
+    unsafe fn detect_remote_desktop(fg_exe: Option<&str>) -> bool {
+        if GetSystemMetrics(SM_REMOTESESSION) != 0 {
+            return true;
+        }
+        let Some(exe) = fg_exe else {
+            return false;
+        };
+        const REMOTE_PREFIXES: &[&str] = &[
+            "uuremote",
+            "sunlogin",
+            "todesk",
+            "rustdesk",
+            "teamviewer",
+            "anydesk",
+            "parsecd",
+            "splashtop",
+            "mstsc",
+        ];
+        REMOTE_PREFIXES.iter().any(|p| exe.starts_with(p))
     }
 
     pub fn start(app: AppHandle) {
@@ -148,8 +188,13 @@ mod imp {
                 let mut was_busy = false;
                 let mut last_hint: u8 = 0;
                 let mut last_surface = false;
+                let mut last_remote = false;
+                let mut last_elevated_fg = false;
                 let mut last_metrics: Option<([i32; 4], [i32; 4])> = None;
                 let mut surface_tick: u32 = 0;
+
+                let self_elevated = elevation::is_elevated();
+                let self_il = elevation::current_integrity_level();
 
                 while RUNNING.load(Ordering::Relaxed) {
                     let cur_gen = cursor_hide::generation();
@@ -176,7 +221,7 @@ mod imp {
                             let _ = app.emit_to("overlay", "pet://input", ev);
                         }
 
-                        // 2. Contextual pointer hint (link, text caret, resize arrows)
+                        // 2. Contextual pointer hint (link, text caret, resize, move, crosshair, forbidden)
                         let hint = classify_hint(info.hCursor, &std_cur);
                         if hint != last_hint {
                             last_hint = hint;
@@ -224,16 +269,40 @@ mod imp {
                         }
                     }
 
-                    // 4. Periodically check Windows system surfaces (~150ms) off the animation thread
+                    // 4. Periodically check Windows system surfaces, Remote Desktop safety, & UIPI elevated windows (~150ms)
                     surface_tick = surface_tick.wrapping_add(1);
                     if surface_tick % 3 == 0 {
-                        let covered = detect_system_surface();
+                        let fg = GetForegroundWindow();
+                        let fg_exe = if fg.0.is_null() {
+                            None
+                        } else {
+                            foreground_exe_name(fg)
+                        };
+
+                        let covered = detect_system_surface(fg, fg_exe.as_deref());
                         if covered != last_surface {
                             last_surface = covered;
                             crate::set_surface_yielded(&app, covered);
                             let mut ev = GlobalInputEvent::simple("surface", 0.0, 0.0);
                             ev.surface_covered = Some(covered);
                             let _ = app.emit_to("overlay", "pet://input", ev);
+                        }
+
+                        let remote = detect_remote_desktop(fg_exe.as_deref());
+                        if remote != last_remote {
+                            last_remote = remote;
+                            crate::set_remote_session(&app, remote);
+                        }
+
+                        if !self_elevated && surface_tick % 6 == 0 {
+                            let elevated_fg = elevation::foreground_is_higher_integrity(self_il);
+                            if elevated_fg != last_elevated_fg {
+                                last_elevated_fg = elevated_fg;
+                                crate::set_elevated_foreground(&app, elevated_fg);
+                                let mut ev = GlobalInputEvent::simple("elevated_window", 0.0, 0.0);
+                                ev.elevated = Some(elevated_fg);
+                                let _ = app.emit_to("main", "pet://input", ev);
+                            }
                         }
                     }
 

@@ -1,4 +1,4 @@
-import type { CursorHintValue, GlobalInputEvent, PetConfig } from './engine/types';
+import type { CursorHintValue, GlobalInputEvent, PetConfig, PointerStyle } from './engine/types';
 import {
   animalRegistry,
   getActiveCoatKey,
@@ -22,6 +22,7 @@ import {
   TaskbarBand,
   type ScreenRect,
 } from './engine/pointerFeedback';
+import { YarnBall } from './engine/yarn';
 import {
   createTauriAnimalBridge,
   fetchNativeConfig,
@@ -29,6 +30,7 @@ import {
   isTauriEnv,
   loadLocalConfig,
   pushIdleCursorHidden,
+  pushOverlayStatus,
   subscribeGlobalInput,
   subscribeNativeConfig,
   type OverlayBounds,
@@ -37,6 +39,9 @@ import {
 const TAU = Math.PI * 2;
 const HIDE_DELAY_SEC = 1.0;
 const DOT_LEAD_SEC = 0.135;
+const DEEP_SLEEP_SETTLE_SEC = 8.0;
+const YARN_FADE_DURATION_SEC = 0.9;
+const YARN_DRAG_OPACITY = 0.7; // PR #15: 70% translucent yarn during drag so selection stays readable
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
 const catCanvas = document.getElementById('overlay-canvas') as HTMLCanvasElement;
@@ -56,7 +61,7 @@ let bounds: OverlayBounds = {
   scaleFactor: window.devicePixelRatio || 1,
 };
 
-// Real pointer position (1:1 for the dot) vs chased follower position
+// Real pointer position (1:1 for the dot/laser) vs chased follower position
 let targetX = window.innerWidth * 0.5;
 let targetY = window.innerHeight * 0.5;
 let lastSampledX = targetX;
@@ -85,10 +90,21 @@ const surfaceGate = new SurfaceGate();
 let entrancePending = false;
 let entranceStartSec: number | null = null;
 
-// Dual-rate sleep throttle (8 Hz canvas when sleeping, 60 Hz active; dot updates every frame)
+// Power management & sleep hibernation (PR #13: 30 FPS eco mode + zero-draw deep sleep & pause)
+let rafId: number | null = null;
+let deepSleeping = false;
+let sleepEnteredSec: number | null = null;
 let lastCatPaintMs = 0;
+let lastTickSec = performance.now() / 1000;
 let lastResult: OverlayPaintResult | null = null;
 let lastMarksAnchor: SleepMarksPlacement | null = null;
+let dotCanvasDirty = false;
+let lastReportedStatus: 'active' | 'sleeping' | 'paused' | null = null;
+
+// Desktop translucent dragging yarn ball (SpaceX-Vision desktop.js + PR #15 70% opacity)
+let dragYarnBall: YarnBall | null = null;
+let dragYarnHeld = false;
+let dragYarnReleasedSec = -10;
 
 const follower = new SpeedFollower();
 const chase = new ChasePosition();
@@ -109,6 +125,17 @@ const choreography = new OverlayChoreography({
     audio.onStateChange(state, prev, getActiveCoatKey(config));
   },
 });
+
+function getEffectivePointerStyle(): PointerStyle {
+  if (config.pointerStyle === 'laser' || config.pointerStyle === 'dot' || config.pointerStyle === 'system') {
+    return config.pointerStyle;
+  }
+  return config.hideSystemCursor ? 'dot' : 'system';
+}
+
+function getEffectiveOpacity(): number {
+  return clamp(config.opacity ?? 1, 0.25, 1.0);
+}
 
 function syncCustomAudio(): void {
   for (const loaded of animalRegistry.listLoaded()) {
@@ -135,6 +162,31 @@ function syncIdleCursorNative(nextHidden: boolean): void {
   if (pushedIdleHidden === nextHidden) return;
   pushedIdleHidden = nextHidden;
   void pushIdleCursorHidden(nextHidden);
+}
+
+function reportOverlayStatus(next: 'active' | 'sleeping' | 'paused'): void {
+  if (lastReportedStatus === next) return;
+  lastReportedStatus = next;
+  void pushOverlayStatus(next);
+}
+
+function scheduleNextFrame(): void {
+  if (rafId !== null) return;
+  rafId = requestAnimationFrame(tick);
+}
+
+function stopLoop(): void {
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+}
+
+function wakeLoop(): void {
+  deepSleeping = false;
+  sleepEnteredSec = null;
+  lastCatPaintMs = 0;
+  scheduleNextFrame();
 }
 
 function hideSleepMarks(): void {
@@ -177,6 +229,9 @@ function clearCanvas(cv: HTMLCanvasElement | null): void {
 }
 
 function stopOverlaySession(): void {
+  stopLoop();
+  deepSleeping = false;
+  sleepEnteredSec = null;
   idleHidden = false;
   syncIdleCursorNative(false);
   pendingHit = 0;
@@ -186,6 +241,9 @@ function stopOverlaySession(): void {
   pendingReset = true;
   entranceStartSec = null;
   lastResult = null;
+  dragYarnBall = null;
+  dragYarnHeld = false;
+  dragYarnReleasedSec = -10;
   dragRecognizer.reset();
   follower.reset();
   chase.reset();
@@ -194,7 +252,9 @@ function stopOverlaySession(): void {
   hideSleepMarks();
   clearCanvas(catCanvas);
   clearCanvas(dotCanvas);
+  dotCanvasDirty = false;
   audio.frame('', getActiveCoatKey(config));
+  reportOverlayStatus('paused');
 }
 
 function resizeOverlay(): void {
@@ -206,6 +266,10 @@ function resizeOverlay(): void {
   if (dotCanvas) {
     dotCanvas.width = w;
     dotCanvas.height = h;
+  }
+  dotCanvasDirty = false;
+  if (config.overlayEnabled && !config.paused && !surfaceGate.suspended) {
+    wakeLoop();
   }
 }
 
@@ -226,12 +290,26 @@ function markInputNow(timeSec: number): void {
     idleHidden = false;
     syncIdleCursorNative(false);
   }
-  // Wake immediately from 8 Hz sleep cadence
-  lastCatPaintMs = 0;
+  if (deepSleeping || rafId === null) {
+    wakeLoop();
+  } else {
+    lastCatPaintMs = 0;
+  }
 }
 
 function handleGlobalEvent(ev: GlobalInputEvent): void {
   const nowSec = performance.now() / 1000;
+
+  if (ev.kind === 'bounds' && ev.overlayBounds) {
+    const [bx, by, bw, bh, bsf] = ev.overlayBounds;
+    bounds = { x: bx, y: by, width: bw, height: bh, scaleFactor: bsf || 1 };
+    resizeOverlay();
+    return;
+  }
+
+  if (ev.kind === 'elevated_window') {
+    return;
+  }
 
   if (ev.kind === 'surface') {
     const prevSuspended = surfaceGate.suspended;
@@ -241,8 +319,10 @@ function handleGlobalEvent(ev: GlobalInputEvent): void {
         buttonsMask = 0;
         stopOverlaySession();
       } else {
-        entrancePending = config.overlayEnabled && !config.paused && config.hideSystemCursor;
+        entrancePending =
+          config.overlayEnabled && !config.paused && getEffectivePointerStyle() !== 'system';
         lastInputSec = nowSec;
+        wakeLoop();
       }
     }
     return;
@@ -267,7 +347,13 @@ function handleGlobalEvent(ev: GlobalInputEvent): void {
   }
 
   if (ev.kind === 'cursor_hint') {
-    rawCursorHint = (ev.cursorHint ?? 0) as CursorHintValue;
+    const nextHint = (ev.cursorHint ?? 0) as CursorHintValue;
+    if (nextHint !== rawCursorHint) {
+      rawCursorHint = nextHint;
+      if (config.overlayEnabled && !config.paused && !surfaceGate.suspended && !deepSleeping) {
+        scheduleNextFrame();
+      }
+    }
     return;
   }
 
@@ -328,6 +414,7 @@ function handleGlobalEvent(ev: GlobalInputEvent): void {
     case 'busy':
       if (config.reactBusyCursor) {
         choreography.setLoading(Boolean(ev.busy));
+        wakeLoop();
       }
       break;
     case 'volume':
@@ -338,6 +425,7 @@ function handleGlobalEvent(ev: GlobalInputEvent): void {
         }
         if (!dragRecognizer.dragging) {
           choreography.meow(ev.muted ? 0 : (ev.volume ?? config.volume));
+          wakeLoop();
         }
       }
       break;
@@ -379,6 +467,9 @@ if (!isTauriEnv()) {
 
 animalRegistry.onChange(() => {
   syncCustomAudio();
+  if (config.overlayEnabled && !config.paused && !surfaceGate.suspended) {
+    wakeLoop();
+  }
 });
 
 const nativeAnimals = createTauriAnimalBridge();
@@ -397,6 +488,11 @@ void (async () => {
   if (nativeCfg) config = nativeCfg;
   if (nativeBounds) bounds = nativeBounds;
   syncAudio();
+  if (config.overlayEnabled && !config.paused) {
+    wakeLoop();
+  } else {
+    stopOverlaySession();
+  }
 
   await subscribeNativeConfig((nextCfg) => {
     const prevSpecies = config.species;
@@ -407,9 +503,12 @@ void (async () => {
     const isActive = config.overlayEnabled && !config.paused;
     if (!isActive && wasActive) {
       stopOverlaySession();
-    } else if (!config.hidePointerOnIdle && idleHidden) {
-      idleHidden = false;
-      syncIdleCursorNative(false);
+    } else if (isActive) {
+      if (!config.hidePointerOnIdle && idleHidden) {
+        idleHidden = false;
+        syncIdleCursorNative(false);
+      }
+      wakeLoop();
     }
   });
 
@@ -422,7 +521,7 @@ function computeEntrance(timeSec: number, interrupt: boolean, reduced: boolean):
   if (!entrancePending && entranceStartSec === null) {
     return { entry: -1, alpha: 1 };
   }
-  if (interrupt || !config.hideSystemCursor || reduced) {
+  if (interrupt || getEffectivePointerStyle() === 'system' || reduced) {
     entrancePending = false;
     entranceStartSec = null;
     return { entry: -1, alpha: 1 };
@@ -445,43 +544,67 @@ function computeEntrance(timeSec: number, interrupt: boolean, reduced: boolean):
   return { entry: age, alpha };
 }
 
-function drawPointerDotLayer(timeSec: number, reduced: boolean): void {
+function drawPointerDotLayer(timeSec: number, reduced: boolean, dragging: boolean): void {
   if (!dotCanvas) return;
   const ctx = dotCanvas.getContext('2d');
   if (!ctx) return;
+
+  const pointerStyle = getEffectivePointerStyle();
+  const hideForLaserDrag = pointerStyle === 'laser' && dragging && config.dragYarn;
+  const showDot =
+    config.overlayEnabled &&
+    !config.paused &&
+    !surfaceGate.suspended &&
+    pointerStyle !== 'system' &&
+    !idleHidden &&
+    !hideForLaserDrag;
+
+  const showHotspotCompanion =
+    config.overlayEnabled &&
+    !config.paused &&
+    !surfaceGate.suspended &&
+    pointerStyle === 'system' &&
+    !idleHidden &&
+    config.showHotspotDot &&
+    Boolean(lastResult) &&
+    !dragging &&
+    lastResult !== null &&
+    Math.hypot(targetX - lastResult.x, targetY - lastResult.y) > 48;
+
+  if (!showDot && !showHotspotCompanion) {
+    pointerFeedback.reset();
+    if (dotCanvasDirty) {
+      clearCanvas(dotCanvas);
+      dotCanvasDirty = false;
+    }
+    return;
+  }
+
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-
-  if (!config.overlayEnabled || config.paused || surfaceGate.suspended) return;
+  dotCanvasDirty = true;
 
   const pressed = buttonsMask !== 0;
-  const showDot = config.hideSystemCursor && !idleHidden;
   const diameter = clamp(Math.round(config.dotDiameter || 6), 4, 8);
 
   if (showDot) {
+    const drawStyle = pointerStyle === 'laser' ? 'laser' : 'dot';
     if (config.pointerFeedback) {
       pointerFeedback.sample(targetX, targetY, timeSec, pressed, () => rawCursorHint);
       pointerFeedback.animate(timeSec, pressed, reduced);
-      pointerFeedback.glyph.draw(ctx, targetX, targetY, diameter, pointerFeedback.offset);
+      pointerFeedback.glyph.draw(ctx, targetX, targetY, diameter, pointerFeedback.offset, drawStyle);
     } else {
       pointerFeedback.reset();
-      pointerFeedback.glyph.draw(ctx, targetX, targetY, diameter, 0);
+      pointerFeedback.glyph.draw(ctx, targetX, targetY, diameter, 0, drawStyle);
     }
     return;
   }
 
   pointerFeedback.reset();
 
-  // Subtle precision click dot when system pointer leads ahead of the cat (optional companion cue)
-  if (
-    !config.hideSystemCursor &&
-    !idleHidden &&
-    config.showHotspotDot &&
-    lastResult &&
-    !dragRecognizer.dragging &&
-    Math.hypot(targetX - lastResult.x, targetY - lastResult.y) > 48
-  ) {
+  // Subtle precision click dot when system pointer leads ahead of the cat
+  if (showHotspotCompanion && lastResult) {
     const away = Math.hypot(targetX - lastResult.x, targetY - lastResult.y);
     const dotAlpha = Math.min(0.45, (away - 48) / 110);
     const grad = ctx.createRadialGradient(targetX, targetY, 0.5, targetX, targetY, 6.5);
@@ -496,15 +619,62 @@ function drawPointerDotLayer(timeSec: number, reduced: boolean): void {
   }
 }
 
+function updateAndDrawDragYarn(
+  ctx: CanvasRenderingContext2D,
+  held: boolean,
+  timeSec: number,
+  dt: number,
+  scale: number,
+  baseOpacity: number
+): boolean {
+  if (!config.dragYarn) {
+    dragYarnBall = null;
+    dragYarnHeld = false;
+    return false;
+  }
+
+  if (held && !dragYarnHeld) {
+    dragYarnHeld = true;
+    dragYarnBall = new YarnBall(targetX, targetY + 14 * scale, clamp(0.92 * scale, 0.65, 1.35));
+    dragYarnBall.startDrag(targetX, targetY);
+  } else if (!held && dragYarnHeld) {
+    dragYarnHeld = false;
+    dragYarnReleasedSec = timeSec;
+    dragYarnBall?.endDrag(false);
+  }
+
+  if (!dragYarnBall) return false;
+
+  if (dragYarnHeld) {
+    dragYarnBall.setVisualScale(clamp(0.92 * scale, 0.65, 1.35));
+    dragYarnBall.carry(targetX, targetY + 14 * scale, dt, 0.68, window.innerWidth, window.innerHeight);
+    dragYarnBall.render(ctx, YARN_DRAG_OPACITY * baseOpacity);
+    return true;
+  }
+
+  const sinceDrop = timeSec - dragYarnReleasedSec;
+  if (sinceDrop >= YARN_FADE_DURATION_SEC) {
+    dragYarnBall = null;
+    return false;
+  }
+
+  dragYarnBall.update(dt, window.innerWidth, window.innerHeight, false);
+  const fade = clamp((YARN_FADE_DURATION_SEC - sinceDrop) / 0.5, 0, 1);
+  dragYarnBall.render(ctx, YARN_DRAG_OPACITY * fade * baseOpacity);
+  return true;
+}
+
 function tick(nowMs: number): void {
+  rafId = null;
   const timeSec = nowMs / 1000;
+  const frameDt = clamp(timeSec - lastTickSec, 0.001, 0.05);
+  lastTickSec = timeSec;
   const reduced = isReducedMotion();
 
   if (!config.overlayEnabled || config.paused || surfaceGate.suspended) {
-    if (lastResult !== null || pushedIdleHidden) {
+    if (lastResult !== null || pushedIdleHidden || dotCanvasDirty) {
       stopOverlaySession();
     }
-    requestAnimationFrame(tick);
     return;
   }
 
@@ -513,6 +683,8 @@ function tick(nowMs: number): void {
   const hasInput = moved || pendingHit !== 0 || pendingScrollX !== 0 || pendingScrollY !== 0;
   if (hasInput || buttonsMask !== 0) {
     lastInputSec = timeSec;
+    deepSleeping = false;
+    sleepEnteredSec = null;
   }
   lastSampledX = targetX;
   lastSampledY = targetY;
@@ -522,36 +694,57 @@ function tick(nowMs: number): void {
   if (idleHidden !== shouldIdleHide) {
     idleHidden = shouldIdleHide;
     syncIdleCursorNative(idleHidden);
-    // Force immediate paint on transition so the canvas seamlessly catches or releases the ball
+    deepSleeping = false;
     lastCatPaintMs = 0;
   }
 
-  // 1. Always paint the pointer dot layer at full display refresh rate (1:1 low latency)
-  drawPointerDotLayer(timeSec, reduced);
+  const held = dragRecognizer.sample(targetX, targetY, (buttonsMask & 1) !== 0, timeSec);
 
-  // 2. Throttle cat canvas to 8 Hz while asleep (composited #sleep-marks Zzz stays 60fps+)
+  // 1. Paint pointer dot / glowing red laser layer at display refresh rate when visible
+  drawPointerDotLayer(timeSec, reduced, held);
+
+  // 2. Dual-rate & Low-Power (30 FPS) cadence + PR #13 Zero-Draw Deep Sleep hibernation
+  const dragYarnActive = Boolean(dragYarnBall);
   const isSleepingQuiet =
     Boolean(lastResult?.sleeping) &&
     !lastResult?.ballActive &&
+    !lastResult?.groomingActive &&
+    !lastResult?.speechlessActive &&
+    !dragYarnActive &&
     !hasInput &&
     buttonsMask === 0 &&
     timeSec - lastInputSec > HIDE_DELAY_SEC &&
     !entrancePending &&
     entranceStartSec === null;
-  const minIntervalMs = isSleepingQuiet ? 125 : 15;
+
+  if (isSleepingQuiet) {
+    if (sleepEnteredSec === null) sleepEnteredSec = timeSec;
+    if (timeSec - sleepEnteredSec >= DEEP_SLEEP_SETTLE_SEC) {
+      // PR #13: Hold the sleeping pose and stop RAF completely until input arrives!
+      deepSleeping = true;
+      reportOverlayStatus('sleeping');
+      return;
+    }
+  } else {
+    sleepEnteredSec = null;
+    reportOverlayStatus('active');
+  }
+
+  const activeIntervalMs = config.lowPowerMode ? 33.3 : 15;
+  const minIntervalMs = isSleepingQuiet ? 125 : activeIntervalMs;
   if (!pendingReset && nowMs - lastCatPaintMs < minIntervalMs) {
-    requestAnimationFrame(tick);
+    scheduleNextFrame();
     return;
   }
   lastCatPaintMs = nowMs;
 
-  const held = dragRecognizer.sample(targetX, targetY, (buttonsMask & 1) !== 0, timeSec);
   const followed = follower.advance(targetX, targetY, timeSec, config.followSpeed, held);
   const chased = chase.sample(followed.x, followed.y, timeSec, held || buttonsMask !== 0);
 
   const scale = getOverlayScale();
   const gap = clamp(config.pointerGap || 0, 0, 60);
   const diameter = clamp(Math.round(config.dotDiameter || 6), 4, 8);
+  const pointerStyle = getEffectivePointerStyle();
 
   // Compute per-monitor margins and taskbar clearance band
   const mon: ScreenRect = activeMonitorRect ?? {
@@ -587,10 +780,11 @@ function tick(nowMs: number): void {
       pendingAction !== ''
   );
   const { entry, alpha } = computeEntrance(timeSec, interrupt, reduced);
+  const combinedOpacity = clamp(alpha * getEffectiveOpacity(), 0, 1);
   const idleAge = idleHidden ? Math.max(0, timeSec - lastInputSec - HIDE_DELAY_SEC) : -1;
-  const dotVisible = config.hideSystemCursor || idleHidden;
+  const dotVisible = pointerStyle !== 'system' || idleHidden;
   const effectiveHint: CursorHintValue =
-    config.hideSystemCursor && config.pointerFeedback && !idleHidden
+    pointerStyle !== 'system' && config.pointerFeedback && !idleHidden
       ? pointerFeedback.hint
       : rawCursorHint;
 
@@ -622,7 +816,9 @@ function tick(nowMs: number): void {
       margins,
       clear: config.keepControlsClear,
       clearTopRight: true,
+      clearTopStrip: config.keepControlsClear,
       dotVisible,
+      pointerStyle,
       idleAge,
       diameter,
       entry,
@@ -632,8 +828,13 @@ function tick(nowMs: number): void {
       nowMs,
       viewBounds: [8, 8, window.innerWidth - 8, window.innerHeight - 8],
       useExternalSleepMarks: true,
-      opacity: alpha,
+      opacity: combinedOpacity,
+      idleSleepSec: config.idleSleepSec,
+      idleGrooming: config.idleGrooming,
+      speechlessReaction: config.speechlessReaction,
     });
+
+    updateAndDrawDragYarn(ctx, held, timeSec, frameDt, scale, combinedOpacity);
 
     lastResult = result;
     updateSleepMarks(result.sleepMarks);
@@ -646,7 +847,7 @@ function tick(nowMs: number): void {
   pendingAction = '';
   pendingReset = false;
 
-  requestAnimationFrame(tick);
+  scheduleNextFrame();
 }
 
-requestAnimationFrame(tick);
+scheduleNextFrame();

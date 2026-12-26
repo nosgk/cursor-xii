@@ -19,16 +19,20 @@ import { YarnBall } from '../engine/yarn';
 import { PetAudio, SOUND_CLIPS, SOUND_LOOPS, SOUND_VOICES } from '../engine/audio';
 
 describe('CatPose, CatRig & CatClips runtime integration', () => {
-  it('loads all 16 clips with finite 3D solved skeletons across all 13 built-in CatRig pets', () => {
+  it('loads all 16 clips with finite 3D solved skeletons across all 15 built-in CatRig pets', () => {
     expect(SHEET_CLIPS).toHaveLength(16);
-    expect(COAT_ORDER).toHaveLength(13);
+    expect(COAT_ORDER).toHaveLength(15);
     for (const species of COAT_ORDER) {
       const coatKey = resolveCoatKey(species);
       expect(CatRig.COATS[coatKey]).toBeDefined();
     }
+    expect(CatRig.ANIMALS.calicoCat).toBeDefined();
+    expect(CatRig.ANIMALS.goldenCat).toBeDefined();
 
     const sampleSpecies = [
       'black-cat',
+      'calico-cat',
+      'golden-shaded-cat',
       'brown-dog',
       'pug',
       'dachshund',
@@ -79,6 +83,10 @@ describe('CatPose, CatRig & CatClips runtime integration', () => {
     expect(normalizeSpeciesId('pug')).toBe('pug');
     expect(normalizeSpeciesId('dachshund')).toBe('dachshund');
     expect(normalizeSpeciesId('golden')).toBe('golden-retriever');
+    expect(normalizeSpeciesId('calico')).toBe('calico-cat');
+    expect(normalizeSpeciesId('calico-cat')).toBe('calico-cat');
+    expect(normalizeSpeciesId('goldenShaded')).toBe('golden-shaded-cat');
+    expect(normalizeSpeciesId('golden-shaded-cat')).toBe('golden-shaded-cat');
     expect(normalizeSpeciesId('hamster')).toBe('hamster');
     expect(normalizeSpeciesId('rabbit')).toBe('rabbit');
     expect(normalizeSpeciesId('black')).toBe('black-cat');
@@ -91,6 +99,8 @@ describe('CatPose, CatRig & CatClips runtime integration', () => {
     expect(getAnimalFamily('hamster')).toBe('hamster');
     expect(getAnimalFamily('rabbit')).toBe('rabbit');
     expect(getAnimalFamily('black-cat')).toBe('cat');
+    expect(getAnimalFamily('calico-cat')).toBe('cat');
+    expect(getAnimalFamily('golden-shaded-cat')).toBe('cat');
 
     expect(getAnimalScale('pug')).toBeCloseTo(0.95, 2);
     expect(getAnimalScale('golden-retriever')).toBeCloseTo(1.04, 2);
@@ -296,6 +306,8 @@ describe('CatController physics, gestures & locking transitions', () => {
 
     const audio = new PetAudio();
     expect(audio.resolveVoiceKey('black')).toBe('cat');
+    expect(audio.resolveVoiceKey('calico')).toBe('cat');
+    expect(audio.resolveVoiceKey('goldenShaded')).toBe('cat');
     expect(audio.resolveVoiceKey('dog')).toBe('dog');
     expect(audio.resolveVoiceKey('brown-dog')).toBe('dog');
     expect(audio.resolveVoiceKey('pug')).toBe('pug');
@@ -311,7 +323,18 @@ describe('CatController physics, gestures & locking transitions', () => {
     audio.setEnabled(true);
     audio.paw('left');
     audio.paw('both');
-    for (const coat of ['black', 'orange', 'dog', 'pug', 'dachshund', 'golden', 'hamster', 'rabbit']) {
+    for (const coat of [
+      'black',
+      'orange',
+      'calico',
+      'goldenShaded',
+      'dog',
+      'pug',
+      'dachshund',
+      'golden',
+      'hamster',
+      'rabbit',
+    ]) {
       audio.meow(1, coat);
       audio.meow(0, coat);
       audio.frame('purr360', coat);

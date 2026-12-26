@@ -227,6 +227,7 @@ export interface LocaleStrings {
     pointerStyleAria: string;
     pointerSystem: string;
     pointerDot: string;
+    pointerLaser: string;
     dotSizeTitle: string;
     dotSizeDesc: string;
     dotSizeAria: string;
@@ -239,6 +240,14 @@ export interface LocaleStrings {
     idleHideDesc: string;
     keepClearTitle: string;
     keepClearDesc: string;
+    lowPowerTitle: string;
+    lowPowerDesc: string;
+    dragYarnTitle: string;
+    dragYarnDesc: string;
+    idleGroomingTitle: string;
+    idleGroomingDesc: string;
+    speechlessTitle: string;
+    speechlessDesc: string;
     startupTitle: string;
     startupDesc: string;
     playVoice: string;
@@ -246,17 +255,26 @@ export interface LocaleStrings {
     resumePet: string;
     pausePet: string;
     downloadWin11: string;
+    adminTitle: string;
+    adminDesc: string;
+    adminElevatedHint: string;
+    adminBtn: string;
+    adminBadge: string;
+    remoteBadge: string;
     previewCanvasTitle: string;
     customCoatName: string;
     speedInstant: string;
     pointerSummaryDot: (px: number) => string;
+    pointerSummaryLaser: (px: number) => string;
     pointerSummarySystem: string;
     previewMeta: (pointer: string, scale: string, speed: string, gap: number) => string;
     previewCuesAria: string;
     demoStatic: string;
+    demoLink: string;
     demoText: string;
     demoZoom: string;
     demoResize: string;
+    demoExtras: string;
     demoCatch: string;
     packsTitle: string;
     packsSub: string;
@@ -269,8 +287,10 @@ export interface LocaleStrings {
     deletePetTitle: string;
     physicsTitle: string;
     petSize: string;
+    petOpacity: string;
     followSpeed: string;
     pointerGap: string;
+    idleSleepSec: string;
     soundVolume: string;
     reactClicksTitle: string;
     reactClicksDesc: string;
@@ -321,7 +341,7 @@ const ZH: LocaleStrings = {
   htmlLang: 'zh-CN',
   pageTitle: '猫咪光标 — 3D 骨骼桌面宠物与互动游乐场',
   metaDescription:
-    '猫咪光标（Cursor XII）— 内置 14 只 3D 骨骼宠物（含 7 只猫咪、棕毛小狗、巴哥犬、腊肠犬、金毛、黄金仓鼠、灰毛兔与黑剑大狗狗玛利喀斯），配备 65 条真实宠物音效、.zip 自定义 3D 模型导入与 Windows 11 桌面宠物。',
+    '猫咪光标（Cursor XII）— 内置 16 只 3D 骨骼宠物（含 9 只猫咪、棕毛小狗、巴哥犬、腊肠犬、金毛、黄金仓鼠、灰毛兔与黑剑大狗狗玛利喀斯），配备 65 条真实宠物音效、.zip 自定义 3D 模型导入与 Windows 11 桌面宠物。',
   brandTitle: '猫咪光标',
   brandAriaLabel: '猫咪光标首页',
   navAriaLabel: '页面导航',
@@ -339,15 +359,17 @@ const ZH: LocaleStrings = {
     soundOn: '声音已开启（点击静音）',
     soundOff: '声音已静音（点击开启）',
     soundToggleAria: '切换声音开关',
-    catsTriggerAria: '选择内置 14 只宠物或导入自定义宠物',
-    catsTriggerTitle: '内置 14 只宠物 / 导入自定义宠物',
-    catsGroupAria: '选择内置 14 只宠物或自定义宠物',
+    catsTriggerAria: '选择内置 16 只宠物或导入自定义宠物',
+    catsTriggerTitle: '内置 16 只宠物 / 导入自定义宠物',
+    catsGroupAria: '选择内置 16 只宠物或自定义宠物',
     importZipTitle: '导入自定义 3D 宠物 (.zip)',
     importZipAria: '导入自定义 3D 宠物压缩包 (.zip)',
   },
   species: {
     'black-cat': { label: '黑猫', shortName: '黑猫' },
     'orange-cat': { label: '橘猫', shortName: '橘猫' },
+    'calico-cat': { label: '三花猫', shortName: '三花猫' },
+    'golden-shaded-cat': { label: '金渐层', shortName: '金渐层' },
     'brown-dog': { label: '棕毛小狗', shortName: '小狗' },
     pug: { label: '巴哥犬', shortName: '巴哥犬' },
     dachshund: { label: '腊肠犬', shortName: '腊肠犬' },
@@ -488,7 +510,7 @@ const ZH: LocaleStrings = {
   pets: {
     eyebrow: '宠物工坊与自定义模型',
     title: '内置宠物与 3D 模型导入',
-    subtitle: '自由切换内置 14 只 3D 骨骼宠物（含完整专属动画与真实音效），或通过开放的 .zip 接口与 AI 提示词打造专属 3D 桌面伙伴。',
+    subtitle: '自由切换内置 16 只 3D 骨骼宠物（含三花猫、金渐层等完整专属动画与真实音效），或通过开放的 .zip 接口与 AI 提示词打造专属 3D 桌面伙伴。',
     importTitle: '导入自定义 3D 宠物（.zip 压缩包）',
     importSub:
       '与内置 3D 宠物同源的<strong>真 3D 骨骼建模</strong>导入接口：支持程序化 3D 骨骼模型（<code>manifest.json</code> <code>kind: "rig3d"</code>）与外部 3D 网格（<code>.obj + .mtl</code> / <code>.glb</code> 自动绑骨），导入后自动支持 360° 实时旋转与全部 16 组骨骼动画。',
@@ -511,9 +533,9 @@ const ZH: LocaleStrings = {
     aiStep2: '粘贴给 AI 并把末尾【】改成你想做的 3D 宠物',
     aiStep3: '将 AI 输出的 <code>manifest.json</code>（或 <code>.obj/.glb</code>）压缩成 <code>.zip</code> 拖入上方即可互动',
     builtinTitle: (importedCount) =>
-      `内置 14 只宠物${importedCount > 0 ? ` · 已额外导入 ${importedCount} 只` : ''}`,
+      `内置 16 只宠物${importedCount > 0 ? ` · 已额外导入 ${importedCount} 只` : ''}`,
     builtinSub:
-      '包含 7 只经典猫咪、棕毛小狗、巴哥犬、腊肠犬、金毛寻回犬、黄金仓鼠、灰毛兔（全套独立 3D 骨骼与真实音效）以及艾尔登法环「玛利喀斯 · 黑剑大狗狗」。',
+      '包含 9 只经典猫咪（含 3D 斑块三花猫与软毛金渐层）、棕毛小狗、巴哥犬、腊肠犬、金毛寻回犬、黄金仓鼠、灰毛兔（全套独立 3D 骨骼与真实音效）以及艾尔登法环「玛利喀斯 · 黑剑大狗狗」。',
     backToPlay: '前往游乐场互动',
     builtinBadge: '3D 骨骼',
     builtinSubText: (index) => `内置 #${index + 1} · 3D 投影骨骼模型`,
@@ -535,56 +557,74 @@ const ZH: LocaleStrings = {
   desktop: {
     eyebrow: 'Windows 11 桌面控制中心',
     title: '桌面宠物偏好设置',
-    subtitle: '配置多屏透明覆盖层、精准小黑点光标、交互状态反馈、物理跟随手感与自定义毛色方案。',
+    subtitle: '配置多屏透明覆盖层、小黑点 / 发光激光笔光标、待机舔爪与无语反应、节能模式及自定义毛色方案。',
     cardTitle: 'Windows 11 桌面宠物',
     cardSub:
-      '透明穿透多屏覆盖层，集成可配置小黑点、交互光标形态反馈、静止 1 秒按球入睡、任务栏与操作区避让以及原生 Win32 鼠标与音量联动。',
+      '透明穿透多屏覆盖层，支持小黑点与发光红点激光笔（悬停链接变小老鼠）、70% 半透明拖拽毛线球、精确触摸板双指翻滚、顶部标题栏与任务栏避让以及原生 Win32 守护。',
     envNative: 'Win11 原生客户端',
     envWeb: '网页预览模式',
     overlayTitle: '桌面宠物覆盖层',
     overlayDesc: '让你的 3D 宠物在全部 Windows 11 显示器上自由漫步',
     pauseTitle: '暂停宠物（Ctrl + Alt + P）',
-    pauseDesc: '冻结桌面覆盖层并立即恢复原生系统光标',
+    pauseDesc: '冻结桌面覆盖层、停止渲染循环并立即恢复原生系统光标',
     pointerStyleTitle: '光标样式',
-    pointerStyleDesc: '选择保留系统箭头，或切换为低延迟精准小黑点',
+    pointerStyleDesc: '选择系统箭头、低延迟精准小黑点，或发光红点激光笔（链接悬停变为激光小老鼠）',
     pointerStyleAria: '选择光标样式',
     pointerSystem: '系统光标',
     pointerDot: '小黑点',
-    dotSizeTitle: '小黑点尺寸',
-    dotSizeDesc: '仅在「小黑点」模式下生效（4px / 6px / 8px）',
-    dotSizeAria: '选择小黑点尺寸',
+    pointerLaser: '红点激光',
+    dotSizeTitle: '光标尺寸',
+    dotSizeDesc: '在「小黑点」与「红点激光」模式下生效（4px / 6px / 8px）',
+    dotSizeAria: '选择光标尺寸',
     sizeSmall: '小',
     sizeMedium: '中',
     sizeLarge: '大',
     feedbackTitle: '交互光标反馈',
-    feedbackDesc: '点击时回弹，悬停链接放大，选字、缩放或调整窗口时实时变换光标形态',
+    feedbackDesc: '点击回弹，悬停链接变形（激光模式呈发光小老鼠），选字、缩放、移动、准星与禁用状态实时自适应',
     idleHideTitle: '静止 1 秒后隐藏光标',
-    idleHideDesc: '停下 1 秒后宠物按住小黑点并拨到身下入睡；轻挪低头找点，快移立刻追赶',
-    keepClearTitle: '避让系统操作区',
-    keepClearDesc: '自动避开光标热点、窗口控制按钮、任务栏图标与文本选区',
-    startupTitle: '开机自动启动',
-    startupDesc: '登录 Windows 11 时自动最小化运行于系统托盘',
+    idleHideDesc: '停下 1 秒后宠物按住光点并拨到身下入睡；轻挪低头找点，快移立刻追赶',
+    keepClearTitle: '避让系统操作区与顶部标题栏',
+    keepClearDesc: '自动避开光标热点、窗口顶部 44px 标题栏按钮、任务栏图标与文本选区',
+    lowPowerTitle: '低功耗模式（30 帧 + 深睡休眠）',
+    lowPowerDesc: '覆盖层上限限制在 30 FPS，深睡 8 秒后完全停止动画循环以大幅降低 CPU/GPU 占用',
+    dragYarnTitle: '拖拽半透明毛线球',
+    dragYarnDesc: '桌面左键拖动时呈现 70% 半透明滚动毛线球，保持文字选区清晰可见',
+    idleGroomingTitle: '坐姿待机舔爪与挠耳',
+    idleGroomingDesc: '入睡延迟 ≥ 5 秒时，坐姿等待期间随机穿插舔爪或单眼微眯挠耳朵动画',
+    speechlessTitle: '追不上无语反应（···）',
+    speechlessDesc: '持续 2 秒高速甩动鼠标追不上时，宠物会无奈坐下眯眼并冒出「···」',
+    startupTitle: '开机静默自启',
+    startupDesc: '登录当前 Windows 账户时自动最小化运行于系统托盘',
     playVoice: '试听语音',
     sayMeow: '叫一声！',
     resumePet: '恢复宠物',
     pausePet: '暂停宠物',
     downloadWin11: '下载 Windows 11 桌面版',
-    previewCanvasTitle: '点击画布测试小黑点按压回弹效果',
+    adminTitle: '管理员窗口输入兼容（UIPI）',
+    adminDesc: '以管理员身份重启后，在任务管理器、管理员终端等提权窗口上也能响应滚轮、点击与拖拽。',
+    adminElevatedHint: '检测到当前前台为管理员窗口：Windows UIPI 正在拦截普通权限进程输入，建议提权重启。',
+    adminBtn: '以管理员身份重启',
+    adminBadge: '管理员模式',
+    remoteBadge: '远程桌面安全模式',
+    previewCanvasTitle: '点击画布测试光标按压回弹效果',
     customCoatName: '自定义毛色',
     speedInstant: '即时跟随',
     pointerSummaryDot: (px) => `小黑点 ${px}px`,
+    pointerSummaryLaser: (px) => `红点激光 ${px}px`,
     pointerSummarySystem: '系统光标',
     previewMeta: (pointer, scale, speed, gap) =>
       `${pointer} · 缩放 ${scale} · 速度 ${speed} · 间距 ${gap} px`,
     previewCuesAria: '交互光标状态演示',
     demoStatic: '常规',
+    demoLink: '链接',
     demoText: '选字',
     demoZoom: '缩放',
     demoResize: '调窗',
+    demoExtras: '移动/禁用',
     demoCatch: '演示抓点',
     packsTitle: '内置 3D 宠物与自定义模型包（.zip）',
     packsSub:
-      '已内置 14 只 3D 骨骼宠物（7 只猫咪、4 只狗狗、黄金仓鼠、灰毛兔与黑剑大狗狗玛利喀斯），并支持导入任意 <code>.zip</code> 3D 宠物包（<code>rig3d</code> 骨骼建模或外部 <code>.obj</code> / <code>.glb</code> 自动绑骨）。',
+      '已内置 16 只 3D 骨骼宠物（9 只猫咪含三花猫与金渐层、4 只狗狗、黄金仓鼠、灰毛兔与黑剑大狗狗玛利喀斯），并支持导入任意 <code>.zip</code> 3D 宠物包（<code>rig3d</code> 骨骼建模或外部 <code>.obj</code> / <code>.glb</code> 自动绑骨）。',
     packsEmpty: '暂未导入自定义宠物包。拖入任意 <code>.zip</code> 宠物压缩包即可自动解析。',
     importZipBtn: '导入 3D .zip 宠物',
     dropzoneStrong: '拖拽 3D 宠物 .zip 压缩包到此处，或点击选择文件',
@@ -592,15 +632,17 @@ const ZH: LocaleStrings = {
     inUse: '使用中',
     exportZipTitle: '导出 3D .zip 压缩包',
     deletePetTitle: '移除此宠物',
-    physicsTitle: '尺寸、物理手感与全局触发',
+    physicsTitle: '尺寸、透明度、物理手感与全局触发',
     petSize: '宠物缩放比例',
+    petOpacity: '宠物不透明度',
     followSpeed: '跟随响应速度',
     pointerGap: '光标安全间距',
+    idleSleepSec: '静置入睡延迟',
     soundVolume: '音效音量',
     reactClicksTitle: '响应全局鼠标点击',
     reactClicksDesc: '在 Windows 任意位置按下左键、右键或中键时触发拍爪动作',
-    reactScrollTitle: '响应滚轮滚动',
-    reactScrollDesc: '滚动任意窗口内容时蜷成一团翻滚互动',
+    reactScrollTitle: '响应滚轮与触摸板双指滚动',
+    reactScrollDesc: '鼠标滚轮与 Windows 精确触摸板双指滑动（含 Chrome / Electron）均可触发翻滚互动',
     reactBusyTitle: '检测系统加载光标',
     reactBusyDesc: '当 Windows 显示繁忙圆环时坐下并展示旋转等待特效',
     reactVolumeTitle: '响应系统音量快捷键',
@@ -614,9 +656,9 @@ const ZH: LocaleStrings = {
     tabbyStripes: '虎斑条纹',
     eyeColor: '眼睛颜色',
     mouthAccent: '嘴部点缀',
-    safetyTitle: 'Windows 11 光标安全保障：',
+    safetyTitle: 'Windows 11 光标与远控安全保障：',
     safetyBody:
-      '开启「小黑点」或「静止 1 秒后隐藏光标」时，无论是退出程序、按下暂停快捷键（<code>Ctrl+Alt+P</code>）、关闭覆盖层，还是切换至系统弹窗与开始菜单，均会通过 <code>SPI_SETCURSORS</code> 即时恢复原版 Windows 光标。',
+      '内置独立崩溃恢复守护进程（支持 <code>--restore</code>），无论退出、暂停（<code>Ctrl+Alt+P</code>）、异常强杀，还是检测到 RDP / 向日葵 / ToDesk / RustDesk / UU 远程桌面，都会自动通过 <code>SPI_SETCURSORS</code> 恢复并让出系统原版光标。',
   },
   square: {
     tabPlay: '游乐场',
@@ -648,7 +690,7 @@ const EN: LocaleStrings = {
   htmlLang: 'en',
   pageTitle: 'Cat Cursor — 3D Skeletal Desktop Pet & Playground',
   metaDescription:
-    'Cat Cursor (Cursor XII) — 14 built-in 3D skeletal pets (7 cats, Brown dog, Pug, Dachshund, Golden retriever, Golden hamster, Grey rabbit, and Maliketh), 65 real pet audio samples, custom .zip 3D importer, and Windows 11 desktop pet.',
+    'Cat Cursor (Cursor XII) — 16 built-in 3D skeletal pets (9 cats including Calico & Golden Shaded, Brown dog, Pug, Dachshund, Golden retriever, Golden hamster, Grey rabbit, and Maliketh), 65 real pet audio samples, custom .zip 3D importer, and Windows 11 desktop pet.',
   brandTitle: 'Cat Cursor',
   brandAriaLabel: 'Cat Cursor home',
   navAriaLabel: 'Primary navigation',
@@ -666,8 +708,8 @@ const EN: LocaleStrings = {
     soundOn: 'Sound on (click to mute)',
     soundOff: 'Sound muted (click to unmute)',
     soundToggleAria: 'Toggle sound',
-    catsTriggerAria: 'Choose from 14 built-in pets or import a custom pet',
-    catsTriggerTitle: '14 built-in pets / Import custom pet',
+    catsTriggerAria: 'Choose from 16 built-in pets or import a custom pet',
+    catsTriggerTitle: '16 built-in pets / Import custom pet',
     catsGroupAria: 'Choose a built-in or custom 3D pet',
     importZipTitle: 'Import custom 3D pet (.zip)',
     importZipAria: 'Import custom 3D pet archive (.zip)',
@@ -675,6 +717,8 @@ const EN: LocaleStrings = {
   species: {
     'black-cat': { label: 'Black Cat', shortName: 'Black Cat' },
     'orange-cat': { label: 'Orange Tabby', shortName: 'Orange' },
+    'calico-cat': { label: 'Calico Cat', shortName: 'Calico' },
+    'golden-shaded-cat': { label: 'Golden Shaded Cat', shortName: 'Golden Cat' },
     'brown-dog': { label: 'Brown Dog', shortName: 'Brown Dog' },
     pug: { label: 'Pug', shortName: 'Pug' },
     dachshund: { label: 'Dachshund', shortName: 'Dachshund' },
@@ -817,7 +861,7 @@ To do
     eyebrow: 'Pet Workshop & Custom Models',
     title: 'Built-in Pets & 3D Model Import',
     subtitle:
-      'Switch between 14 built-in 3D skeletal pets with authentic animations and real sounds, or build your own companion using the open .zip format and AI creator prompt.',
+      'Switch between 16 built-in 3D skeletal pets (including Calico & Golden Shaded cats) with authentic animations and real sounds, or build your own companion using the open .zip format and AI creator prompt.',
     importTitle: 'Import Custom 3D Pet (.zip Archive)',
     importSub:
       'True <strong>3D skeletal rigging</strong> powered by the same engine as the built-in pets: supports procedural 3D rigs (<code>manifest.json</code> <code>kind: "rig3d"</code>) and external 3D meshes (<code>.obj + .mtl</code> / <code>.glb</code> auto-rigging) with full 360° rotation and all 16 animation clips.',
@@ -840,9 +884,9 @@ To do
     aiStep2: 'Paste into your AI assistant and replace the bracketed idea at the end',
     aiStep3: 'Zip the generated <code>manifest.json</code> (or <code>.obj/.glb</code>) and drop it above to play',
     builtinTitle: (importedCount) =>
-      `14 Built-in 3D Pets${importedCount > 0 ? ` · ${importedCount} Custom Imported` : ''}`,
+      `16 Built-in 3D Pets${importedCount > 0 ? ` · ${importedCount} Custom Imported` : ''}`,
     builtinSub:
-      'Includes 7 classic cats, Brown Dog, Pug, Dachshund, Golden Retriever, Golden Hamster, Grey Rabbit (each with dedicated 3D rigs & real sounds), plus Maliketh, the Black Blade.',
+      'Includes 9 classic cats (with depth-mapped Calico & Golden Shaded rigs), Brown Dog, Pug, Dachshund, Golden Retriever, Golden Hamster, Grey Rabbit (each with dedicated 3D rigs & real sounds), plus Maliketh, the Black Blade.',
     backToPlay: 'Go to Playground',
     builtinBadge: '3D Rig',
     builtinSubText: (index) => `Built-in #${index + 1} · 3D projected skeletal rig`,
@@ -865,56 +909,74 @@ To do
     eyebrow: 'Windows 11 Desktop Hub',
     title: 'Desktop Pet Preferences',
     subtitle:
-      'Configure the transparent multi-monitor overlay, precision black-dot pointer, contextual cues, follow physics, and custom coat colors.',
+      'Configure the transparent multi-monitor overlay, black-dot or glowing laser pointer, idle grooming & speechless reactions, eco mode, and custom coat colors.',
     cardTitle: 'Windows 11 Desktop Pet',
     cardSub:
-      'Click-through multi-monitor overlay with a configurable pointer dot, contextual cursor feedback, 1-second idle dot catch, taskbar avoidance, and native Win32 mouse & volume hooks.',
+      'Click-through multi-monitor overlay with Black Dot and Red Laser pointer (turns into a tiny glowing mouse over links), 70% translucent drag yarn, Precision Touchpad scrolling, titlebar & taskbar clearance, and crash-safe Win32 cursor guards.',
     envNative: 'Win11 Native',
     envWeb: 'Web Preview',
     overlayTitle: 'Desktop pet overlay',
     overlayDesc: 'Show your 3D pet roaming freely across all Windows 11 monitors',
     pauseTitle: 'Pause pet (Ctrl + Alt + P)',
-    pauseDesc: 'Freeze the overlay and immediately restore the native system cursor',
+    pauseDesc: 'Freeze the overlay, halt rendering, and immediately restore the native system cursor',
     pointerStyleTitle: 'Pointer style',
-    pointerStyleDesc: 'Keep the standard system arrow or switch to a crisp low-latency black dot',
+    pointerStyleDesc: 'Keep the system arrow, use a precision black dot, or project a glowing red laser dot (tiny mouse over links)',
     pointerStyleAria: 'Pointer style',
     pointerSystem: 'System cursor',
     pointerDot: 'Black dot',
-    dotSizeTitle: 'Dot size',
-    dotSizeDesc: 'Applies in Black dot mode only (4px / 6px / 8px)',
-    dotSizeAria: 'Dot size',
+    pointerLaser: 'Red laser',
+    dotSizeTitle: 'Pointer size',
+    dotSizeDesc: 'Applies in Black dot and Red laser modes (4px / 6px / 8px)',
+    dotSizeAria: 'Pointer size',
     sizeSmall: 'Small',
     sizeMedium: 'Medium',
     sizeLarge: 'Large',
     feedbackTitle: 'Pointer feedback',
-    feedbackDesc: 'Bounce on click, grow over links, and morph for text I-Beam, zoom, and window resize cues',
+    feedbackDesc: 'Bounce on click, morph over links (glowing laser mouse in laser mode), text I-beam, zoom, resize, move, crosshair, and forbidden cues',
     idleHideTitle: 'Hide pointer after 1s idle',
     idleHideDesc: 'After 1 second still, your pet pins and scoops the dot to nap; nudge gently to peek or move fast to chase',
-    keepClearTitle: 'Keep controls clear',
-    keepClearDesc: 'Steer your pet clear of the pointer hotspot, window buttons, taskbar icons, and text selection',
-    startupTitle: 'Launch on Windows startup',
+    keepClearTitle: 'Keep controls & titlebars clear',
+    keepClearDesc: 'Steer clear of the pointer hotspot, top 44px window titlebars, taskbar icons, and text selection',
+    lowPowerTitle: 'Low-power mode (30 FPS + deep sleep)',
+    lowPowerDesc: 'Cap overlay rendering to 30 FPS and suspend the animation loop after 8s of deep sleep to save battery & CPU',
+    dragYarnTitle: 'Translucent drag yarn',
+    dragYarnDesc: 'Roll a 70% translucent yarn ball during desktop drag gestures so selected text and icons stay readable',
+    idleGroomingTitle: 'Idle grooming (lick paw & ear scratch)',
+    idleGroomingDesc: 'While sitting before nap (sleep delay >= 5s), randomly mix in paw-licking and winking ear-scratch animations',
+    speechlessTitle: 'Speechless reaction (...)',
+    speechlessDesc: 'If rapid cursor sweeps outrun your pet for 2 seconds, it sits down deadpan with pulsing ellipsis dots',
+    startupTitle: 'Silent launch on Windows startup',
     startupDesc: 'Start minimized in the Windows 11 system tray on sign-in',
     playVoice: 'Play Voice',
     sayMeow: 'Say Hi!',
     resumePet: 'Resume Pet',
     pausePet: 'Pause Pet',
     downloadWin11: 'Download for Windows 11',
-    previewCanvasTitle: 'Click to test pointer dot press rebound',
+    adminTitle: 'Elevated Window Compatibility (UIPI)',
+    adminDesc: 'Restart as Administrator so scroll, clicks, and dragging also respond over Task Manager and elevated terminals.',
+    adminElevatedHint: 'Elevated foreground window detected: Windows UIPI is blocking input for standard processes. Restart as Administrator to restore full input.',
+    adminBtn: 'Restart as Administrator',
+    adminBadge: 'Admin',
+    remoteBadge: 'Remote Safe Mode',
+    previewCanvasTitle: 'Click to test pointer press rebound',
     customCoatName: 'Custom Coat',
     speedInstant: 'Instant',
     pointerSummaryDot: (px) => `Black dot ${px}px`,
+    pointerSummaryLaser: (px) => `Red laser ${px}px`,
     pointerSummarySystem: 'System cursor',
     previewMeta: (pointer, scale, speed, gap) =>
       `${pointer} · Scale ${scale} · Speed ${speed} · Gap ${gap} px`,
     previewCuesAria: 'Pointer preview cues',
     demoStatic: 'Normal',
+    demoLink: 'Link',
     demoText: 'Text',
     demoZoom: 'Zoom',
     demoResize: 'Resize',
+    demoExtras: 'Move/No',
     demoCatch: 'Catch demo',
     packsTitle: 'Built-in 3D Pets & Custom Packs (.zip)',
     packsSub:
-      'Comes with 14 built-in 3D skeletal pets (7 cats, 4 dogs, Golden Hamster, Grey Rabbit, plus Maliketh, the Black Blade) and supports importing any <code>.zip</code> 3D pet pack (<code>rig3d</code> JSON rigs or external <code>.obj</code> / <code>.glb</code> meshes).',
+      'Comes with 16 built-in 3D skeletal pets (9 cats including Calico & Golden Shaded, 4 dogs, Golden Hamster, Grey Rabbit, plus Maliketh, the Black Blade) and supports importing any <code>.zip</code> 3D pet pack (<code>rig3d</code> JSON rigs or external <code>.obj</code> / <code>.glb</code> meshes).',
     packsEmpty: 'No custom pet packs imported yet. Drop any <code>.zip</code> pet archive to parse automatically.',
     importZipBtn: 'Import 3D .zip Pet',
     dropzoneStrong: 'Drop a 3D pet .zip archive here, or click to browse',
@@ -922,15 +984,17 @@ To do
     inUse: 'Active',
     exportZipTitle: 'Export 3D .zip archive',
     deletePetTitle: 'Remove this pet',
-    physicsTitle: 'Size, Physics & Global Triggers',
+    physicsTitle: 'Size, Opacity, Physics & Global Triggers',
     petSize: 'Pet scale',
+    petOpacity: 'Pet opacity',
     followSpeed: 'Follow speed',
     pointerGap: 'Pointer clearance',
+    idleSleepSec: 'Sleep delay',
     soundVolume: 'Sound volume',
     reactClicksTitle: 'React to global clicks',
     reactClicksDesc: 'Left, right, and middle clicks swat paws anywhere in Windows',
-    reactScrollTitle: 'React to scroll wheel',
-    reactScrollDesc: 'Curl into a rolling ball whenever scrolling any window',
+    reactScrollTitle: 'React to wheel & touchpad scroll',
+    reactScrollDesc: 'Curl into a rolling ball on mouse wheel and Windows Precision Touchpad two-finger swipes (including Chrome & Electron)',
     reactBusyTitle: 'Detect Windows loading cursor',
     reactBusyDesc: 'Sit with spinning forehead dots whenever Windows shows a busy ring',
     reactVolumeTitle: 'React to system volume keys',
@@ -944,9 +1008,9 @@ To do
     tabbyStripes: 'Tabby stripes',
     eyeColor: 'Eye color',
     mouthAccent: 'Mouth accent',
-    safetyTitle: 'Windows 11 Safety Guarantee:',
+    safetyTitle: 'Windows 11 Cursor & Remote Desktop Safety:',
     safetyBody:
-      'Whenever Black dot or 1s idle hiding is active, quitting, pausing (<code>Ctrl+Alt+P</code>), disabling the overlay, or opening system dialogs and the Start menu immediately restores the native Windows cursor via <code>SPI_SETCURSORS</code>.',
+      'Backed by a lightweight crash-recovery guard process (plus <code>--restore</code>): quitting, pausing (<code>Ctrl+Alt+P</code>), unexpected termination, or active RDP / Sunlogin / ToDesk / RustDesk / TeamViewer sessions automatically restore and yield the native Windows cursor via <code>SPI_SETCURSORS</code>.',
   },
   square: {
     tabPlay: 'Playground',

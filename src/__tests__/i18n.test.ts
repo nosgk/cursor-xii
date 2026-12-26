@@ -61,6 +61,8 @@ describe('Bilingual i18n coverage (zh / en)', () => {
     setLocale('en');
     expect(getLocale()).toBe('en');
     expect(getLocalizedSpeciesLabel('black-cat', 'fallback', 'en')).toBe('Black Cat');
+    expect(getLocalizedSpeciesLabel('calico-cat', 'fallback', 'en')).toBe('Calico Cat');
+    expect(getLocalizedSpeciesLabel('golden-shaded-cat', 'fallback', 'en')).toBe('Golden Shaded Cat');
     expect(getLocalizedSpeciesLabel('brown-dog', 'fallback', 'en')).toBe('Brown Dog');
     expect(getLocalizedSpeciesLabel('pug', 'fallback', 'en')).toBe('Pug');
     expect(getLocalizedSpeciesLabel('dachshund', 'fallback', 'en')).toBe('Dachshund');
@@ -77,6 +79,8 @@ describe('Bilingual i18n coverage (zh / en)', () => {
     setLocale('zh');
     expect(getLocale()).toBe('zh');
     expect(getLocalizedSpeciesLabel('black-cat', 'fallback', 'zh')).toBe('黑猫');
+    expect(getLocalizedSpeciesLabel('calico-cat', 'fallback', 'zh')).toBe('三花猫');
+    expect(getLocalizedSpeciesLabel('golden-shaded-cat', 'fallback', 'zh')).toBe('金渐层');
     expect(getLocalizedSpeciesLabel('brown-dog', 'fallback', 'zh')).toBe('棕毛小狗');
     expect(getLocalizedSpeciesLabel('rabbit', 'fallback', 'zh')).toBe('灰毛兔');
     expect(getLocalizedSpeciesLabel('maliketh-black-blade', 'fallback', 'zh')).toBe(

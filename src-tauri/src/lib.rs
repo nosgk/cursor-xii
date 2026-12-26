@@ -6,7 +6,7 @@ pub mod win32;
 
 use animals::StoredAnimalPackDto;
 use config::{load_config, save_config, PetConfig};
-use events::OverlayBounds;
+use events::{GlobalInputEvent, OverlayBounds, RuntimeStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread;
@@ -19,6 +19,10 @@ pub struct AppState {
     pub overlay_bounds: Mutex<OverlayBounds>,
     pub idle_cursor_hidden: AtomicBool,
     pub surface_yielded: AtomicBool,
+    pub remote_session: AtomicBool,
+    pub elevated: bool,
+    pub elevated_foreground: AtomicBool,
+    pub overlay_status: Mutex<String>,
 }
 
 pub fn show_control_center_window(app: &AppHandle) {
@@ -34,10 +38,12 @@ pub fn sync_native_cursor_hidden(app: &AppHandle) {
     let cfg = state.config.lock().unwrap().clone();
     let overlay_active = cfg.overlay_enabled && !cfg.paused;
     let yielded = state.surface_yielded.load(Ordering::Acquire);
+    let remote = state.remote_session.load(Ordering::Acquire);
     let idle_hidden = state.idle_cursor_hidden.load(Ordering::Acquire);
     let should_hide = overlay_active
         && !yielded
-        && (cfg.hide_system_cursor || (cfg.hide_pointer_on_idle && idle_hidden));
+        && !remote
+        && (cfg.uses_custom_pointer() || (cfg.hide_pointer_on_idle && idle_hidden));
     win32::cursor_hide::set_hidden(should_hide);
 }
 
@@ -52,7 +58,31 @@ pub fn set_surface_yielded(app: &AppHandle, yielded: bool) {
     }
 }
 
-pub fn apply_and_broadcast_config(app: &AppHandle, next_cfg: PetConfig) {
+pub fn set_remote_session(app: &AppHandle, remote: bool) {
+    let state = app.state::<AppState>();
+    let prev = state.remote_session.swap(remote, Ordering::SeqCst);
+    if prev != remote {
+        sync_native_cursor_hidden(app);
+        tray::update_tray_tooltip(app);
+    }
+}
+
+pub fn set_elevated_foreground(app: &AppHandle, elevated_fg: bool) {
+    let state = app.state::<AppState>();
+    state
+        .elevated_foreground
+        .store(elevated_fg, Ordering::Release);
+}
+
+pub fn relaunch_as_admin_internal(app: &AppHandle) -> Result<(), String> {
+    win32::elevation::relaunch_elevated()?;
+    win32::stop_all_hooks();
+    app.exit(0);
+    Ok(())
+}
+
+pub fn apply_and_broadcast_config(app: &AppHandle, raw_cfg: PetConfig) {
+    let next_cfg = raw_cfg.normalized();
     let state = app.state::<AppState>();
     {
         let mut guard = state.config.lock().unwrap();
@@ -68,14 +98,18 @@ pub fn apply_and_broadcast_config(app: &AppHandle, next_cfg: PetConfig) {
     if let Some(overlay) = app.get_webview_window("overlay") {
         if overlay_active {
             let _ = overlay.show();
-            win32::overlay::reinforce_topmost(&overlay);
+            let mut bounds_guard = state.overlay_bounds.lock().unwrap();
+            let _ = win32::overlay::reinforce_topmost(&overlay, &mut bounds_guard);
         } else {
             let _ = overlay.hide();
         }
     }
 
     sync_native_cursor_hidden(app);
-    win32::autostart::set_launch_at_startup(next_cfg.launch_at_startup);
+    if win32::autostart::is_launch_at_startup_enabled() != next_cfg.launch_at_startup {
+        win32::autostart::set_launch_at_startup(next_cfg.launch_at_startup);
+    }
+    tray::update_tray_tooltip(app);
 
     let _ = app.emit("pet://config", next_cfg);
 }
@@ -103,6 +137,32 @@ fn toggle_pause(app: AppHandle, state: tauri::State<AppState>) -> bool {
 fn set_idle_cursor_hidden(app: AppHandle, state: tauri::State<AppState>, hidden: bool) {
     state.idle_cursor_hidden.store(hidden, Ordering::Release);
     sync_native_cursor_hidden(&app);
+}
+
+#[tauri::command]
+fn set_overlay_status(app: AppHandle, state: tauri::State<AppState>, status: String) {
+    {
+        let mut st = state.overlay_status.lock().unwrap();
+        if *st == status {
+            return;
+        }
+        *st = status;
+    }
+    tray::update_tray_tooltip(&app);
+}
+
+#[tauri::command]
+fn get_runtime_status(state: tauri::State<AppState>) -> RuntimeStatus {
+    RuntimeStatus {
+        elevated: state.elevated,
+        elevated_foreground: state.elevated_foreground.load(Ordering::Acquire),
+        remote_session: state.remote_session.load(Ordering::Acquire),
+    }
+}
+
+#[tauri::command]
+fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
+    relaunch_as_admin_internal(&app)
 }
 
 #[tauri::command]
@@ -136,17 +196,37 @@ fn delete_animal_pack(app: AppHandle, id: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Handle `--restore` and `--guard <parent> <active>` recovery flags before GUI startup
+    if let Some(exit_code) = win32::cursor_hide::handle_cli_flags() {
+        std::process::exit(exit_code);
+    }
+
+    let args: Vec<String> = std::env::args().collect();
+    let is_elevated_relaunch = args.iter().any(|a| a == "--elevated");
+    let is_startup = args.iter().any(|a| a == "--startup");
+    let start_minimized = is_startup || args.iter().any(|a| a == "--minimized");
+
+    // Enforce single instance (retrying up to 6s when handing off via `--elevated`)
+    let Some(_single_instance_guard) =
+        win32::elevation::acquire_single_instance(is_elevated_relaunch)
+    else {
+        return;
+    };
+
     // Safety net: always restore Windows system cursors even on unexpected panic
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         win32::cursor_hide::restore_system_cursors();
+        if is_startup {
+            win32::autostart::log_startup_error(&format!("panic during startup: {info}"));
+        }
         prev_hook(info);
     }));
 
     let initial_cfg = load_config();
-    let start_minimized = std::env::args().any(|a| a == "--minimized");
+    let self_elevated = win32::elevation::is_elevated();
 
-    let app = tauri::Builder::default()
+    let build_res = tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -164,12 +244,19 @@ pub fn run() {
             overlay_bounds: Mutex::new(OverlayBounds::default()),
             idle_cursor_hidden: AtomicBool::new(false),
             surface_yielded: AtomicBool::new(false),
+            remote_session: AtomicBool::new(false),
+            elevated: self_elevated,
+            elevated_foreground: AtomicBool::new(false),
+            overlay_status: Mutex::new("active".to_string()),
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
             update_config,
             toggle_pause,
             set_idle_cursor_hidden,
+            set_overlay_status,
+            get_runtime_status,
+            relaunch_as_admin,
             get_overlay_bounds,
             list_animal_packs,
             import_animal_pack,
@@ -201,19 +288,22 @@ pub fn run() {
                 }
             }
 
-            // Apply initial cursor hiding & startup registry
+            // Apply initial cursor hiding & startup registry synchronization
             sync_native_cursor_hidden(&handle);
-            win32::autostart::set_launch_at_startup(initial_cfg.launch_at_startup);
+            if win32::autostart::is_launch_at_startup_enabled() != initial_cfg.launch_at_startup {
+                win32::autostart::set_launch_at_startup(initial_cfg.launch_at_startup);
+            }
 
-            // Start native Win32 global mouse, busy/hint cursor, and Core Audio volume hooks
+            // Start native Win32 global mouse, Precision Touchpad HID, cursor/UIPI/RDP watch, and Core Audio hooks
             win32::start_all_hooks(handle.clone());
 
-            // Keep overlay smoothly above normal windows on Windows 11
+            // PR #16 + Monitor Hotplug Guard: check every 350ms to restore lost WS_EX_TOPMOST / hidden layers
+            // and automatically resize overlay if monitors or DPI change.
             let topmost_handle = handle.clone();
             thread::Builder::new()
                 .name("overlay-topmost-guard".into())
                 .spawn(move || loop {
-                    thread::sleep(Duration::from_millis(1600));
+                    thread::sleep(Duration::from_millis(350));
                     let active_now = {
                         let st = topmost_handle.state::<AppState>();
                         let c = st.config.lock().unwrap();
@@ -223,7 +313,22 @@ pub fn run() {
                     };
                     if active_now {
                         if let Some(ov) = topmost_handle.get_webview_window("overlay") {
-                            win32::overlay::reinforce_topmost(&ov);
+                            let st = topmost_handle.state::<AppState>();
+                            let changed = {
+                                let mut bounds_guard = st.overlay_bounds.lock().unwrap();
+                                win32::overlay::reinforce_topmost(&ov, &mut bounds_guard)
+                            };
+                            if let Some(b) = changed {
+                                let mut ev = GlobalInputEvent::simple("bounds", 0.0, 0.0);
+                                ev.overlay_bounds = Some([
+                                    b.x as f64,
+                                    b.y as f64,
+                                    b.width as f64,
+                                    b.height as f64,
+                                    b.scale_factor,
+                                ]);
+                                let _ = topmost_handle.emit_to("overlay", "pet://input", ev);
+                            }
                         }
                     }
                 })
@@ -240,8 +345,18 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
-        .expect("failed to build Cat cursor Tauri application");
+        .build(tauri::generate_context!());
+
+    let app = match build_res {
+        Ok(app) => app,
+        Err(err) => {
+            if is_startup {
+                win32::autostart::log_startup_error(&format!("failed to build Tauri app: {err}"));
+                return;
+            }
+            panic!("failed to build Cat cursor Tauri application: {err}");
+        }
+    };
 
     app.run(|_app_handle, event| {
         if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {

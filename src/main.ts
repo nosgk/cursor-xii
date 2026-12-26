@@ -9,10 +9,17 @@ import {
   getActiveCoatKey,
   getAllSpeciesOrder,
   getAnimalScale,
+  getCoatMeta,
   isBuiltInSpecies,
   syncActiveAnimal,
   type CatFrame,
 } from './engine/catRuntime';
+import {
+  drawEarScratchWink,
+  drawSpeechlessOverlay,
+  IdleGroomScheduler,
+  SpeechlessTracker,
+} from './engine/idleBehaviors';
 import { createCursorXIIPublicApi } from './engine/publicApi';
 import { PetAudio } from './engine/audio';
 import { RippleSystem } from './engine/ripples';
@@ -27,10 +34,13 @@ import { SquareView } from './ui/squareView';
 import {
   createTauriAnimalBridge,
   fetchNativeConfig,
+  fetchRuntimeStatus,
   loadLocalConfig,
   pushNativeConfig,
+  subscribeGlobalInput,
   subscribeNativeConfig,
   triggerNativePauseToggle,
+  triggerRelaunchAsAdmin,
 } from './ui/tauriBridge';
 import { applyDocumentMeta, onLocaleChange, t } from './i18n';
 
@@ -173,6 +183,8 @@ let suppressStageHoverAnchor: { x: number; y: number } | null = null;
 let lastPointerClient = { x: initX, y: initY };
 let lastCatFrame: CatFrame | null = null;
 let prevCatFloor = { x: initX, z: initY / SE };
+const playGroom = new IdleGroomScheduler();
+const playSpeechless = new SpeechlessTracker();
 
 // Wire CatController events to PetAudio, Click Ripples, and Yarn Ball Batting!
 catCtrl.on('hit', ({ side, x, y }) => {
@@ -249,6 +261,8 @@ function startDragDemo(): void {
 }
 
 function handleDockAction(action: ActionId): void {
+  playGroom.cancel();
+  playSpeechless.requestExit(performance.now());
   if (action === 'load') {
     loadLocked = !loadLocked;
     catCtrl.setLoading(loadLocked);
@@ -457,6 +471,7 @@ const desktopView = new DesktopView({
       applyConfigPatch({ paused: res }, false);
     }
   },
+  onRelaunchAsAdmin: () => triggerRelaunchAsAdmin(),
   onImportZipFile: (file) => handleImportZipFile(file),
   onExportAnimalZip: (id) => {
     publicApi.downloadAnimalZip(id);
@@ -534,6 +549,8 @@ function syncRoute(): void {
     stopDragDemo(true);
     ripples.clear();
     playView.hideVolumeBar();
+    playGroom.reset();
+    playSpeechless.reset();
   }
 
   if (currentView === 'desktop') {
@@ -720,7 +737,10 @@ window.addEventListener(
       }
       if (p.drag) {
         eachCoalesced(e, (q) => {
-          catCtrl.pointerMove(q.clientX, Math.max(72, q.clientY - TOUCH_LIFT), eventTime(q));
+          const ty = Math.max(72, q.clientY - TOUCH_LIFT);
+          const qt = eventTime(q);
+          playSpeechless.recordPointer(q.clientX, ty, qt);
+          catCtrl.pointerMove(q.clientX, ty, qt);
         });
       }
       return;
@@ -743,7 +763,11 @@ window.addEventListener(
     }
 
     eachCoalesced(e, (q) => {
-      catCtrl.pointerMove(q.clientX, q.clientY, eventTime(q));
+      const qt = eventTime(q);
+      if (currentView === 'play') {
+        playSpeechless.recordPointer(q.clientX, q.clientY, qt);
+      }
+      catCtrl.pointerMove(q.clientX, q.clientY, qt);
     });
   },
   { passive: true }
@@ -759,6 +783,9 @@ window.addEventListener('pointerdown', (e) => {
 
   if (currentView === 'desktop' || currentView === 'pets') return;
   if (isInteractiveUiTarget(e.target)) return;
+
+  playGroom.cancel();
+  playSpeechless.requestExit(t);
 
   // Check Yarn Ball hit on Play view:
   // - Left click / Touch tap starts 220ms/4px(9px touch) click-vs-drag detector so
@@ -934,8 +961,11 @@ window.addEventListener(
   (e) => {
     if (e.ctrlKey || currentView !== 'play') return;
     stopDragDemo(true);
+    const t = eventTime(e);
+    playGroom.cancel();
+    playSpeechless.requestExit(t);
     const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 800 : 1;
-    catCtrl.scroll(e.deltaX * k, e.deltaY * k, eventTime(e));
+    catCtrl.scroll(e.deltaX * k, e.deltaY * k, t);
   },
   { passive: true }
 );
@@ -1057,7 +1087,14 @@ void (async () => {
   }
   onConfigUpdated(false);
 
-  const nativeCfg = await fetchNativeConfig();
+  const [nativeCfg, runtimeStatus] = await Promise.all([
+    fetchNativeConfig(),
+    fetchRuntimeStatus(),
+  ]);
+  let latestRuntimeStatus = runtimeStatus;
+  if (latestRuntimeStatus) {
+    desktopView.setRuntimeStatus(latestRuntimeStatus);
+  }
   if (nativeCfg) {
     config = nativeCfg;
     onConfigUpdated(false);
@@ -1067,6 +1104,16 @@ void (async () => {
     config = nextCfg;
     onConfigUpdated(false);
     syncRoute();
+  });
+  await subscribeGlobalInput((ev) => {
+    if (ev.kind === 'elevated_window' && typeof ev.elevated === 'boolean') {
+      latestRuntimeStatus = {
+        elevated: latestRuntimeStatus?.elevated ?? false,
+        elevatedForeground: ev.elevated,
+        remoteSession: latestRuntimeStatus?.remoteSession ?? false,
+      };
+      desktopView.setRuntimeStatus(latestRuntimeStatus);
+    }
   });
 })();
 
@@ -1152,11 +1199,28 @@ function tick(now: number): void {
   menuShrinkBlend += ((overMenu ? 1 : 0) - menuShrinkBlend) * (1 - Math.exp(-dt / 0.07));
   if (menuShrinkBlend < 0.002) menuShrinkBlend = 0;
 
+  let groomPose: CatFrame['pose'] | null = null;
+  let groomSquint = 0;
+  let speechlessPose: CatFrame['pose'] | null = null;
+  let speechlessEyes = 0;
+  let speechlessDots: [number, number, number] | null = null;
+
   if (!config.paused) {
     syncActiveAnimal(config.species, config.customColors);
     catCtrl.setScale(getBaseLiveScale() * (1 - 0.42 * menuShrinkBlend));
     updateDragYarnDemo(dt, now, lastCatFrame);
-    lastCatFrame = catCtrl.update(dt, now);
+
+    // Respect user-configured sleep delay & suspend sleep during sitting grooming without mutating global TUNE permanently
+    const tune = catCtrl._.TUNE as { sleepAfter?: number };
+    const savedSleepAfter = tune.sleepAfter;
+    const desiredSleep = clamp(config.idleSleepSec ?? 5, 1.5, 60);
+    tune.sleepAfter = playGroom.isSuspendingSleep || playSpeechless.isActive ? 1e9 : desiredSleep;
+    try {
+      lastCatFrame = catCtrl.update(dt, now);
+    } finally {
+      tune.sleepAfter = savedSleepAfter;
+    }
+
     ripples.update(dt);
 
     const activeAudioState =
@@ -1173,6 +1237,41 @@ function tick(now: number): void {
 
       const carryingYarn =
         yarn.dragging || (dragDemoLocked && dragDemoPhase === 'drag');
+      const busyInteracting = carryingYarn || fileDragging || loadLocked || playView.isVolumeDragging;
+
+      const spFrame = playSpeechless.update(
+        now,
+        lastPointerClient.x,
+        lastPointerClient.y,
+        lastCatFrame.x,
+        lastCatFrame.y,
+        lastCatFrame.state,
+        lastCatFrame.pose,
+        {
+          enabled: config.speechlessReaction !== false,
+          dragging: carryingYarn || fileDragging,
+          interrupted: loadLocked || playView.isVolumeDragging,
+        }
+      );
+      if (spFrame.active && spFrame.pose) {
+        speechlessPose = spFrame.pose;
+        speechlessEyes = spFrame.eyes;
+        speechlessDots = spFrame.dots;
+        playGroom.cancel();
+      } else {
+        const grFrame = playGroom.update(
+          now,
+          lastCatFrame.state,
+          lastCatFrame.pose,
+          desiredSleep,
+          config.idleGrooming !== false,
+          busyInteracting
+        );
+        if (grFrame.active && grFrame.pose) {
+          groomPose = grFrame.pose;
+          groomSquint = grFrame.squintAmount;
+        }
+      }
 
       if (carryingYarn) {
         yarnCarryTime += dt;
@@ -1239,6 +1338,7 @@ function tick(now: number): void {
       !config.paused &&
       lastCatFrame !== null &&
       (currentView === 'play' || currentView === 'sheet' || currentView === 'square');
+    const yarnAlpha = yarn.dragging || (dragDemoLocked && dragDemoPhase === 'drag') ? 0.7 : 1;
 
     // Floor click ripples render on #cat underneath cat & yarn
     if (isPlay) {
@@ -1247,6 +1347,9 @@ function tick(now: number): void {
 
     if (showLivePet && lastCatFrame) {
       const coatKey = getActiveCoatKey(config);
+      const isRig3D = getCoatMeta(config.species).kind === 'rig3d';
+      const petOpacity = clamp(config.opacity ?? 1, 0.25, 1);
+      const renderPose = speechlessPose ?? groomPose ?? lastCatFrame.pose;
       const viewBox: [number, number, number, number] = [
         10,
         66,
@@ -1279,7 +1382,9 @@ function tick(now: number): void {
       }
 
       const drawCat = (ctx: CanvasRenderingContext2D) => {
-        drawPet(ctx, lastCatFrame!.pose, {
+        ctx.save();
+        ctx.globalAlpha = petOpacity;
+        drawPet(ctx, renderPose, {
           x: lastCatFrame!.x,
           y: lastCatFrame!.y,
           scale: lastCatFrame!.scale,
@@ -1293,22 +1398,47 @@ function tick(now: number): void {
           fx: true,
           view: viewBox,
         });
+        if (!isRig3D && groomSquint > 0.01) {
+          drawEarScratchWink(
+            ctx,
+            renderPose,
+            lastCatFrame!.x,
+            lastCatFrame!.y,
+            lastCatFrame!.scale,
+            groomSquint,
+            coatKey
+          );
+        }
+        if (speechlessPose) {
+          drawSpeechlessOverlay(
+            ctx,
+            renderPose,
+            lastCatFrame!.x,
+            lastCatFrame!.y,
+            lastCatFrame!.scale,
+            isRig3D ? 0 : speechlessEyes,
+            speechlessDots,
+            now,
+            coatKey
+          );
+        }
+        ctx.restore();
       };
 
       if (isPlay) {
         const yarnInFront = !yarnUnderCatLock && yarn.floorY > lastCatFrame.y;
         if (yarnInFront) {
           drawCat(overCtx);
-          yarn.render(overCtx);
+          yarn.render(overCtx, yarnAlpha);
         } else {
-          yarn.render(catCtx);
+          yarn.render(catCtx, yarnAlpha);
           drawCat(overCtx);
         }
       } else {
         drawCat(overCtx);
       }
     } else if (isPlay) {
-      yarn.render(catCtx);
+      yarn.render(catCtx, yarnAlpha);
     }
   }
 

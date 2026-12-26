@@ -12,7 +12,13 @@ import {
   type CatFrame,
   type CatPoseData,
 } from './catRuntime';
-import type { CursorHintValue, CustomColors, SpeciesId } from './types';
+import {
+  IdleGroomScheduler,
+  SpeechlessTracker,
+  drawEarScratchWink,
+  drawSpeechlessOverlay,
+} from './idleBehaviors';
+import type { CursorHintValue, CustomColors, PointerStyle, SpeciesId } from './types';
 
 const TAU = Math.PI * 2;
 const FLOOR_DEPTH = Math.sin(CatRig.ELEVATION);
@@ -323,8 +329,18 @@ export interface OverlayPaintInput {
   viewBounds?: [number, number, number, number];
   /** If true, uses composited external SVG Zzz marks and suppresses canvas Zzz drawing. */
   useExternalSleepMarks?: boolean;
-  /** Optional canvas opacity (e.g. during post-system-surface fade-in). */
+  /** Optional canvas opacity (e.g. pet opacity setting * post-system-surface fade-in). */
   opacity?: number;
+  /** Pointer visual style so caught idle dot matches 'dot' or 'laser'. */
+  pointerStyle?: PointerStyle;
+  /** Configurable sleep delay in seconds (defaults to CatController built-in when omitted). */
+  idleSleepSec?: number;
+  /** Enable sitting paw-lick & ear-scratch grooming when idleSleepSec >= 5 (PR #3). */
+  idleGrooming?: boolean;
+  /** Enable sustained deadpan speechless ('...') reaction when outrun for 2s (PR #3). */
+  speechlessReaction?: boolean;
+  /** Keep cat silhouette clear of top 44px window titlebar/tab-bar strip when `clear` is on (PR #15). */
+  clearTopStrip?: boolean;
 }
 
 export interface OverlayPaintResult {
@@ -337,6 +353,8 @@ export interface OverlayPaintResult {
   sleepMarks: SleepMarksPlacement;
   sleeping: boolean;
   ballActive: boolean;
+  groomingActive: boolean;
+  speechlessActive: boolean;
 }
 
 /**
@@ -414,7 +432,9 @@ export function drawPetWithProfileFix(
   }
 ): void {
   const isCustomRig3d = isRig3DAnimal(opts.species);
-  const isCatAnimal = !isCustomRig3d && getAnimalNameForCoat(opts.coatKey) === 'cat';
+  const animalName = getAnimalNameForCoat(opts.coatKey);
+  const isCatAnimal =
+    !isCustomRig3d && (animalName === 'cat' || animalName === 'calicoCat' || animalName === 'goldenCat');
   if (!isCatAnimal) {
     drawPet(ctx, pose, {
       x: opts.x,
@@ -434,7 +454,7 @@ export function drawPetWithProfileFix(
   }
 
   let drawPose = pose;
-  const skull = CatRig.ANIMALS.cat.dim.skull as number[];
+  const skull = (CatRig.ANIMALS[animalName]?.dim.skull ?? CatRig.ANIMALS.cat.dim.skull) as number[];
   const yaw = pose.root.yaw + pose.head.yaw;
   const s = Math.sin(yaw);
   const side = s * s;
@@ -472,10 +492,9 @@ export function drawPetWithProfileFix(
 }
 
 /**
- * Full stateful overlay choreography engine ported from `0xlau/CatCursor` PR #1 (`Resources/overlay.js`).
- * Drives smooth cornering, sprint coasting, drag front-paw pinning with alternating hind steps,
- * playful tease crouch, 1-second idle pointer dot pin/scoop/sleep with 3 settling gestures and dream flicks,
- * gentle-nudge wake/search vs immediate fast escape, and controls/taskbar/text clearance.
+ * Full stateful overlay choreography engine ported from `0xlau/CatCursor` PR #1 (`Resources/overlay.js`)
+ * and enriched with `SpaceX-Vision/CatCursor` PR #3 (idle grooming & speechless reaction) & PR #15
+ * (44px top titlebar strip clearance & matching red laser caught dot).
  */
 export class OverlayChoreography {
   cat: CatControllerInstance | null = null;
@@ -498,6 +517,8 @@ export class OverlayChoreography {
   private haloGrad: CanvasGradient | null = null;
   private haloCtx: CanvasRenderingContext2D | null = null;
   private loadingActive = false;
+  private readonly groomScheduler = new IdleGroomScheduler();
+  private readonly speechless = new SpeechlessTracker();
 
   constructor(private audioCallbacks: OverlayAudioCallbacks = {}) {}
 
@@ -511,6 +532,8 @@ export class OverlayChoreography {
     this.dragging = false;
     this.pull = 0;
     this.loadingActive = false;
+    this.groomScheduler.reset();
+    this.speechless.reset();
   }
 
   setLoading(busy: boolean): void {
@@ -1383,20 +1406,51 @@ export class OverlayChoreography {
     return q;
   }
 
-  private drawBall(ctx: CanvasRenderingContext2D, b: CatchBallState, opacity = b.opacity): void {
+  private drawBall(
+    ctx: CanvasRenderingContext2D,
+    b: CatchBallState,
+    opacity = b.opacity,
+    isLaser = false
+  ): void {
     if (opacity <= 0) return;
     const r = b.radius;
     ctx.save();
-    ctx.globalAlpha = opacity;
-    ctx.fillStyle = 'rgba(255,255,255,0.65)';
-    ctx.beginPath();
-    ctx.arc(b.x, b.y, r + 0.5, 0, TAU);
-    ctx.arc(b.x, b.y, Math.max(0.1, r - 0.25), 0, TAU, true);
-    ctx.fill('evenodd');
-    ctx.fillStyle = '#000000';
-    ctx.beginPath();
-    ctx.arc(b.x, b.y, r, 0, TAU);
-    ctx.fill();
+    ctx.globalAlpha *= opacity;
+    if (isLaser) {
+      const glowR = r * 2.8 + 3;
+      const grad = ctx.createRadialGradient(b.x, b.y, r * 0.3, b.x, b.y, glowR);
+      grad.addColorStop(0, 'rgba(255, 18, 36, 0.8)');
+      grad.addColorStop(1, 'rgba(255, 18, 36, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, glowR, 0, TAU);
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, r + 0.9, 0, TAU);
+      ctx.fill();
+
+      ctx.fillStyle = '#ff1224';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, r, 0, TAU);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, Math.max(0.9, r * 0.4), 0, TAU);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = 'rgba(255,255,255,0.65)';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, r + 0.5, 0, TAU);
+      ctx.arc(b.x, b.y, Math.max(0.1, r - 0.25), 0, TAU, true);
+      ctx.fill('evenodd');
+      ctx.fillStyle = '#000000';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, r, 0, TAU);
+      ctx.fill();
+    }
     ctx.restore();
     this.oldBall = {
       x: Math.floor(b.x - r - 2),
@@ -1411,7 +1465,8 @@ export class OverlayChoreography {
     age: number,
     travel: number,
     interrupt: boolean,
-    reducedMotion: boolean
+    reducedMotion: boolean,
+    customSleepSec?: number
   ): CatFrame {
     const cat = this.cat!;
     const b = this.catchBall;
@@ -1419,9 +1474,16 @@ export class OverlayChoreography {
     const fold = Boolean(b && age >= 0 && cat.state === 'sit');
     const wake = Boolean(this.orbit?.guarding && age < 0 && travel > 0);
     const rising = Boolean(this.orbit?.quickRise && cat.state === 'wake');
+    const suspendSleep = this.groomScheduler.isSuspendingSleep || this.speechless.isActive;
+    const hasCustomSleep = typeof customSleepSec === 'number' && Number.isFinite(customSleepSec);
     if (this.orbit && !rising) this.orbit.quickRise = 0;
 
-    if (!api?.TUNE || !api?.facts || interrupt || reducedMotion || (!fold && !wake && !rising)) {
+    if (
+      !api?.TUNE ||
+      !api?.facts ||
+      (interrupt && !suspendSleep && !hasCustomSleep) ||
+      (!fold && !wake && !rising && !suspendSleep && !hasCustomSleep)
+    ) {
       return cat.update(dt, now);
     }
     const t = api.TUNE;
@@ -1429,21 +1491,28 @@ export class OverlayChoreography {
     const { sleepAfter, wakePx, runWakePx, fastWake } = t;
     const sitAt = facts.sitAt;
     try {
-      if (fold && b) {
-        const elapsed = age - b.extra - 0.34;
-        t.sleepAfter = elapsed < 0 ? Infinity : 0;
-        facts.sitAt = 0.505 + limit(elapsed / CatClips.clips.lieDown.duration, 0, 0.18);
+      if (suspendSleep) {
+        t.sleepAfter = Infinity;
+      } else if (hasCustomSleep && !fold) {
+        t.sleepAfter = limit(customSleepSec!, 1.5, 60);
       }
-      if (wake && this.orbit) {
-        t.wakePx = 0.05;
-        t.runWakePx = 0.05;
-        this.orbit.quickRise = 0.27;
-      }
-      if ((wake || rising) && this.orbit) {
-        if (travel / Math.max(dt, 1 / 120) > 360 || travel > 10) {
-          this.orbit.quickRise = 0.14;
+      if (!interrupt && !reducedMotion) {
+        if (fold && b) {
+          const elapsed = age - b.extra - 0.34;
+          t.sleepAfter = elapsed < 0 ? Infinity : 0;
+          facts.sitAt = 0.505 + limit(elapsed / CatClips.clips.lieDown.duration, 0, 0.18);
         }
-        t.fastWake = this.orbit.quickRise;
+        if (wake && this.orbit) {
+          t.wakePx = 0.05;
+          t.runWakePx = 0.05;
+          this.orbit.quickRise = 0.27;
+        }
+        if ((wake || rising) && this.orbit) {
+          if (travel / Math.max(dt, 1 / 120) > 360 || travel > 10) {
+            this.orbit.quickRise = 0.14;
+          }
+          t.fastWake = this.orbit.quickRise;
+        }
       }
       return cat.update(dt, now);
     } finally {
@@ -1703,6 +1772,11 @@ export class OverlayChoreography {
       viewBounds,
       useExternalSleepMarks = false,
       opacity = 1,
+      pointerStyle = 'dot',
+      idleSleepSec,
+      idleGrooming = false,
+      speechlessReaction = false,
+      clearTopStrip = false,
     } = input;
 
     syncActiveAnimal(species, customColors);
@@ -1727,6 +1801,8 @@ export class OverlayChoreography {
       this.dragging = false;
       this.pull = 0;
       this.gap = distance;
+      this.groomScheduler.reset();
+      this.speechless.reset();
     }
 
     const elapsed = limit((now - this.lastNow) / 1000, 0.001, 0.15);
@@ -1743,6 +1819,9 @@ export class OverlayChoreography {
     this.px = screenX;
     this.py = screenY;
     const travel = Math.hypot(mx, my);
+    if (speechlessReaction && travel > 0.01) {
+      this.speechless.recordPointer(screenX, screenY, now);
+    }
     const ratio = Math.min(1, Math.min(74, 2300 * dt) / Math.max(0.001, travel));
     this.worldX += mx * ratio;
     this.worldY += my * ratio;
@@ -1789,7 +1868,15 @@ export class OverlayChoreography {
     }
 
     const interrupt = Boolean(hit || drag || scrollX || scrollY || action);
-    const c = (this.catFrame = this.advanceCat(dt, now, idleAge, travel, interrupt, reducedMotion));
+    const c = (this.catFrame = this.advanceCat(
+      dt,
+      now,
+      idleAge,
+      travel,
+      interrupt,
+      reducedMotion,
+      idleSleepSec
+    ));
 
     this.pull = reducedMotion ? (drag ? 1 : 0) : limit(this.pull + dt * (drag ? 12 : -6), 0, 1);
     const w = this.pull * this.pull * (3 - 2 * this.pull);
@@ -2116,6 +2203,18 @@ export class OverlayChoreography {
       dy += (Math.max(dy, safeY) - dy) * cornerR;
     }
 
+    // Full top 44px titlebar/tab-bar safety strip clearance (SpaceX-Vision PR #15)
+    if (clear && clearTopStrip && margins && !drag && !interaction) {
+      const topStripMinDy = 44 + 78 * scale - margins[2];
+      if (dy < topStripMinDy) {
+        dy = topStripMinDy;
+        const needX = 14 + 34 * scale;
+        if (Math.abs(dx) < needX && dy < 24 * scale) {
+          dx = (dx >= 0 ? 1 : -1) * needX;
+        }
+      }
+    }
+
     let pose: CatPoseData = c.pose;
     const lead = walking && !drag && !reducedMotion ? limit(-o.omega * 0.023, -0.27, 0.27) : 0;
     o.lean = (o.lean || 0) + (lead - (o.lean || 0)) * (1 - Math.exp(-dt / 0.045));
@@ -2342,10 +2441,61 @@ export class OverlayChoreography {
       pose = this.findBall(o, pose, c.state, now, dx, dy, scale, moving, travel, idleAge, cancel);
     }
 
+    // SpaceX-Vision PR #3: sustained speechless ('...') when outrun & sitting idle grooming (lickPaw/earScratch)
+    const speechlessRes = this.speechless.update(
+      now,
+      hotspotCanvasX,
+      hotspotCanvasY,
+      cx,
+      cy,
+      c.state,
+      pose,
+      {
+        enabled: speechlessReaction && !reducedMotion,
+        dragging: drag,
+        interrupted: interrupt,
+      }
+    );
+    let groomRes = {
+      active: false,
+      suspendsSleep: false,
+      pose: null as CatPoseData | null,
+      squintAmount: 0,
+      kind: null as 'lickPaw' | 'earScratch' | null,
+    };
+    if (speechlessRes.active && speechlessRes.pose) {
+      pose = speechlessRes.pose;
+      this.groomScheduler.cancel();
+    } else if (
+      idleGrooming &&
+      !reducedMotion &&
+      !this.catchBall &&
+      !o.guarding &&
+      !o.search &&
+      typeof idleSleepSec === 'number' &&
+      idleSleepSec >= 5
+    ) {
+      groomRes = this.groomScheduler.update(
+        now,
+        c.state,
+        pose,
+        idleSleepSec,
+        true,
+        Boolean(interrupt || travel > 0.5)
+      );
+      if (groomRes.pose) {
+        pose = groomRes.pose;
+      }
+    } else if (this.groomScheduler.isSuspendingSleep) {
+      this.groomScheduler.cancel();
+    }
+
     // Compute composited sleep-marks placement (optional GPU-animated Zzz)
     const showSleepMarks =
       useExternalSleepMarks &&
       !reducedMotion &&
+      !speechlessRes.active &&
+      !groomRes.active &&
       pose.fx.zzz > 0.01 &&
       (c.state === 'lieDown' || c.state === 'sleep' || c.state === 'wake');
     let sleepMarks: SleepMarksPlacement = {
@@ -2370,12 +2520,13 @@ export class OverlayChoreography {
       renderPose = { ...pose, fx: { ...pose.fx, zzz: 0 } };
     }
 
+    const isLaserDot = pointerStyle === 'laser';
     if (ctx) {
       ctx.save();
       if (opacity < 0.999) ctx.globalAlpha = limit(opacity, 0, 1);
 
       // Back ball layer (as ball rolls under paw/belly)
-      if (this.catchBall) this.drawBall(ctx, this.catchBall, this.catchBall.behind);
+      if (this.catchBall) this.drawBall(ctx, this.catchBall, this.catchBall.behind, isLaserDot);
 
       drawPetWithProfileFix(ctx, renderPose, {
         x: cx,
@@ -2389,8 +2540,25 @@ export class OverlayChoreography {
         view: viewBounds,
       });
 
+      if (groomRes.squintAmount > 0.05 && !isRig3DAnimal(species)) {
+        drawEarScratchWink(ctx, renderPose, cx, cy, scale, groomRes.squintAmount, coatKey);
+      }
+      if (speechlessRes.active) {
+        drawSpeechlessOverlay(
+          ctx,
+          renderPose,
+          cx,
+          cy,
+          scale,
+          isRig3DAnimal(species) ? 0 : speechlessRes.eyes,
+          speechlessRes.dots,
+          now,
+          coatKey
+        );
+      }
+
       // Front ball layer (visible before paw covers it)
-      if (this.catchBall) this.drawBall(ctx, this.catchBall, this.catchBall.opacity);
+      if (this.catchBall) this.drawBall(ctx, this.catchBall, this.catchBall.opacity, isLaserDot);
 
       // Native system pointer cutout halo (only when system pointer is shown, never for text line or dot mode)
       if (clear && !dotVisible && hint !== 8 && Number.isFinite(hotspotCanvasX) && Number.isFinite(hotspotCanvasY)) {
@@ -2412,15 +2580,17 @@ export class OverlayChoreography {
     }
 
     return {
-      state: drag ? 'stretch' : c.state,
+      state: drag ? 'stretch' : speechlessRes.active ? 'sit' : c.state,
       rawState: c.state,
       x: cx,
       y: cy,
       scale,
       pose,
       sleepMarks,
-      sleeping: c.state === 'sleep',
+      sleeping: c.state === 'sleep' && !speechlessRes.active && !groomRes.active,
       ballActive: Boolean(this.catchBall),
+      groomingActive: groomRes.active,
+      speechlessActive: speechlessRes.active,
     };
   }
 }

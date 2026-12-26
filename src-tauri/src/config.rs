@@ -28,6 +28,14 @@ fn default_dot_diameter() -> u32 {
     6
 }
 
+fn default_opacity() -> f64 {
+    1.0
+}
+
+fn default_pointer_style() -> String {
+    String::new()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -39,12 +47,16 @@ pub struct PetConfig {
     pub sound_enabled: bool,
     pub volume: f64,
     pub scale: f64,
+    #[serde(default = "default_opacity")]
+    pub opacity: f64,
     pub follow_speed: f64,
     #[serde(default)]
     pub pointer_gap: f64,
     pub idle_sleep_sec: f64,
     pub overlay_enabled: bool,
     pub paused: bool,
+    #[serde(default = "default_pointer_style")]
+    pub pointer_style: String,
     pub hide_system_cursor: bool,
     #[serde(default = "default_dot_diameter")]
     pub dot_diameter: u32,
@@ -54,6 +66,14 @@ pub struct PetConfig {
     pub hide_pointer_on_idle: bool,
     #[serde(default = "default_true")]
     pub keep_controls_clear: bool,
+    #[serde(default)]
+    pub low_power_mode: bool,
+    #[serde(default = "default_true")]
+    pub drag_yarn: bool,
+    #[serde(default = "default_true")]
+    pub idle_grooming: bool,
+    #[serde(default = "default_true")]
+    pub speechless_reaction: bool,
     pub show_hotspot_dot: bool,
     pub react_clicks: bool,
     pub react_scroll: bool,
@@ -70,16 +90,22 @@ impl Default for PetConfig {
             sound_enabled: true,
             volume: 0.72,
             scale: 1.0,
+            opacity: default_opacity(),
             follow_speed: 1.0,
             pointer_gap: 0.0,
-            idle_sleep_sec: 2.6,
+            idle_sleep_sec: 5.0,
             overlay_enabled: true,
             paused: false,
+            pointer_style: "system".to_string(),
             hide_system_cursor: false,
             dot_diameter: default_dot_diameter(),
             pointer_feedback: true,
             hide_pointer_on_idle: true,
             keep_controls_clear: true,
+            low_power_mode: false,
+            drag_yarn: true,
+            idle_grooming: true,
+            speechless_reaction: true,
             show_hotspot_dot: true,
             react_clicks: true,
             react_scroll: true,
@@ -88,6 +114,42 @@ impl Default for PetConfig {
             launch_at_startup: false,
             custom_colors: CustomColors::default(),
         }
+    }
+}
+
+impl PetConfig {
+    pub fn normalized(mut self) -> Self {
+        self.opacity = if self.opacity.is_finite() {
+            self.opacity.clamp(0.25, 1.0)
+        } else {
+            1.0
+        };
+        self.idle_sleep_sec = if self.idle_sleep_sec.is_finite() {
+            self.idle_sleep_sec.clamp(1.5, 60.0)
+        } else {
+            5.0
+        };
+        self.dot_diameter = self.dot_diameter.clamp(4, 8);
+        match self.pointer_style.as_str() {
+            "system" => {
+                self.hide_system_cursor = false;
+            }
+            "dot" | "laser" => {
+                self.hide_system_cursor = true;
+            }
+            _ => {
+                self.pointer_style = if self.hide_system_cursor {
+                    "dot".to_string()
+                } else {
+                    "system".to_string()
+                };
+            }
+        }
+        self
+    }
+
+    pub fn uses_custom_pointer(&self) -> bool {
+        self.pointer_style == "dot" || self.pointer_style == "laser" || self.hide_system_cursor
     }
 }
 
@@ -103,7 +165,9 @@ pub fn load_config() -> PetConfig {
     let Ok(raw) = fs::read_to_string(path) else {
         return PetConfig::default();
     };
-    serde_json::from_str(&raw).unwrap_or_default()
+    serde_json::from_str::<PetConfig>(&raw)
+        .unwrap_or_default()
+        .normalized()
 }
 
 pub fn save_config(cfg: &PetConfig) {

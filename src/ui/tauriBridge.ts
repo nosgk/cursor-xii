@@ -14,10 +14,40 @@ function normalizeConfig(parsed: Partial<PetConfig>): PetConfig {
       ? Math.round(parsed.dotDiameter)
       : DEFAULT_PET_CONFIG.dotDiameter;
   const dotDiameter = Math.min(8, Math.max(4, rawDiameter));
+  const rawOpacity =
+    typeof parsed.opacity === 'number' && Number.isFinite(parsed.opacity)
+      ? parsed.opacity
+      : DEFAULT_PET_CONFIG.opacity;
+  const opacity = Math.min(1, Math.max(0.25, rawOpacity));
+  const rawSleep =
+    typeof parsed.idleSleepSec === 'number' && Number.isFinite(parsed.idleSleepSec)
+      ? parsed.idleSleepSec
+      : DEFAULT_PET_CONFIG.idleSleepSec;
+  const idleSleepSec = Math.min(60, Math.max(1.5, rawSleep));
+
+  // Keep pointerStyle and legacy hideSystemCursor cleanly synchronized
+  let pointerStyle = parsed.pointerStyle;
+  if (pointerStyle !== 'system' && pointerStyle !== 'dot' && pointerStyle !== 'laser') {
+    pointerStyle = parsed.hideSystemCursor ? 'dot' : 'system';
+  }
+  const hideSystemCursor =
+    typeof parsed.hideSystemCursor === 'boolean'
+      ? parsed.pointerStyle
+        ? pointerStyle !== 'system'
+        : parsed.hideSystemCursor
+      : pointerStyle !== 'system';
+  if (!parsed.pointerStyle && hideSystemCursor && pointerStyle === 'system') {
+    pointerStyle = 'dot';
+  }
+
   return {
     ...DEFAULT_PET_CONFIG,
     ...parsed,
     species: normalizeSpeciesId(parsed.species, true),
+    opacity,
+    idleSleepSec,
+    pointerStyle,
+    hideSystemCursor,
     pointerGap:
       typeof parsed.pointerGap === 'number' && Number.isFinite(parsed.pointerGap)
         ? parsed.pointerGap
@@ -35,6 +65,22 @@ function normalizeConfig(parsed: Partial<PetConfig>): PetConfig {
       typeof parsed.keepControlsClear === 'boolean'
         ? parsed.keepControlsClear
         : DEFAULT_PET_CONFIG.keepControlsClear,
+    lowPowerMode:
+      typeof parsed.lowPowerMode === 'boolean'
+        ? parsed.lowPowerMode
+        : DEFAULT_PET_CONFIG.lowPowerMode,
+    dragYarn:
+      typeof parsed.dragYarn === 'boolean'
+        ? parsed.dragYarn
+        : DEFAULT_PET_CONFIG.dragYarn,
+    idleGrooming:
+      typeof parsed.idleGrooming === 'boolean'
+        ? parsed.idleGrooming
+        : DEFAULT_PET_CONFIG.idleGrooming,
+    speechlessReaction:
+      typeof parsed.speechlessReaction === 'boolean'
+        ? parsed.speechlessReaction
+        : DEFAULT_PET_CONFIG.speechlessReaction,
     customColors: {
       ...DEFAULT_PET_CONFIG.customColors,
       ...(parsed.customColors ?? {}),
@@ -100,6 +146,44 @@ export async function pushIdleCursorHidden(hidden: boolean): Promise<void> {
     await invoke('set_idle_cursor_hidden', { hidden });
   } catch {
     // Ignore if command unavailable
+  }
+}
+
+export async function pushOverlayStatus(status: 'active' | 'sleeping' | 'paused'): Promise<void> {
+  if (!isTauriEnv()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('set_overlay_status', { status });
+  } catch {
+    // Ignore if command unavailable
+  }
+}
+
+export interface NativeRuntimeStatus {
+  elevated: boolean;
+  elevatedForeground: boolean;
+  remoteSession: boolean;
+}
+
+export async function fetchRuntimeStatus(): Promise<NativeRuntimeStatus | null> {
+  if (!isTauriEnv()) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<NativeRuntimeStatus>('get_runtime_status');
+  } catch {
+    return null;
+  }
+}
+
+export async function triggerRelaunchAsAdmin(): Promise<boolean> {
+  if (!isTauriEnv()) return false;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('relaunch_as_admin');
+    return true;
+  } catch (err) {
+    console.warn('[tauriBridge] relaunch_as_admin failed:', err);
+    return false;
   }
 }
 

@@ -1,4 +1,4 @@
-import type { CursorHintValue, PetConfig, SpeciesId } from '../engine/types';
+import type { CursorHintValue, PetConfig, PointerStyle, SpeciesId } from '../engine/types';
 import {
   animalRegistry,
   getActiveCoatKey,
@@ -24,17 +24,18 @@ import {
   onLocaleChange,
   t,
 } from '../i18n';
-import { isTauriEnv } from './tauriBridge';
+import { isTauriEnv, type NativeRuntimeStatus } from './tauriBridge';
 
 const TAU = Math.PI * 2;
 
-type PreviewDemoMode = 'static' | 'text' | 'zoom' | 'resize' | 'catch';
+type PreviewDemoMode = 'static' | 'link' | 'text' | 'zoom' | 'resize' | 'extras' | 'catch';
 
 export interface DesktopViewCallbacks {
   onConfigChange: (patch: Partial<PetConfig>) => void;
   onCustomColorChange: (patch: Partial<PetConfig['customColors']>) => void;
   onTestMeow: () => void;
   onTogglePause: () => void;
+  onRelaunchAsAdmin?: () => Promise<boolean> | void;
   onImportZipFile: (file: File) => Promise<{
     ok: boolean;
     message: string;
@@ -58,6 +59,13 @@ function formatKb(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
+function resolvePointerStyle(cfg: PetConfig): PointerStyle {
+  if (cfg.pointerStyle === 'system' || cfg.pointerStyle === 'dot' || cfg.pointerStyle === 'laser') {
+    return cfg.pointerStyle;
+  }
+  return cfg.hideSystemCursor ? 'dot' : 'system';
+}
+
 export class DesktopView {
   private root: HTMLElement;
   private previewCanvas: HTMLCanvasElement | null = null;
@@ -65,8 +73,9 @@ export class DesktopView {
   private built = false;
   private lastConfig: PetConfig | null = null;
   private statusMessage: { ok: boolean; text: string } | null = null;
+  private runtimeStatus: NativeRuntimeStatus | null = null;
 
-  // Live preview of PR #1 configurable dot, contextual feedback glyphs, and idle dot catch
+  // Live preview of configurable dot / red laser pointer, contextual feedback glyphs, and idle dot catch
   private previewMode: PreviewDemoMode = 'static';
   private previewPressed = false;
   private previewFeedback = new PointerFeedbackController();
@@ -90,6 +99,13 @@ export class DesktopView {
 
   setImportStatus(ok: boolean, text: string): void {
     this.statusMessage = { ok, text };
+    if (this.built && this.lastConfig) {
+      this.renderDom(this.lastConfig);
+    }
+  }
+
+  setRuntimeStatus(status: NativeRuntimeStatus | null): void {
+    this.runtimeStatus = status;
     if (this.built && this.lastConfig) {
       this.renderDom(this.lastConfig);
     }
@@ -171,9 +187,20 @@ export class DesktopView {
     const localizedPetName = getLocalizedSpeciesLabel(cfg.species, meta.label, locale);
     const speedLabel = cfg.followSpeed >= 1.98 ? d.speedInstant : `${cfg.followSpeed.toFixed(2)}x`;
     const isRig3D = meta.kind === 'rig3d';
-    const dotMode = cfg.hideSystemCursor;
+    const pointerStyle = resolvePointerStyle(cfg);
+    const customPointer = pointerStyle !== 'system';
     const diameter = Math.min(8, Math.max(4, Math.round(cfg.dotDiameter || 6)));
-    const pointerLabel = dotMode ? d.pointerSummaryDot(diameter) : d.pointerSummarySystem;
+    const opacity = Math.min(1, Math.max(0.25, cfg.opacity ?? 1));
+    const idleSleepSec = Math.min(60, Math.max(1.5, cfg.idleSleepSec ?? 5));
+    const pointerLabel =
+      pointerStyle === 'laser'
+        ? d.pointerSummaryLaser(diameter)
+        : pointerStyle === 'dot'
+          ? d.pointerSummaryDot(diameter)
+          : d.pointerSummarySystem;
+    const isAdmin = Boolean(this.runtimeStatus?.elevated);
+    const elevatedFg = Boolean(this.runtimeStatus?.elevatedForeground);
+    const remoteSafe = Boolean(this.runtimeStatus?.remoteSession);
 
     this.root.innerHTML = `
       <header class="view-intro">
@@ -189,11 +216,37 @@ export class DesktopView {
               <h3>${escapeHtml(d.cardTitle)}</h3>
               <p class="desk-sub">${escapeHtml(d.cardSub)}</p>
             </div>
-            <span class="env-badge">
-              <span class="env-dot ${native ? 'native' : ''}"></span>
-              ${escapeHtml(native ? d.envNative : d.envWeb)}
-            </span>
+            <div class="env-badges">
+              <span class="env-badge">
+                <span class="env-dot ${native ? 'native' : ''}"></span>
+                ${escapeHtml(native ? d.envNative : d.envWeb)}
+              </span>
+              ${
+                native && isAdmin
+                  ? `<span class="env-badge"><span class="env-dot admin"></span>${escapeHtml(d.adminBadge)}</span>`
+                  : ''
+              }
+              ${
+                native && remoteSafe
+                  ? `<span class="env-badge"><span class="env-dot remote"></span>${escapeHtml(d.remoteBadge)}</span>`
+                  : ''
+              }
+            </div>
           </div>
+
+          ${
+            native && !isAdmin
+              ? `
+            <div class="runtime-banner ${elevatedFg ? 'alert' : ''}">
+              <div>
+                <strong>${escapeHtml(d.adminTitle)}</strong>
+                <span>${escapeHtml(elevatedFg ? d.adminElevatedHint : d.adminDesc)}</span>
+              </div>
+              <button type="button" class="pill-btn ${elevatedFg ? 'active' : ''}" id="btn-relaunch-admin">${escapeHtml(d.adminBtn)}</button>
+            </div>
+          `
+              : ''
+          }
 
           <div class="setting-list">
             ${this.switchHtml('overlayEnabled', d.overlayTitle, d.overlayDesc, cfg.overlayEnabled)}
@@ -205,26 +258,31 @@ export class DesktopView {
                 <span>${escapeHtml(d.pointerStyleDesc)}</span>
               </div>
               <div class="seg-group" role="radiogroup" aria-label="${escapeHtml(d.pointerStyleAria)}">
-                <button type="button" class="seg-btn ${!dotMode ? 'active' : ''}" data-pointer-style="system" aria-checked="${!dotMode}">${escapeHtml(d.pointerSystem)}</button>
-                <button type="button" class="seg-btn ${dotMode ? 'active' : ''}" data-pointer-style="dot" aria-checked="${dotMode}">${escapeHtml(d.pointerDot)}</button>
+                <button type="button" class="seg-btn ${pointerStyle === 'system' ? 'active' : ''}" data-pointer-style="system" aria-checked="${pointerStyle === 'system'}">${escapeHtml(d.pointerSystem)}</button>
+                <button type="button" class="seg-btn ${pointerStyle === 'dot' ? 'active' : ''}" data-pointer-style="dot" aria-checked="${pointerStyle === 'dot'}">${escapeHtml(d.pointerDot)}</button>
+                <button type="button" class="seg-btn ${pointerStyle === 'laser' ? 'active' : ''}" data-pointer-style="laser" aria-checked="${pointerStyle === 'laser'}">${escapeHtml(d.pointerLaser)}</button>
               </div>
             </div>
 
-            <div class="setting-row ${!dotMode ? 'disabled' : ''}">
+            <div class="setting-row ${!customPointer ? 'disabled' : ''}">
               <div class="setting-label">
                 <strong>${escapeHtml(d.dotSizeTitle)}</strong>
                 <span>${escapeHtml(d.dotSizeDesc)}</span>
               </div>
               <div class="seg-group" role="radiogroup" aria-label="${escapeHtml(d.dotSizeAria)}">
-                <button type="button" class="seg-btn ${diameter <= 4 ? 'active' : ''}" data-dot-size="4" ${!dotMode ? 'disabled' : ''}>${escapeHtml(d.sizeSmall)}</button>
-                <button type="button" class="seg-btn ${diameter > 4 && diameter < 8 ? 'active' : ''}" data-dot-size="6" ${!dotMode ? 'disabled' : ''}>${escapeHtml(d.sizeMedium)}</button>
-                <button type="button" class="seg-btn ${diameter >= 8 ? 'active' : ''}" data-dot-size="8" ${!dotMode ? 'disabled' : ''}>${escapeHtml(d.sizeLarge)}</button>
+                <button type="button" class="seg-btn ${diameter <= 4 ? 'active' : ''}" data-dot-size="4" ${!customPointer ? 'disabled' : ''}>${escapeHtml(d.sizeSmall)}</button>
+                <button type="button" class="seg-btn ${diameter > 4 && diameter < 8 ? 'active' : ''}" data-dot-size="6" ${!customPointer ? 'disabled' : ''}>${escapeHtml(d.sizeMedium)}</button>
+                <button type="button" class="seg-btn ${diameter >= 8 ? 'active' : ''}" data-dot-size="8" ${!customPointer ? 'disabled' : ''}>${escapeHtml(d.sizeLarge)}</button>
               </div>
             </div>
 
-            ${this.switchHtml('pointerFeedback', d.feedbackTitle, d.feedbackDesc, cfg.pointerFeedback, !dotMode)}
+            ${this.switchHtml('pointerFeedback', d.feedbackTitle, d.feedbackDesc, cfg.pointerFeedback, !customPointer)}
             ${this.switchHtml('hidePointerOnIdle', d.idleHideTitle, d.idleHideDesc, cfg.hidePointerOnIdle)}
             ${this.switchHtml('keepControlsClear', d.keepClearTitle, d.keepClearDesc, cfg.keepControlsClear)}
+            ${this.switchHtml('lowPowerMode', d.lowPowerTitle, d.lowPowerDesc, Boolean(cfg.lowPowerMode))}
+            ${this.switchHtml('dragYarn', d.dragYarnTitle, d.dragYarnDesc, cfg.dragYarn !== false)}
+            ${this.switchHtml('idleGrooming', d.idleGroomingTitle, d.idleGroomingDesc, cfg.idleGrooming !== false)}
+            ${this.switchHtml('speechlessReaction', d.speechlessTitle, d.speechlessDesc, cfg.speechlessReaction !== false)}
             ${this.switchHtml('launchAtStartup', d.startupTitle, d.startupDesc, cfg.launchAtStartup)}
           </div>
 
@@ -247,9 +305,11 @@ export class DesktopView {
           </div>
           <div class="preview-demo-bar" role="group" aria-label="${escapeHtml(d.previewCuesAria)}">
             <button type="button" class="pill-btn ${this.previewMode === 'static' ? 'active' : ''}" data-preview-mode="static">${escapeHtml(d.demoStatic)}</button>
+            <button type="button" class="pill-btn ${this.previewMode === 'link' ? 'active' : ''}" data-preview-mode="link">${escapeHtml(d.demoLink)}</button>
             <button type="button" class="pill-btn ${this.previewMode === 'text' ? 'active' : ''}" data-preview-mode="text">${escapeHtml(d.demoText)}</button>
             <button type="button" class="pill-btn ${this.previewMode === 'zoom' ? 'active' : ''}" data-preview-mode="zoom">${escapeHtml(d.demoZoom)}</button>
             <button type="button" class="pill-btn ${this.previewMode === 'resize' ? 'active' : ''}" data-preview-mode="resize">${escapeHtml(d.demoResize)}</button>
+            <button type="button" class="pill-btn ${this.previewMode === 'extras' ? 'active' : ''}" data-preview-mode="extras">${escapeHtml(d.demoExtras)}</button>
             <button type="button" class="pill-btn ${this.previewMode === 'catch' ? 'active' : ''}" data-preview-mode="catch">${escapeHtml(d.demoCatch)}</button>
           </div>
         </div>
@@ -301,12 +361,20 @@ export class DesktopView {
               <input class="clean-range" type="range" id="rng-scale" min="0.5" max="2.0" step="0.05" value="${cfg.scale}" />
             </div>
             <div class="range-row">
+              <div class="range-head"><strong>${escapeHtml(d.petOpacity)}</strong><span id="val-opacity">${Math.round(opacity * 100)}%</span></div>
+              <input class="clean-range" type="range" id="rng-opacity" min="0.25" max="1.0" step="0.05" value="${opacity}" />
+            </div>
+            <div class="range-row">
               <div class="range-head"><strong>${escapeHtml(d.followSpeed)}</strong><span id="val-speed">${escapeHtml(speedLabel)}</span></div>
               <input class="clean-range" type="range" id="rng-speed" min="0.5" max="2.0" step="0.05" value="${cfg.followSpeed}" />
             </div>
             <div class="range-row">
               <div class="range-head"><strong>${escapeHtml(d.pointerGap)}</strong><span id="val-gap">${Math.round(cfg.pointerGap)} px</span></div>
               <input class="clean-range" type="range" id="rng-gap" min="0" max="60" step="2" value="${cfg.pointerGap}" />
+            </div>
+            <div class="range-row">
+              <div class="range-head"><strong>${escapeHtml(d.idleSleepSec)}</strong><span id="val-sleep">${Math.round(idleSleepSec)} s</span></div>
+              <input class="clean-range" type="range" id="rng-sleep" min="2" max="60" step="1" value="${Math.round(idleSleepSec)}" />
             </div>
             <div class="range-row">
               <div class="range-head"><strong>${escapeHtml(d.soundVolume)}</strong><span id="val-vol">${Math.round(cfg.volume * 100)}%</span></div>
@@ -405,8 +473,13 @@ export class DesktopView {
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-pointer-style]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const useDot = btn.dataset.pointerStyle === 'dot';
-        this.callbacks.onConfigChange({ hideSystemCursor: useDot });
+        const style = btn.dataset.pointerStyle as PointerStyle;
+        if (style === 'system' || style === 'dot' || style === 'laser') {
+          this.callbacks.onConfigChange({
+            pointerStyle: style,
+            hideSystemCursor: style !== 'system',
+          });
+        }
       });
     });
 
@@ -418,6 +491,10 @@ export class DesktopView {
           this.callbacks.onConfigChange({ dotDiameter: size });
         }
       });
+    });
+
+    this.root.querySelector('#btn-relaunch-admin')?.addEventListener('click', () => {
+      void this.callbacks.onRelaunchAsAdmin?.();
     });
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-preview-mode]').forEach((btn) => {
@@ -455,11 +532,17 @@ export class DesktopView {
     bindRange('#rng-scale', '#val-scale', (v) => `${v.toFixed(2)}x`, (v) =>
       this.callbacks.onConfigChange({ scale: v })
     );
+    bindRange('#rng-opacity', '#val-opacity', (v) => `${Math.round(v * 100)}%`, (v) =>
+      this.callbacks.onConfigChange({ opacity: v })
+    );
     bindRange('#rng-speed', '#val-speed', (v) => (v >= 1.98 ? t().desktop.speedInstant : `${v.toFixed(2)}x`), (v) =>
       this.callbacks.onConfigChange({ followSpeed: v })
     );
     bindRange('#rng-gap', '#val-gap', (v) => `${Math.round(v)} px`, (v) =>
       this.callbacks.onConfigChange({ pointerGap: v })
+    );
+    bindRange('#rng-sleep', '#val-sleep', (v) => `${Math.round(v)} s`, (v) =>
+      this.callbacks.onConfigChange({ idleSleepSec: v })
     );
     bindRange('#rng-vol', '#val-vol', (v) => `${Math.round(v * 100)}%`, (v) =>
       this.callbacks.onConfigChange({ volume: v, soundEnabled: v > 0.01 })
@@ -560,6 +643,8 @@ export class DesktopView {
 
   private getDemoHint(t: number): CursorHintValue {
     switch (this.previewMode) {
+      case 'link':
+        return CursorHint.Link;
       case 'text':
         return CursorHint.Text;
       case 'zoom':
@@ -572,6 +657,14 @@ export class DesktopView {
           CursorHint.Ascending,
         ];
         return seq[Math.floor(t / 1.1) % seq.length];
+      }
+      case 'extras': {
+        const seq: CursorHintValue[] = [
+          CursorHint.Move,
+          CursorHint.Crosshair,
+          CursorHint.Forbidden,
+        ];
+        return seq[Math.floor(t / 1.2) % seq.length];
       }
       default:
         return CursorHint.Plain;
@@ -607,6 +700,9 @@ export class DesktopView {
     const scale = 0.92 * Math.min(1.22, Math.max(0.65, cfg.scale)) * getAnimalScale(cfg.species);
     const diameter = Math.min(8, Math.max(4, Math.round(cfg.dotDiameter || 6)));
     const gap = Math.min(44, Math.max(0, cfg.pointerGap * 0.75));
+    const opacity = Math.min(1, Math.max(0.25, cfg.opacity ?? 1));
+    const pointerStyle = resolvePointerStyle(cfg);
+    const glyphStyle = pointerStyle === 'laser' ? 'laser' : 'dot';
 
     if (this.previewMode === 'catch') {
       // Loop a complete 5.2s cycle: sit -> 1s idle dot pin/scoop -> sleep -> gentle nudge peek!
@@ -642,8 +738,10 @@ export class DesktopView {
         margins: [200, 200, 200, 200],
         clear: false,
         dotVisible: true,
+        pointerStyle: glyphStyle,
         idleAge,
         diameter,
+        opacity,
         nowMs: 10000 + t * 1000,
       });
       this.catchReset = false;
@@ -651,12 +749,12 @@ export class DesktopView {
       if (idleAge < 0) {
         this.previewFeedback.sample(px, py, this.previewTime, this.previewPressed, () => CursorHint.Plain);
         this.previewFeedback.animate(this.previewTime, this.previewPressed, false);
-        this.previewFeedback.glyph.draw(ctx, px, py, diameter, this.previewFeedback.offset);
+        this.previewFeedback.glyph.draw(ctx, px, py, diameter, this.previewFeedback.offset, glyphStyle);
       }
       return;
     }
 
-    // Standard PR #1 preview: pet + pointer spacing & live dot/glyph feedback
+    // Standard preview: pet (with opacity) + pointer spacing & live dot/laser/glyph feedback
     const pointerX = cx - 24 * scale - gap * 0.5;
     const pointerY = cy + 6 * scale;
     const petX = pointerX + gap + 28 * scale;
@@ -665,6 +763,8 @@ export class DesktopView {
     const pose = getClipPose('idle', 0.12, 0, cfg.species);
     pose.root.yaw = -0.8 + Math.sin(this.previewTime * 0.85) * 0.12;
 
+    ctx.save();
+    ctx.globalAlpha = opacity;
     drawPetWithProfileFix(ctx, pose, {
       x: petX,
       y: petY,
@@ -675,8 +775,9 @@ export class DesktopView {
       clip: 'idle',
       fx: false,
     });
+    ctx.restore();
 
-    if (cfg.hideSystemCursor || this.previewMode !== 'static') {
+    if (pointerStyle !== 'system' || this.previewMode !== 'static') {
       const hint = cfg.pointerFeedback ? this.getDemoHint(this.previewTime) : CursorHint.Plain;
       this.previewFeedback.sample(
         this.previewTime,
@@ -687,7 +788,7 @@ export class DesktopView {
       );
       this.previewFeedback.animate(this.previewTime, this.previewPressed, false);
       const offset = cfg.pointerFeedback ? this.previewFeedback.offset : 0;
-      this.previewFeedback.glyph.draw(ctx, pointerX, pointerY, diameter, offset);
+      this.previewFeedback.glyph.draw(ctx, pointerX, pointerY, diameter, offset, glyphStyle);
     } else {
       drawSystemArrowPreview(ctx, pointerX, pointerY - 8);
     }

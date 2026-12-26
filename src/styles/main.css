@@ -1310,6 +1310,14 @@ html:not(.play) #topbar {
   color: var(--ink);
 }
 
+.env-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .env-badge {
   display: inline-flex;
   align-items: center;
@@ -1333,6 +1341,40 @@ html:not(.play) #topbar {
 
 .env-dot.native {
   background: #2bb673;
+}
+
+.env-dot.admin {
+  background: #d97706;
+}
+
+.env-dot.remote {
+  background: #2563eb;
+}
+
+.runtime-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 15px;
+  border-radius: 16px;
+  background: var(--ground);
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.runtime-banner strong {
+  display: block;
+  color: var(--ink);
+  font-size: 13px;
+  margin-bottom: 2px;
+}
+
+.runtime-banner.alert {
+  background: rgba(233, 181, 58, 0.18);
+  border-color: rgba(217, 119, 6, 0.35);
 }
 
 .setting-list {

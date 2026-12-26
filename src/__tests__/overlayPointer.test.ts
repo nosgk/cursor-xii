@@ -14,6 +14,15 @@ import {
   TaskbarBand,
   resizeAxisAngle,
 } from '../engine/pointerFeedback';
+import {
+  IdleGroomScheduler,
+  SpeechlessTracker,
+  drawEarScratchWink,
+  drawSpeechlessOverlay,
+  evalEarScratchPose,
+  evalEarScratchSquint,
+  evalLickPawPose,
+} from '../engine/idleBehaviors';
 import type { CursorHintValue } from '../engine/types';
 
 function createMockCanvasCtx(): CanvasRenderingContext2D {
@@ -207,7 +216,7 @@ describe('PR #1 PointerFeedbackController & PointerGlyph', () => {
     linkFb.animate(2.3, false, false);
     expect(linkFb.offset).toBeLessThanOrEqual(1.7);
 
-    // Ensure all contextual glyph shapes draw cleanly onto a 2D context
+    // Ensure all contextual glyph shapes draw cleanly onto a 2D context in both dot and laser styles
     const ctx = createMockCanvasCtx();
     const hints: CursorHintValue[] = [
       CursorHint.Plain,
@@ -219,15 +228,20 @@ describe('PR #1 PointerFeedbackController & PointerGlyph', () => {
       CursorHint.Descending,
       CursorHint.Ascending,
       CursorHint.Text,
+      CursorHint.Move,
+      CursorHint.Crosshair,
+      CursorHint.Forbidden,
     ];
-    for (const h of hints) {
-      const g = new PointerGlyph();
-      g.advance(h, 0.2, true);
-      if (resizeAxisAngle(h) !== null) {
-        expect(g.arrows).toBe(1);
-        expect(g.angle).toBe(resizeAxisAngle(h));
+    for (const style of ['dot', 'laser'] as const) {
+      for (const h of hints) {
+        const g = new PointerGlyph();
+        g.advance(h, 0.2, true);
+        if (resizeAxisAngle(h) !== null) {
+          expect(g.arrows).toBe(1);
+          expect(g.angle).toBe(resizeAxisAngle(h));
+        }
+        expect(() => g.draw(ctx, 120, 120, 6, 0, style)).not.toThrow();
       }
-      expect(() => g.draw(ctx, 120, 120, 6, 0)).not.toThrow();
     }
   });
 });
@@ -778,5 +792,191 @@ describe('PR #1 OverlayChoreography (TestOverlay.cjs full behavioral suite)', ()
     }
     expect(sawBall).toBe(true);
     expect(sawSleep).toBe(true);
+  });
+});
+
+describe('SpaceX-Vision absorbed behaviors: grooming, speechless, top-strip clearance & new 3D cats', () => {
+  it('enforces IdleGroomScheduler rules (<5s off, 5-9s once, >=10s per block, max 2 consecutive repeats)', () => {
+    const basePose = evalLickPawPose(0);
+
+    // < 5s sleep delay: never schedules grooming
+    const shortSched = new IdleGroomScheduler(() => 0.1);
+    for (let ms = 0; ms <= 4500; ms += 100) {
+      const r = shortSched.update(ms, 'sit', basePose, 4, true, false);
+      expect(r.active).toBe(false);
+    }
+
+    // 5..9s sleep delay: schedules 1 grooming animation & blends smoothly back
+    const medSched = new IdleGroomScheduler(() => 0.25);
+    let activeCount = 0;
+    let sawLickOrScratch = false;
+    for (let ms = 0; ms <= 8000; ms += 50) {
+      const r = medSched.update(ms, 'sit', basePose, 6, true, false);
+      if (r.active) {
+        activeCount++;
+        if (r.kind) sawLickOrScratch = true;
+        expect(r.pose).not.toBeNull();
+      }
+    }
+    expect(activeCount).toBeGreaterThan(20);
+    expect(sawLickOrScratch).toBe(true);
+
+    // Max 2 consecutive repeats even with constant 0.0 RNG (which always prefers 'lickPaw')
+    const repeatSched = new IdleGroomScheduler(() => 0.0);
+    const picks = Array.from({ length: 6 }, () => repeatSched.pickNextKind());
+    expect(picks).toEqual(['lickPaw', 'lickPaw', 'earScratch', 'lickPaw', 'lickPaw', 'earScratch']);
+
+    // Ear scratch squint peaks during comb strokes and settles to 0 at edges
+    expect(evalEarScratchSquint(0)).toBe(0);
+    expect(evalEarScratchSquint(1.4)).toBeGreaterThan(0.9);
+    expect(evalEarScratchSquint(3.4)).toBe(0);
+    const scratchPose = evalEarScratchPose(1.15);
+    expect(Number.isFinite(scratchPose.earL.pitch)).toBe(true);
+
+    const ctx = createMockCanvasCtx();
+    expect(() => drawEarScratchWink(ctx, scratchPose, 200, 200, 1, 0.9, 'calico')).not.toThrow();
+  });
+
+  it('triggers SpeechlessTracker after 2s of fast uncatchable motion and exits smoothly once stopped', () => {
+    const tracker = new SpeechlessTracker();
+    const basePose = evalLickPawPose(0);
+    let now = 1000;
+    let px = 0;
+    let activatedAt: number | null = null;
+    let sawDots = false;
+
+    // Move pointer at ~3000 px/s while pet stays stuck at (0, 0) (>260px behind)
+    for (let i = 0; i < 160; i++) {
+      now += 20;
+      px += 60;
+      tracker.recordPointer(px, 100, now);
+      const frame = tracker.update(now, px, 100, 0, 100, 'run', basePose, {
+        enabled: true,
+        dragging: false,
+        interrupted: false,
+      });
+      if (frame.active && activatedAt === null) {
+        activatedAt = now;
+      }
+      if (frame.dots && frame.dots.some((d) => d > 0.1)) {
+        sawDots = true;
+      }
+    }
+
+    expect(activatedAt).not.toBeNull();
+    expect(activatedAt! - 1000).toBeGreaterThanOrEqual(2000);
+    expect(sawDots).toBe(true);
+
+    const ctx = createMockCanvasCtx();
+    const activeFrame = tracker.update(now + 20, px, 100, 0, 100, 'run', basePose, {
+      enabled: true,
+      dragging: false,
+      interrupted: false,
+    });
+    expect(() =>
+      drawSpeechlessOverlay(ctx, activeFrame.pose!, 200, 200, 1, activeFrame.eyes, activeFrame.dots, now, 'goldenShaded')
+    ).not.toThrow();
+
+    // Stop moving pointer -> exits cleanly after 250ms stop + 400ms blend
+    let exited = false;
+    for (let i = 0; i < 60; i++) {
+      now += 20;
+      const frame = tracker.update(now, px, 100, 0, 100, 'sit', basePose, {
+        enabled: true,
+        dragging: false,
+        interrupted: false,
+      });
+      if (!frame.active) {
+        exited = true;
+        break;
+      }
+    }
+    expect(exited).toBe(true);
+  });
+
+  it('pushes pet clear of the top 44px window titlebar strip and paints Calico & Golden Shaded cats in laser mode', () => {
+    const ctx = createMockCanvasCtx();
+    const dims = (CatRig.DIM.skull as number[]).slice();
+
+    // 1. Top 44px titlebar safety strip clearance
+    const choreoTop = new OverlayChoreography();
+    let t = 60000;
+    let lastRes = choreoTop.paint(ctx, {
+      screenX: 900,
+      screenY: 16,
+      anchorCanvasX: 900,
+      anchorCanvasY: 16,
+      hotspotCanvasX: 900,
+      hotspotCanvasY: 16,
+      reset: true,
+      species: 'black-cat',
+      coatKey: 'black',
+      scale: 0.85,
+      distance: 0,
+      drag: false,
+      margins: [900, 1020, 16, 1064],
+      clear: true,
+      clearTopStrip: true,
+      dotVisible: true,
+      pointerStyle: 'laser',
+      nowMs: t,
+    });
+    for (let i = 0; i < 30; i++) {
+      t += 1000 / 60;
+      lastRes = choreoTop.paint(ctx, {
+        screenX: 900,
+        screenY: 16,
+        anchorCanvasX: 900,
+        anchorCanvasY: 16,
+        hotspotCanvasX: 900,
+        hotspotCanvasY: 16,
+        reset: false,
+        species: 'black-cat',
+        coatKey: 'black',
+        scale: 0.85,
+        distance: 0,
+        drag: false,
+        margins: [900, 1020, 16, 1064],
+        clear: true,
+        clearTopStrip: true,
+        dotVisible: true,
+        pointerStyle: 'laser',
+        nowMs: t,
+      });
+    }
+    expect(lastRes.y).toBeGreaterThan(56);
+
+    // 2. Calico & Golden Shaded 3D cats paint cleanly with laser ball and custom opacity
+    for (const [species, coatKey, expectedSkull] of [
+      ['calico-cat', 'calico', [26, 20, 21.5]],
+      ['golden-shaded-cat', 'goldenShaded', [28, 22.5, 23]],
+    ] as const) {
+      const c = new OverlayChoreography();
+      let now = 70000;
+      for (let i = 0; i < 5; i++) {
+        now += 1000 / 60;
+        const r = c.paint(ctx, {
+          screenX: 600 + i * 10,
+          screenY: 420,
+          reset: i === 0,
+          species,
+          coatKey,
+          scale: 0.85,
+          distance: 6,
+          drag: false,
+          margins: [600, 600, 420, 420],
+          clear: true,
+          dotVisible: true,
+          pointerStyle: 'laser',
+          opacity: 0.75,
+          idleAge: i >= 3 ? 0.1 : -1,
+          diameter: 6,
+          nowMs: now,
+        });
+        expect(Number.isFinite(r.x + r.y)).toBe(true);
+        expect(CatRig.DIM.skull).toEqual([...expectedSkull]);
+      }
+    }
+    expect(dims).toEqual([26, 20, 21.5]);
   });
 });

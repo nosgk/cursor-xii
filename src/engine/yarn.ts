@@ -462,10 +462,18 @@ export class YarnBall {
     ctx.lineTo(last.x, last.z * SE - 1.5);
   }
 
-  render(ctx: CanvasRenderingContext2D): void {
+  render(ctx: CanvasRenderingContext2D, alpha = 1): void {
+    const safeAlpha = clamp(alpha, 0, 1);
+    if (safeAlpha <= 0.005) return;
+
     const r = this.radius;
     const cx = this.screenX;
     const cy = this.screenY;
+
+    ctx.save();
+    if (safeAlpha < 0.999) {
+      ctx.globalAlpha *= safeAlpha;
+    }
 
     // 1. 6-layer concentric soft isometric floor shadow (shifts subtly with bounce height y)
     ctx.save();
@@ -579,6 +587,7 @@ export class YarnBall {
       if (drawing) ctx.stroke();
     }
 
+    ctx.restore();
     ctx.restore();
   }
 }

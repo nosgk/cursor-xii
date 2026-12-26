@@ -1,6 +1,8 @@
 import './catcursor/pose.js';
 import './catcursor/rig.js';
 import './catcursor/clips.js';
+import './catcursor/calico.js';
+import './catcursor/goldenCat.js';
 import './catcursor/dog.js';
 import './catcursor/pug.js';
 import './catcursor/dachshund.js';
@@ -142,6 +144,8 @@ export const MALIKETH_SPECIES_ID = 'maliketh-black-blade' as const;
 export const COAT_ORDER: BuiltInSpeciesId[] = [
   'black-cat',
   'orange-cat',
+  'calico-cat',
+  'golden-shaded-cat',
   'brown-dog',
   'pug',
   'dachshund',
@@ -155,7 +159,7 @@ export const COAT_ORDER: BuiltInSpeciesId[] = [
   'ivory-cat',
 ];
 
-/** All 14 built-in 3D pets (8 official multi-species rigs + 5 extra cat coats + 3D Maliketh the Black Blade). */
+/** All 16 built-in 3D pets (8 official multi-species rigs + Calico & Golden Shaded cats + 5 extra cat coats + 3D Maliketh). */
 export const BUILTIN_PET_ORDER: SpeciesId[] = [...COAT_ORDER, MALIKETH_SPECIES_ID];
 
 const MALIKETH_META: CoatMeta = {
@@ -195,6 +199,28 @@ const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
     kind: 'builtin-coat',
     source: 'builtin',
     spec: CatRig.COATS.orange,
+  },
+  'calico-cat': {
+    id: 'calico-cat',
+    coatKey: 'calico',
+    animal: 'calicoCat',
+    label: '三花猫 · Calico cat',
+    shortName: '三花猫',
+    voicePitch: 1.04,
+    kind: 'builtin-coat',
+    source: 'builtin',
+    spec: CatRig.COATS.calico,
+  },
+  'golden-shaded-cat': {
+    id: 'golden-shaded-cat',
+    coatKey: 'goldenShaded',
+    animal: 'goldenCat',
+    label: '金渐层 · Golden shaded cat',
+    shortName: '金渐层',
+    voicePitch: 0.92,
+    kind: 'builtin-coat',
+    source: 'builtin',
+    spec: CatRig.COATS.goldenShaded,
   },
   'brown-dog': {
     id: 'brown-dog',
@@ -322,6 +348,9 @@ const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
 const LEGACY_SPECIES_ALIAS: Record<string, BuiltInSpeciesId> = {
   black: 'black-cat',
   orange: 'orange-cat',
+  calico: 'calico-cat',
+  'golden-cat': 'golden-shaded-cat',
+  goldenShaded: 'golden-shaded-cat',
   dog: 'brown-dog',
   golden: 'golden-retriever',
   'golden-hamster': 'hamster',
@@ -540,7 +569,8 @@ export function resolveCoatKey(species: string | undefined, custom?: CustomColor
   if (meta.kind === 'rig3d' || !custom || !custom.enabled) return meta.coatKey;
 
   const baseSpec = CatRig.COATS[meta.coatKey] ?? meta.spec;
-  const baseAnimal = baseSpec.animal || 'cat';
+  const rawAnimal = baseSpec.animal || 'cat';
+  const baseAnimal = rawAnimal === 'calicoCat' || rawAnimal === 'goldenCat' ? 'cat' : rawAnimal;
   const isDark = luminance(custom.primary) < 0.25;
   const hasStripe =
     baseAnimal === 'cat' && custom.secondary.toLowerCase() !== custom.primary.toLowerCase();

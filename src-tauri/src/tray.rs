@@ -1,11 +1,18 @@
-use crate::{apply_and_broadcast_config, show_control_center_window, AppState};
+use crate::{
+    apply_and_broadcast_config, relaunch_as_admin_internal, show_control_center_window, AppState,
+};
+use std::sync::atomic::Ordering;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
 
+const TRAY_ID: &str = "main-tray";
+
 const SPECIES_MENU: &[(&str, &str)] = &[
     ("species:black-cat", "Black cat"),
     ("species:orange-cat", "Orange striped cat"),
+    ("species:calico-cat", "Calico cat"),
+    ("species:golden-shaded-cat", "Golden shaded cat"),
     ("species:brown-dog", "Brown dog"),
     ("species:pug", "Pug"),
     ("species:dachshund", "Dachshund"),
@@ -20,15 +27,37 @@ const SPECIES_MENU: &[(&str, &str)] = &[
     ("species:maliketh-black-blade", "玛利喀斯 · 黑剑大狗狗 (Maliketh)"),
 ];
 
+const POINTER_MENU: &[(&str, &str)] = &[
+    ("pointer:system", "System Pointer"),
+    ("pointer:dot", "Black Dot"),
+    ("pointer:laser", "Red Laser Pointer"),
+];
+
+pub fn update_tray_tooltip(app: &AppHandle) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    let cfg = state.config.lock().unwrap().clone();
+    let status = state.overlay_status.lock().unwrap().clone();
+    let remote = state.remote_session.load(Ordering::Acquire);
+
+    let state_label = if cfg.paused || !cfg.overlay_enabled {
+        "Paused"
+    } else if status == "sleeping" {
+        "Sleeping"
+    } else {
+        "Active"
+    };
+
+    let admin_tag = if state.elevated { " (Admin)" } else { "" };
+    let remote_tag = if remote { " · Remote Safe" } else { "" };
+    let tip = format!("Cat cursor{admin_tag} — {state_label}{remote_tag}");
+    let _ = tray.set_tooltip(Some(tip));
+}
+
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let open_item = MenuItem::with_id(app, "open", "Open Control Center", true, None::<&str>)?;
-    let dot_item = MenuItem::with_id(
-        app,
-        "replace-cursor",
-        "Use Black Dot / System Pointer",
-        true,
-        None::<&str>,
-    )?;
     let pause_item = MenuItem::with_id(
         app,
         "pause",
@@ -50,12 +79,31 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let low_power_item = MenuItem::with_id(
+        app,
+        "low-power",
+        "Toggle Low-Power Mode (30 FPS)",
+        true,
+        None::<&str>,
+    )?;
     let overlay_item =
         MenuItem::with_id(app, "overlay", "Toggle Desktop Overlay", true, None::<&str>)?;
     let sound_item = MenuItem::with_id(app, "sound", "Toggle Sound Effects", true, None::<&str>)?;
+    let startup_item =
+        MenuItem::with_id(app, "startup", "Toggle Launch at Startup", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit (Restore Cursor)", true, None::<&str>)?;
+
+    let mut pointer_items = Vec::with_capacity(POINTER_MENU.len());
+    for (id, label) in POINTER_MENU {
+        pointer_items.push(MenuItem::with_id(app, *id, *label, true, None::<&str>)?);
+    }
+    let pointer_refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = pointer_items
+        .iter()
+        .map(|i| i as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
+        .collect();
+    let pointer_submenu = Submenu::with_items(app, "Pointer Style", true, &pointer_refs)?;
 
     let mut species_items = Vec::with_capacity(SPECIES_MENU.len());
     for (id, label) in SPECIES_MENU {
@@ -67,24 +115,40 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .collect();
     let species_submenu = Submenu::with_items(app, "Switch Pet", true, &species_refs)?;
 
-    let menu = Menu::with_items(
-        app,
-        &[
-            &open_item,
-            &sep1,
-            &dot_item,
-            &pause_item,
-            &idle_hide_item,
-            &clear_item,
-            &overlay_item,
-            &sound_item,
-            &species_submenu,
-            &sep2,
-            &quit_item,
-        ],
-    )?;
+    let admin_item = if !crate::win32::elevation::is_elevated() {
+        Some(MenuItem::with_id(
+            app,
+            "relaunch-admin",
+            "Restart as Administrator (Elevated Windows)",
+            true,
+            None::<&str>,
+        )?)
+    } else {
+        None
+    };
 
-    let mut builder = TrayIconBuilder::new()
+    let mut top_items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![
+        &open_item,
+        &sep1,
+        &pointer_submenu,
+        &pause_item,
+        &idle_hide_item,
+        &clear_item,
+        &low_power_item,
+        &overlay_item,
+        &sound_item,
+        &startup_item,
+        &species_submenu,
+        &sep2,
+    ];
+    if let Some(ref item) = admin_item {
+        top_items.push(item);
+    }
+    top_items.push(&quit_item);
+
+    let menu = Menu::with_items(app, &top_items)?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Cat cursor — Windows 11 Desktop Pet")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -104,10 +168,12 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     cfg.overlay_enabled = !cfg.overlay_enabled;
                     apply_and_broadcast_config(app, cfg);
                 }
-                "replace-cursor" => {
+                "pointer:system" | "pointer:dot" | "pointer:laser" => {
+                    let style = id.trim_start_matches("pointer:").to_string();
                     let state = app.state::<AppState>();
                     let mut cfg = state.config.lock().unwrap().clone();
-                    cfg.hide_system_cursor = !cfg.hide_system_cursor;
+                    cfg.hide_system_cursor = style != "system";
+                    cfg.pointer_style = style;
                     apply_and_broadcast_config(app, cfg);
                 }
                 "hide-idle" => {
@@ -122,11 +188,26 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     cfg.keep_controls_clear = !cfg.keep_controls_clear;
                     apply_and_broadcast_config(app, cfg);
                 }
+                "low-power" => {
+                    let state = app.state::<AppState>();
+                    let mut cfg = state.config.lock().unwrap().clone();
+                    cfg.low_power_mode = !cfg.low_power_mode;
+                    apply_and_broadcast_config(app, cfg);
+                }
                 "sound" => {
                     let state = app.state::<AppState>();
                     let mut cfg = state.config.lock().unwrap().clone();
                     cfg.sound_enabled = !cfg.sound_enabled;
                     apply_and_broadcast_config(app, cfg);
+                }
+                "startup" => {
+                    let state = app.state::<AppState>();
+                    let mut cfg = state.config.lock().unwrap().clone();
+                    cfg.launch_at_startup = !cfg.launch_at_startup;
+                    apply_and_broadcast_config(app, cfg);
+                }
+                "relaunch-admin" => {
+                    let _ = relaunch_as_admin_internal(app);
                 }
                 "quit" => {
                     crate::win32::stop_all_hooks();
@@ -158,5 +239,6 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     }
 
     builder.build(app)?;
+    update_tray_tooltip(app);
     Ok(())
 }
