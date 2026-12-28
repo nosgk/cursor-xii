@@ -83,19 +83,28 @@ afterEach(() => {
 });
 
 describe('Open Custom 3D Animal ZIP Pack parser, 3D Maliketh, & OBJ/GLB loaders', () => {
-  it('registers all 16 built-in 3D pets synchronously including Calico, Golden Shaded, extracted animals, and 3D Maliketh', () => {
-    expect(BUILTIN_PET_ORDER).toHaveLength(16);
+  it('registers all 25 built-in 3D pets synchronously including 9 absorbed species and 3D Maliketh', () => {
+    expect(BUILTIN_PET_ORDER).toHaveLength(25);
     expect(BUILTIN_PET_ORDER).toContain('calico-cat');
     expect(BUILTIN_PET_ORDER).toContain('golden-shaded-cat');
+    expect(BUILTIN_PET_ORDER).toContain('mainecoon');
+    expect(BUILTIN_PET_ORDER).toContain('siamese');
     expect(BUILTIN_PET_ORDER).toContain('brown-dog');
     expect(BUILTIN_PET_ORDER).toContain('pug');
     expect(BUILTIN_PET_ORDER).toContain('dachshund');
     expect(BUILTIN_PET_ORDER).toContain('golden-retriever');
+    expect(BUILTIN_PET_ORDER).toContain('jumping-spider');
+    expect(BUILTIN_PET_ORDER).toContain('tarantula');
+    expect(BUILTIN_PET_ORDER).toContain('black-widow');
     expect(BUILTIN_PET_ORDER).toContain('hamster');
+    expect(BUILTIN_PET_ORDER).toContain('mouse');
     expect(BUILTIN_PET_ORDER).toContain('rabbit');
+    expect(BUILTIN_PET_ORDER).toContain('fox');
+    expect(BUILTIN_PET_ORDER).toContain('redpanda');
+    expect(BUILTIN_PET_ORDER).toContain('crab');
     expect(BUILTIN_PET_ORDER).toContain(MALIKETH_SPECIES_ID);
     const order = getAllSpeciesOrder();
-    expect(order.slice(0, 16)).toEqual(BUILTIN_PET_ORDER);
+    expect(order.slice(0, 25)).toEqual(BUILTIN_PET_ORDER);
     const loadedMaliketh = animalRegistry.get(MALIKETH_SPECIES_ID);
     expect(loadedMaliketh).toBeDefined();
     expect(loadedMaliketh?.pack.manifest.kind).toBe('rig3d');

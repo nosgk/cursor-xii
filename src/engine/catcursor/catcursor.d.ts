@@ -213,6 +213,14 @@ export interface CatRigApi {
   ELEVATION: number;
   coat: string;
   canine?: Record<string, unknown>;
+  softPaint?: Record<string, unknown>;
+  spider?: (name: string, spec: Record<string, unknown>) => unknown;
+  dye?: (animal: string, hex: string) => void;
+  eyes?: ((map: Record<string, string | null | undefined>) => void) & {
+    usual?: (coat: string) => string;
+  };
+  SPECIES_COATS?: Record<string, string[]>;
+  SPECIES_GROUPS?: Record<string, string[]>;
   setMalikethDrawHint?: (
     hint: {
       ctx?: CanvasRenderingContext2D;

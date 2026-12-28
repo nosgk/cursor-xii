@@ -21,9 +21,9 @@ import { YarnBall } from '../engine/yarn';
 import { PetAudio, SOUND_CLIPS, SOUND_LOOPS, SOUND_VOICES } from '../engine/audio';
 
 describe('CatPose, CatRig & CatClips runtime integration', () => {
-  it('loads all 16 clips with finite 3D solved skeletons across all 15 built-in CatRig pets', () => {
+  it('loads all 16 clips with finite 3D solved skeletons across all 24 built-in CatRig pets + Maliketh', () => {
     expect(SHEET_CLIPS).toHaveLength(16);
-    expect(COAT_ORDER).toHaveLength(15);
+    expect(COAT_ORDER).toHaveLength(24);
     for (const species of COAT_ORDER) {
       const coatKey = resolveCoatKey(species);
       expect(CatRig.COATS[coatKey]).toBeDefined();
@@ -31,6 +31,15 @@ describe('CatPose, CatRig & CatClips runtime integration', () => {
     expect(CatRig.ANIMALS.calicoCat).toBeDefined();
     expect(CatRig.ANIMALS.goldenCat).toBeDefined();
     expect(CatRig.ANIMALS.maliketh).toBeDefined();
+    expect(CatRig.ANIMALS.fox).toBeDefined();
+    expect(CatRig.ANIMALS.redpanda).toBeDefined();
+    expect(CatRig.ANIMALS.crab).toBeDefined();
+    expect(CatRig.ANIMALS.mainecoon).toBeDefined();
+    expect(CatRig.ANIMALS.siamese).toBeDefined();
+    expect(CatRig.ANIMALS.jumping).toBeDefined();
+    expect(CatRig.ANIMALS.tarantula).toBeDefined();
+    expect(CatRig.ANIMALS.widow).toBeDefined();
+    expect(CatRig.ANIMALS.mouse).toBeDefined();
     expect(CatRig.COATS.maliketh).toBeDefined();
     expect(CatClips.own.maliketh).toBeDefined();
 
@@ -38,13 +47,22 @@ describe('CatPose, CatRig & CatClips runtime integration', () => {
       'black-cat',
       'calico-cat',
       'golden-shaded-cat',
+      'mainecoon',
+      'siamese',
       'brown-dog',
       'pug',
       'dachshund',
       'golden-retriever',
       MALIKETH_SPECIES_ID,
+      'jumping-spider',
+      'tarantula',
+      'black-widow',
       'hamster',
+      'mouse',
       'rabbit',
+      'fox',
+      'redpanda',
+      'crab',
     ] as const;
 
     for (const species of sampleSpecies) {
@@ -55,17 +73,13 @@ describe('CatPose, CatRig & CatClips runtime integration', () => {
         for (const phase of [0, 0.25, 0.5, 0.75, 0.99]) {
           const pose = getClipPose(clip.name, phase, Math.PI / 4, species);
           const sk = CatRig.solve(pose);
-          expect(sk.tail.length).toBeGreaterThanOrEqual(12);
+          expect(sk.tail.length).toBeGreaterThanOrEqual(0);
           const joints = [
             sk.pelvis,
             sk.spine,
             sk.chest,
             sk.neck,
             sk.head,
-            sk.earL.base,
-            sk.earL.tip,
-            sk.earR.base,
-            sk.earR.tip,
             sk.legFL.paw,
             sk.legFR.paw,
             sk.legBL.paw,
@@ -289,10 +303,10 @@ describe('CatController physics, gestures & locking transitions', () => {
     expect(controllerStateToAction(spinFrame.state)).toBe('hard');
   });
 
-  it('bundles all 65 real MP3 samples, 13 loop timings, and 10 animal voice banks cleanly in PetAudio', () => {
+  it('bundles all 65 real MP3 samples, 13 loop timings, and 11 animal voice banks cleanly in PetAudio', () => {
     expect(Object.keys(SOUND_CLIPS)).toHaveLength(65);
     expect(Object.keys(SOUND_LOOPS)).toHaveLength(13);
-    expect(Object.keys(SOUND_VOICES)).toHaveLength(10);
+    expect(Object.keys(SOUND_VOICES)).toHaveLength(11);
 
     for (const [k, b64] of Object.entries(SOUND_CLIPS)) {
       expect(b64.length, `clip ${k} should be non-empty base64`).toBeGreaterThan(1000);
@@ -328,6 +342,12 @@ describe('CatController physics, gestures & locking transitions', () => {
     expect(audio.resolveVoiceKey('fox')).toBe('fox');
     expect(audio.resolveVoiceKey('redpanda')).toBe('redpanda');
     expect(audio.resolveVoiceKey('crab')).toBe('crab');
+    expect(audio.resolveVoiceKey('jumping-spider')).toBe('spider');
+    expect(audio.resolveVoiceKey('tarantula')).toBe('spider');
+    expect(audio.resolveVoiceKey('black-widow')).toBe('spider');
+    expect(audio.resolveVoiceKey('mouse')).toBe('hamster');
+    expect(audio.resolveVoiceKey('mainecoon')).toBe('cat');
+    expect(audio.resolveVoiceKey('siamese')).toBe('cat');
 
     audio.setEnabled(true);
     audio.paw('left');

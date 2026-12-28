@@ -341,6 +341,23 @@ export interface OverlayPaintInput {
   speechlessReaction?: boolean;
   /** Keep cat silhouette clear of top 44px window titlebar/tab-bar strip when `clear` is on (PR #15). */
   clearTopStrip?: boolean;
+  /** Keep pet visible above/below I-beam text cursor even in Windows system pointer mode (P1-5). */
+  keepOnTextCursor?: boolean;
+  /** Forward pounce / lunge intensity (0..1) when mouse flicks quickly across the screen. */
+  pounceIntensity?: number;
+  /** Unit vector X of pounce leap direction. */
+  pounceDirX?: number;
+  /** Unit vector Y of pounce leap direction. */
+  pounceDirY?: number;
+  /** Per-action muted reaction IDs (`move`, `rest`, `shake`, `purr`, etc.). */
+  disabledActions?: readonly string[];
+  /** Appearance overrides synced into CatRig before drawing. */
+  appearance?: {
+    renderLook?: 'lit' | 'flat';
+    outlineWidth?: number;
+    stripesEnabled?: boolean | null;
+    stripeColor?: string | null;
+  };
 }
 
 export interface OverlayPaintResult {
@@ -517,6 +534,8 @@ export class OverlayChoreography {
   private haloGrad: CanvasGradient | null = null;
   private haloCtx: CanvasRenderingContext2D | null = null;
   private loadingActive = false;
+  private pounceAir = 0;
+  private pounceLand = 0;
   private readonly groomScheduler = new IdleGroomScheduler();
   private readonly speechless = new SpeechlessTracker();
 
@@ -532,6 +551,8 @@ export class OverlayChoreography {
     this.dragging = false;
     this.pull = 0;
     this.loadingActive = false;
+    this.pounceAir = 0;
+    this.pounceLand = 0;
     this.groomScheduler.reset();
     this.speechless.reset();
   }
@@ -1777,9 +1798,18 @@ export class OverlayChoreography {
       idleGrooming = false,
       speechlessReaction = false,
       clearTopStrip = false,
+      keepOnTextCursor = false,
+      pounceIntensity = 0,
+      pounceDirX = 1,
+      pounceDirY = 0,
+      disabledActions = [],
+      appearance,
     } = input;
 
-    syncActiveAnimal(species, customColors);
+    syncActiveAnimal(species, customColors, appearance);
+    const moveDisabled = disabledActions.includes('move');
+    const restDisabled = disabledActions.includes('rest');
+    (CatController.TUNE as Record<string, unknown>).moveOff = moveDisabled;
 
     const anchorCanvasX = input.anchorCanvasX ?? screenX;
     const anchorCanvasY = input.anchorCanvasY ?? screenY;
@@ -2352,8 +2382,9 @@ export class OverlayChoreography {
     let cx = anchorCanvasX + dx;
     let cy = anchorCanvasY + dy;
 
-    // Text line clearance: move the entire silhouette off the line without cutting a hole
-    if (clear && hint === 8 && dotVisible && idleAge < 0) {
+    // Text line clearance: move the entire silhouette cleanly above/below I-beam text cursor
+    const textAvoidActive = hint === 8 && idleAge < 0 && ((clear && dotVisible) || keepOnTextCursor);
+    if (textAvoidActive) {
       const top = margins?.[2] ?? Infinity;
       const room = 116 * scale + 14;
       if (o.belowText == null || top < room || top > room + 44) o.belowText = top < room;
@@ -2369,6 +2400,104 @@ export class OverlayChoreography {
       if (Math.abs(o.textShift) < 0.05) o.textShift = 0;
     }
     cy += o.textShift || 0;
+
+    // Fast-mouse Forward Pounce / Lunge Animation (agile leap toward Windows system cursor!)
+    const canPounce =
+      !reducedMotion &&
+      !drag &&
+      !interaction &&
+      !moveDisabled &&
+      (walking || c.state === 'sit' || c.state === 'wake') &&
+      pounceIntensity > 0.02;
+    const prevAir = this.pounceAir;
+    const targetAir = canPounce ? limit(pounceIntensity, 0, 1) : 0;
+    this.pounceAir +=
+      (targetAir - this.pounceAir) *
+      (1 - Math.exp(-dt / (targetAir > this.pounceAir ? 0.038 : 0.095)));
+    if (this.pounceAir < 0.008) this.pounceAir = 0;
+
+    // Trigger a snappy landing cushion squash as the pet finishes its pounce arc
+    if (prevAir > 0.28 && this.pounceAir <= 0.28 && targetAir < 0.16 && !reducedMotion) {
+      this.pounceLand = Math.max(this.pounceLand, limit(prevAir * 1.15, 0.35, 1.0));
+    }
+    if (this.pounceLand > 0) {
+      this.pounceLand = Math.max(0, this.pounceLand - dt * 5.6);
+    }
+
+    if (this.pounceAir > 0.02 || this.pounceLand > 0.02) {
+      const air = ease(this.pounceAir);
+      const land = Math.sin(this.pounceLand * Math.PI) * this.pounceLand;
+      const leapYaw = Math.atan2(pounceDirX, Math.max(-0.85, pounceDirY / Math.max(0.35, FLOOR_DEPTH)));
+      const yawDelta = CatPose.wrap(leapYaw - pose.root.yaw);
+      pose = {
+        ...pose,
+        root: {
+          ...pose.root,
+          yaw: pose.root.yaw + yawDelta * air * 0.82,
+          y: pose.root.y + air * 22.0 - land * 2.5,
+          pitch: pose.root.pitch - 0.24 * air + 0.08 * land,
+          squash: limit(pose.root.squash + 0.16 * air - 0.14 * land, 0.78, 1.24),
+        },
+        pelvis: {
+          ...pose.pelvis,
+          z: pose.pelvis.z - 4.8 * air,
+          y: pose.pelvis.y + 3.2 * air - 2.6 * land,
+        },
+        chest: {
+          ...pose.chest,
+          z: pose.chest.z + 6.4 * air,
+          y: pose.chest.y + 2.4 * air - 3.6 * land,
+        },
+        head: {
+          ...pose.head,
+          z: pose.head.z + 5.8 * air,
+          y: pose.head.y + 1.8 * air - 2.4 * land,
+          pitch: pose.head.pitch + 0.14 * air - 0.12 * land,
+        },
+        earL: {
+          pitch: pose.earL.pitch + 0.3 * air,
+          splay: pose.earL.splay + 0.12 * air,
+        },
+        earR: {
+          pitch: pose.earR.pitch + 0.3 * air,
+          splay: pose.earR.splay + 0.12 * air,
+        },
+        legFL: {
+          ...pose.legFL,
+          z: pose.legFL.z + 15.5 * air + 4.5 * land,
+          y: pose.legFL.y + 8.5 * air,
+          curl: pose.legFL.curl * (1 - air * 0.7) + 0.16 * air,
+        },
+        legFR: {
+          ...pose.legFR,
+          z: pose.legFR.z + 14.0 * air + 4.5 * land,
+          y: pose.legFR.y + 9.2 * air,
+          curl: pose.legFR.curl * (1 - air * 0.7) + 0.16 * air,
+        },
+        legBL: {
+          ...pose.legBL,
+          z: pose.legBL.z - 16.0 * air,
+          y: pose.legBL.y + 5.5 * air,
+          curl: pose.legBL.curl * (1 - air * 0.8),
+        },
+        legBR: {
+          ...pose.legBR,
+          z: pose.legBR.z - 15.0 * air,
+          y: pose.legBR.y + 5.0 * air,
+          curl: pose.legBR.curl * (1 - air * 0.8),
+        },
+        tail: {
+          ...pose.tail,
+          lift: pose.tail.lift * (1 - air * 0.75) + 0.12 * air,
+          wave: pose.tail.wave * (1 - air * 0.7),
+        },
+      };
+    }
+
+    // If 'rest' action is explicitly disabled, wake up instead of sitting/sleeping automatically
+    if (restDisabled && !action && (c.state === 'sit' || c.state === 'lieDown' || c.state === 'sleep')) {
+      this.cat.trigger('idle');
+    }
 
     // Clear previous ball tracking on each frame; only populated if drawBall paints this frame
     this.oldBall = null;
@@ -2441,7 +2570,7 @@ export class OverlayChoreography {
       pose = this.findBall(o, pose, c.state, now, dx, dy, scale, moving, travel, idleAge, cancel);
     }
 
-    // SpaceX-Vision PR #3: sustained speechless ('...') when outrun & sitting idle grooming (lickPaw/earScratch)
+    // SpaceX-Vision PR #3: sustained speechless ('...') when outrun (paused while agile pounce is lunging)
     const speechlessRes = this.speechless.update(
       now,
       hotspotCanvasX,
@@ -2451,7 +2580,7 @@ export class OverlayChoreography {
       c.state,
       pose,
       {
-        enabled: speechlessReaction && !reducedMotion,
+        enabled: speechlessReaction && !reducedMotion && this.pounceAir < 0.15,
         dragging: drag,
         interrupted: interrupt,
       }
@@ -2527,6 +2656,33 @@ export class OverlayChoreography {
 
       // Back ball layer (as ball rolls under paw/belly)
       if (this.catchBall) this.drawBall(ctx, this.catchBall, this.catchBall.behind, isLaserDot);
+
+      // Subtle aerodynamic wind-streaks trailing behind the pet during a fast pounce leap!
+      if (this.pounceAir > 0.34 && !reducedMotion) {
+        const streakAlpha = limit((this.pounceAir - 0.34) * 0.72, 0, 0.42);
+        const dirLen = Math.hypot(pounceDirX, pounceDirY) || 1;
+        const ux = pounceDirX / dirLen;
+        const uy = pounceDirY / dirLen;
+        const pxPerp = -uy;
+        const pyPerp = ux;
+        ctx.save();
+        ctx.strokeStyle = `rgba(255, 255, 255, ${streakAlpha.toFixed(3)})`;
+        ctx.lineCap = 'round';
+        for (const [lat, back, len] of [
+          [-16, 26, 30],
+          [0, 34, 42],
+          [16, 24, 28],
+        ]) {
+          const sx = cx - ux * back * scale + pxPerp * lat * scale;
+          const sy = cy - 18 * scale - uy * back * scale + pyPerp * lat * scale;
+          ctx.lineWidth = Math.max(1.2, 2.1 * scale);
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(sx - ux * len * scale * this.pounceAir, sy - uy * len * scale * this.pounceAir);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
 
       drawPetWithProfileFix(ctx, renderPose, {
         x: cx,

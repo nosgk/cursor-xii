@@ -239,14 +239,17 @@
           : 0;
     } else if (hint && hint.ctx) {
       const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      const tSec = nowMs * 0.001;
       const ox = hint.x || 0;
       const oy = hint.y || 0;
       const yaw = pose.root.yaw || 0;
       const chestY = (pose.chest ? pose.chest.y : 28) + (pose.root ? pose.root.y : 0);
 
+      const breathHz = isSleep ? 0.24 : isRun ? 0.92 : isExcited ? 0.68 : 0.40;
+      const wagHz = isExcited ? 1.75 : isSit ? 0.82 : isRun ? 1.35 : isWalk ? 1.0 : isSleep ? 0.22 : 0.58;
+      const maneHz = isRun ? 1.65 : isWalk ? 1.1 : 0.58;
+
       let st = liveDynamicsMap.get(hint.ctx);
-      if (!st || nowMs - st.lastMs > 400) {
+      if (!st || nowMs - st.lastMs > 450) {
         st = {
           lastMs: nowMs,
           lastYaw: yaw,
@@ -255,25 +258,35 @@
           lastY: oy,
           turnDrag: 0,
           bounceDrag: 0,
-          speedDrag: isRun ? 0.8 : isWalk ? 0.35 : 0,
+          speedDrag: isRun ? 0.6 : isWalk ? 0.24 : 0,
+          breathPhase: 0,
+          wagPhase: 0,
+          manePhase: 0,
+          earPhase: 0,
         };
         liveDynamicsMap.set(hint.ctx, st);
       } else if (nowMs - st.lastMs >= 2) {
-        const dt = clamp((nowMs - st.lastMs) * 0.001, 0.004, 0.05);
-        const dYaw = wrapAngleDelta(yaw, st.lastYaw);
-        const dChestY = chestY - st.lastChestY;
-        const movePx = hypot(ox - st.lastX, oy - st.lastY) / max(0.25, hint.scale || 1);
+        const dt = clamp((nowMs - st.lastMs) * 0.001, 0.002, 0.045);
+        const yawVel = clamp(wrapAngleDelta(yaw, st.lastYaw) / dt, -4.5, 4.5);
+        const chestVel = clamp((chestY - st.lastChestY) / dt, -90, 90);
+        const movePx = hypot(ox - st.lastX, oy - st.lastY) / max(0.3, hint.scale || 1);
 
-        const targetTurn = clamp((-dYaw / dt) * 0.22, -1, 1);
-        const targetBounce = clamp((-dChestY / dt) * 0.022, -1, 1);
-        const targetSpeed = clamp((movePx / dt) * 0.0045 + (isRun ? 0.72 : isWalk ? 0.28 : 0), 0, 1);
+        const targetTurn = clamp(-yawVel * 0.09, -0.42, 0.42);
+        const targetBounce = clamp(-chestVel * 0.0038, -0.32, 0.32);
+        const targetSpeed = clamp((movePx / dt) * 0.0022 + (isRun ? 0.58 : isWalk ? 0.22 : 0), 0, 0.85);
 
-        const kTurn = 1 - Math.exp(-9.5 * dt);
-        const kBounce = 1 - Math.exp(-11.0 * dt);
-        const kSpeed = 1 - Math.exp(-7.0 * dt);
+        const kTurn = 1 - Math.exp(-6.2 * dt);
+        const kBounce = 1 - Math.exp(-7.0 * dt);
+        const kSpeed = 1 - Math.exp(-5.5 * dt);
         st.turnDrag += (targetTurn - st.turnDrag) * kTurn;
         st.bounceDrag += (targetBounce - st.bounceDrag) * kBounce;
         st.speedDrag += (targetSpeed - st.speedDrag) * kSpeed;
+
+        // C1 continuous phase integration (no glitchy jumps on state change!)
+        st.breathPhase = (st.breathPhase + dt * TAU * breathHz) % (TAU * 64);
+        st.wagPhase = (st.wagPhase + dt * TAU * wagHz) % (TAU * 64);
+        st.manePhase = (st.manePhase + dt * TAU * maneHz) % (TAU * 64);
+        st.earPhase = (st.earPhase + dt * TAU * 0.30) % (TAU * 64);
 
         st.lastMs = nowMs;
         st.lastYaw = yaw;
@@ -285,13 +298,10 @@
       turnDrag = st.turnDrag;
       bounceDrag = st.bounceDrag;
       speedDrag = st.speedDrag;
-
-      const breathHz = isSleep ? 0.26 : isRun ? 1.05 : isExcited ? 0.75 : 0.44;
-      const wagHz = isExcited ? 2.1 : isSit ? 0.92 : isRun ? 1.55 : isWalk ? 1.15 : isSleep ? 0.26 : 0.68;
-      breathRad = tSec * TAU * breathHz;
-      wagRad = tSec * TAU * wagHz;
-      maneRad = tSec * TAU * (isRun ? 2.1 : isWalk ? 1.4 : 0.72);
-      earRad = tSec * TAU * 0.34;
+      breathRad = st.breathPhase;
+      wagRad = st.wagPhase;
+      maneRad = st.manePhase;
+      earRad = st.earPhase;
     } else {
       // Pure deterministic fallback (e.g. headless CatRig.solve tests)
       const ph = (pose.fx && pose.fx.phase) || (pose.tail && pose.tail.phase) || 0;

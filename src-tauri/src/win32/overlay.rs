@@ -4,11 +4,14 @@ use tauri::WebviewWindow;
 #[cfg(windows)]
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
 #[cfg(windows)]
+use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetSystemMetrics, GetWindowLongPtrW, IsWindowVisible, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WS_EX_LAYERED,
+    EnumChildWindows, GetSystemMetrics, GetWindowLongPtrW, IsWindowVisible,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+    HWND_TOPMOST, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
@@ -27,6 +30,73 @@ unsafe extern "system" fn make_child_transparent_proc(hwnd: HWND, _lparam: LPARA
 #[cfg(windows)]
 unsafe fn apply_click_through_children(parent: HWND) {
     let _ = EnumChildWindows(parent, Some(make_child_transparent_proc), LPARAM(0));
+}
+
+/// Checks via `ntdll!RtlGetVersion` whether Windows build is >= 19041 (Windows 10 2004+),
+/// which is required for `WDA_EXCLUDEFROMCAPTURE` without showing a solid black box.
+#[cfg(windows)]
+fn supports_exclude_from_capture() -> bool {
+    #[repr(C)]
+    struct RtlOsVersionInfoW {
+        dw_os_version_info_size: u32,
+        dw_major_version: u32,
+        dw_minor_version: u32,
+        dw_build_number: u32,
+        dw_platform_id: u32,
+        sz_csd_version: [u16; 128],
+    }
+
+    type RtlGetVersionFn = unsafe extern "system" fn(*mut RtlOsVersionInfoW) -> i32;
+
+    unsafe {
+        let Ok(ntdll) = GetModuleHandleA(windows::core::s!("ntdll.dll")) else {
+            return false;
+        };
+        let Some(proc_addr) = GetProcAddress(ntdll, windows::core::s!("RtlGetVersion")) else {
+            return false;
+        };
+        let rtl_get_version: RtlGetVersionFn = std::mem::transmute(proc_addr);
+        let mut info = RtlOsVersionInfoW {
+            dw_os_version_info_size: std::mem::size_of::<RtlOsVersionInfoW>() as u32,
+            dw_major_version: 0,
+            dw_minor_version: 0,
+            dw_build_number: 0,
+            dw_platform_id: 0,
+            sz_csd_version: [0; 128],
+        };
+        if rtl_get_version(&mut info) == 0 {
+            info.dw_major_version > 10
+                || (info.dw_major_version == 10 && info.dw_build_number >= 19041)
+        } else {
+            false
+        }
+    }
+}
+
+/// Hides or reveals the desktop pet overlay from screen capture & screenshots
+/// (`WDA_EXCLUDEFROMCAPTURE` on Windows 10 2004 / Build 19041+ and Windows 11).
+#[cfg(windows)]
+pub fn set_exclude_from_capture(window: &WebviewWindow, exclude: bool) -> bool {
+    if exclude && !supports_exclude_from_capture() {
+        return false;
+    }
+    let Ok(hwnd_raw) = window.hwnd() else {
+        return false;
+    };
+    let hwnd = HWND(hwnd_raw.0);
+    unsafe {
+        let affinity = if exclude {
+            WDA_EXCLUDEFROMCAPTURE
+        } else {
+            WDA_NONE
+        };
+        SetWindowDisplayAffinity(hwnd, affinity).is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_exclude_from_capture(_window: &WebviewWindow, _exclude: bool) -> bool {
+    false
 }
 
 #[cfg(windows)]

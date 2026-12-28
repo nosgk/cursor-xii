@@ -10,10 +10,17 @@ import {
   DragGestureRecognizer,
   PointerFeedbackController,
   PointerGlyph,
+  SpeedFollower,
   SurfaceGate,
   TaskbarBand,
   resizeAxisAngle,
 } from '../engine/pointerFeedback';
+import {
+  exportConfigProfileJson,
+  isReservedCombo,
+  parseImportedProfileJson,
+} from '../ui/tauriBridge';
+import { DEFAULT_PET_CONFIG } from '../engine/types';
 import {
   IdleGroomScheduler,
   SpeechlessTracker,
@@ -978,5 +985,72 @@ describe('SpaceX-Vision absorbed behaviors: grooming, speechless, top-strip clea
       }
     }
     expect(dims).toEqual([26, 20, 21.5]);
+  });
+
+  it('performs agile forward pounce catch-up on fast flicks, smart text offset in system mode, and JSON profile round-trip', () => {
+    // 1. SpeedFollower agile pounce closes a 1600px flick quickly with strong pounceIntensity
+    const follower = new SpeedFollower();
+    follower.advance(100, 300, 0, 1.0, false, true);
+    let peakPounce = 0;
+    let cur = { x: 100, y: 300 };
+    for (let i = 1; i <= 20; i++) {
+      const step = follower.advance(1700, 300, i / 60, 1.0, false, true);
+      cur = step;
+      peakPounce = Math.max(peakPounce, step.pounceIntensity);
+    }
+    expect(peakPounce).toBeGreaterThan(0.45);
+    expect(cur.x).toBeGreaterThan(1450);
+
+    // 2. OverlayChoreography applies airborne forward pounce leap & system-cursor text avoidance
+    const ctx = createMockCanvasCtx();
+    const choreo = new OverlayChoreography();
+    let t = 80000;
+    let peakAirY = 0;
+    for (let i = 0; i < 12; i++) {
+      t += 1000 / 60;
+      const r = choreo.paint(ctx, {
+        screenX: 400 + i * 40,
+        screenY: 400,
+        reset: i === 0,
+        species: 'fox',
+        coatKey: 'fox',
+        scale: 0.9,
+        distance: 0,
+        drag: false,
+        margins: [400, 1000, 400, 500],
+        clear: true,
+        dotVisible: false,
+        pointerStyle: 'system',
+        keepOnTextCursor: true,
+        hint: CursorHint.Text,
+        pounceIntensity: i >= 2 && i <= 8 ? 0.9 : 0,
+        pounceDirX: 1,
+        pounceDirY: 0,
+        nowMs: t,
+      });
+      peakAirY = Math.max(peakAirY, r.pose.root.y);
+      expect(Number.isFinite(r.x + r.y)).toBe(true);
+    }
+    expect(peakAirY).toBeGreaterThan(10);
+
+    // 3. Settings JSON profile export / import round-trip & reserved hotkey check
+    const raw = exportConfigProfileJson({
+      ...DEFAULT_PET_CONFIG,
+      species: 'redpanda',
+      pointerStyle: 'fish',
+      hideOnScreenshot: true,
+      toggleHotkey: 'Alt+Shift+C',
+    });
+    const parsed = parseImportedProfileJson(raw);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.config.species).toBe('redpanda');
+      expect(parsed.config.pointerStyle).toBe('fish');
+      expect(parsed.config.hideOnScreenshot).toBe(true);
+      expect(parsed.config.toggleHotkey).toBe('Alt+Shift+C');
+    }
+    expect(isReservedCombo('Ctrl+C')).toBe(true);
+    expect(isReservedCombo('Alt+F4')).toBe(true);
+    expect(isReservedCombo('Ctrl+Alt+P')).toBe(false);
   });
 });

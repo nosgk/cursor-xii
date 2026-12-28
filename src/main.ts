@@ -22,6 +22,7 @@ import {
 } from './engine/idleBehaviors';
 import { createCursorXIIPublicApi } from './engine/publicApi';
 import { PetAudio } from './engine/audio';
+import { installLocalizedDrawCall } from './engine/pointerMarks';
 import { RippleSystem } from './engine/ripples';
 import { YarnBall } from './engine/yarn';
 import { HeaderController } from './ui/header';
@@ -33,18 +34,21 @@ import { DesktopView } from './ui/desktopView';
 import { SquareView } from './ui/squareView';
 import {
   createTauriAnimalBridge,
+  fetchHotkeyConflicts,
   fetchNativeConfig,
   fetchRuntimeStatus,
   loadLocalConfig,
   pushNativeConfig,
   subscribeGlobalInput,
+  subscribeHotkeyConflicts,
   subscribeNativeConfig,
   triggerNativePauseToggle,
   triggerRelaunchAsAdmin,
 } from './ui/tauriBridge';
-import { applyDocumentMeta, onLocaleChange, t } from './i18n';
+import { applyDocumentMeta, getLocale, onLocaleChange, t } from './i18n';
 
 applyDocumentMeta();
+installLocalizedDrawCall(() => getLocale());
 
 let localeFadeTimer = 0;
 onLocaleChange(() => {
@@ -68,7 +72,7 @@ const CE = Math.cos(CatRig.ELEVATION);
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
 let config: PetConfig = loadLocalConfig();
-syncActiveAnimal(config.species, config.customColors);
+syncActiveAnimal(config.species, config.customColors, config);
 let currentView: AppView = 'play';
 const reducedMotionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
 const isReducedMotion = () => reducedMotionQuery?.matches ?? false;
@@ -485,6 +489,18 @@ const desktopView = new DesktopView({
       showToast(t().toast.removedCustom, false);
     }
   },
+  onImportProfileConfig: (nextCfg) => {
+    config = nextCfg;
+    onConfigUpdated(true);
+    showToast(t().desktop.profileImported, false);
+  },
+});
+
+void fetchHotkeyConflicts().then((report) => {
+  desktopView.setHotkeyConflicts(report);
+});
+void subscribeHotkeyConflicts((report) => {
+  desktopView.setHotkeyConflicts(report);
 });
 
 const squareView = new SquareView({
@@ -500,7 +516,7 @@ const squareView = new SquareView({
 });
 
 function onConfigUpdated(syncNative: boolean): void {
-  syncActiveAnimal(config.species, config.customColors);
+  syncActiveAnimal(config.species, config.customColors, config);
   syncAudioSettings();
   yarn.setVisualScale(getYarnScale());
   catCtrl.setScale(getBaseLiveScale() * (1 - 0.42 * menuShrinkBlend));
@@ -1206,7 +1222,7 @@ function tick(now: number): void {
   let speechlessDots: [number, number, number] | null = null;
 
   if (!config.paused) {
-    syncActiveAnimal(config.species, config.customColors);
+    syncActiveAnimal(config.species, config.customColors, config);
     catCtrl.setScale(getBaseLiveScale() * (1 - 0.42 * menuShrinkBlend));
     updateDragYarnDemo(dt, now, lastCatFrame);
 

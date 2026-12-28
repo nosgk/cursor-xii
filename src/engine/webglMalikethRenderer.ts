@@ -135,31 +135,30 @@ interface LiveSpringState {
   turnDrag: number;
   bounceDrag: number;
   speedDrag: number;
+  // C1-continuous integrated phases (ZERO violent jumps when switching idle/walk/run/sit!)
+  breathPhase: number;
+  wagPhase: number;
+  manePhase: number;
+  microPhase: number;
+  emberLevel: number;
+  timeSec: number;
 }
 
 interface LivingMotion {
-  /** Smooth respiratory expansion (-1..+1) */
   breath: number;
-  /** Slight phase-lagged breath for head/mane follow-through (-1..+1) */
   breathLag: number;
-  /** Continuous harmonic clock (radians) for wagging & mane wave */
   wagRad: number;
-  /** Continuous mane ripple clock (radians) */
   maneRad: number;
-  /** Damped lateral turn drag (-1..+1) so mane & tail trail organically behind turns */
   turnDrag: number;
-  /** Damped vertical bounce follow-through (-1..+1) for ears, mane & tail */
   bounceDrag: number;
-  /** Forward motion wind-stream factor (0..1) */
   speedDrag: number;
-  /** Gentle curious micro head roll/pitch/yaw */
   headRollAdd: number;
   headPitchAdd: number;
   headYawAdd: number;
-  /** Subtle living lateral weight shift */
   weightShift: number;
-  /** Subtle jaw relaxation / happy doggy breathing */
   jawBreath: number;
+  ember: number;
+  timeSec: number;
 }
 
 const liveDynamicsMap = new WeakMap<CanvasRenderingContext2D, LiveSpringState>();
@@ -189,27 +188,32 @@ function sampleLivingMotion(
   let microRad: number;
   let turnDrag = 0;
   let bounceDrag = 0;
-  let speedDrag = isRun ? 0.85 : isWalk ? 0.35 : 0;
+  let speedDrag = isRun ? 0.65 : isWalk ? 0.25 : 0;
+  let ember = isExcited ? 0.92 : isRun ? 0.72 : isSleep ? 0.16 : 0.34;
+  let timeSec = 0;
 
   if (isDeterministic) {
-    // Pure seamless loop driven by opts.phase (0..1) so 16-frame Sprite Sheets & Dock icons loop with ZERO pop!
     const ph = opts.phase || 0;
     breathRad = ph * TAU * (isSleep ? 1 : 2);
     wagRad = ph * TAU * (isExcited ? 2 : 1);
     maneRad = ph * TAU * (isRun || isWalk ? 2 : 1);
     microRad = ph * TAU;
-    bounceDrag = isRun ? Math.sin(ph * TAU * 2 - 0.6) * 0.55 : isWalk ? Math.sin(ph * TAU * 2 - 0.5) * 0.25 : 0;
+    bounceDrag = isRun ? Math.sin(ph * TAU * 2 - 0.6) * 0.22 : isWalk ? Math.sin(ph * TAU * 2 - 0.5) * 0.12 : 0;
+    timeSec = ph * 2.0;
   } else {
-    // Real-time interactive Play & Desktop Overlay: smooth wall-clock living micro-motions + spring physics!
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const tSec = nowMs * 0.001;
     const ox = opts.x || 0;
     const oy = opts.y || 0;
     const yaw = pose.root.yaw || 0;
     const chestY = (pose.chest?.y || 28) + (pose.root?.y || 0);
 
+    const breathHz = isSleep ? 0.24 : isRun ? 0.92 : isExcited ? 0.68 : 0.40;
+    const wagHz = isExcited ? 1.75 : isSit ? 0.82 : isRun ? 1.35 : isWalk ? 1.0 : isSleep ? 0.22 : 0.58;
+    const maneHz = isRun ? 1.65 : isWalk ? 1.1 : 0.58;
+    const targetEmber = isExcited ? 0.96 : isRun ? 0.76 : isSleep ? 0.16 : 0.34;
+
     let st = liveDynamicsMap.get(ctx);
-    if (!st || nowMs - st.lastMs > 400) {
+    if (!st || nowMs - st.lastMs > 450) {
       st = {
         lastMs: nowMs,
         lastYaw: yaw,
@@ -218,25 +222,42 @@ function sampleLivingMotion(
         lastY: oy,
         turnDrag: 0,
         bounceDrag: 0,
-        speedDrag: isRun ? 0.8 : isWalk ? 0.35 : 0,
+        speedDrag: isRun ? 0.6 : isWalk ? 0.24 : 0,
+        breathPhase: 0,
+        wagPhase: 0,
+        manePhase: 0,
+        microPhase: 0,
+        emberLevel: targetEmber,
+        timeSec: 0,
       };
       liveDynamicsMap.set(ctx, st);
     } else {
-      const dt = clamp((nowMs - st.lastMs) * 0.001, 0.004, 0.05);
-      const dYaw = wrapAngleDelta(yaw, st.lastYaw);
-      const dChestY = chestY - st.lastChestY;
-      const movePx = Math.hypot(ox - st.lastX, oy - st.lastY) / Math.max(0.25, opts.scale || 1);
+      const dt = clamp((nowMs - st.lastMs) * 0.001, 0.002, 0.045);
+      // Clamp extreme single-frame yaw flips so 180-deg turns never whip the head/mane/tail violently!
+      const rawDYaw = wrapAngleDelta(yaw, st.lastYaw);
+      const yawVel = clamp(rawDYaw / dt, -4.5, 4.5);
+      const chestVel = clamp((chestY - st.lastChestY) / dt, -90, 90);
+      const movePx = Math.hypot(ox - st.lastX, oy - st.lastY) / Math.max(0.3, opts.scale || 1);
 
-      const targetTurn = clamp(-dYaw / dt * 0.22, -1, 1);
-      const targetBounce = clamp(-dChestY / dt * 0.022, -1, 1);
-      const targetSpeed = clamp((movePx / dt) * 0.0045 + (isRun ? 0.72 : isWalk ? 0.28 : 0), 0, 1);
+      const targetTurn = clamp(-yawVel * 0.09, -0.42, 0.42);
+      const targetBounce = clamp(-chestVel * 0.0038, -0.32, 0.32);
+      const targetSpeed = clamp((movePx / dt) * 0.0022 + (isRun ? 0.58 : isWalk ? 0.22 : 0), 0, 0.85);
 
-      const kTurn = 1 - Math.exp(-9.5 * dt);
-      const kBounce = 1 - Math.exp(-11.0 * dt);
-      const kSpeed = 1 - Math.exp(-7.0 * dt);
+      const kTurn = 1 - Math.exp(-6.2 * dt);
+      const kBounce = 1 - Math.exp(-7.0 * dt);
+      const kSpeed = 1 - Math.exp(-5.5 * dt);
+      const kEmber = 1 - Math.exp(-4.5 * dt);
       st.turnDrag += (targetTurn - st.turnDrag) * kTurn;
       st.bounceDrag += (targetBounce - st.bounceDrag) * kBounce;
       st.speedDrag += (targetSpeed - st.speedDrag) * kSpeed;
+      st.emberLevel += (targetEmber - st.emberLevel) * kEmber;
+
+      // C1 continuous phase integration (100% glitch-free transitions!)
+      st.breathPhase = (st.breathPhase + dt * TAU * breathHz) % (TAU * 64);
+      st.wagPhase = (st.wagPhase + dt * TAU * wagHz) % (TAU * 64);
+      st.manePhase = (st.manePhase + dt * TAU * maneHz) % (TAU * 64);
+      st.microPhase = (st.microPhase + dt * TAU * 0.30) % (TAU * 64);
+      st.timeSec += dt;
 
       st.lastMs = nowMs;
       st.lastYaw = yaw;
@@ -248,25 +269,24 @@ function sampleLivingMotion(
     turnDrag = st.turnDrag;
     bounceDrag = st.bounceDrag;
     speedDrag = st.speedDrag;
-
-    const breathHz = isSleep ? 0.26 : isRun ? 1.05 : isExcited ? 0.75 : 0.44;
-    const wagHz = isExcited ? 2.1 : isSit ? 0.92 : isRun ? 1.55 : isWalk ? 1.15 : isSleep ? 0.26 : 0.68;
-    breathRad = tSec * TAU * breathHz;
-    wagRad = tSec * TAU * wagHz;
-    maneRad = tSec * TAU * (isRun ? 2.1 : isWalk ? 1.4 : 0.72);
-    microRad = tSec * TAU * 0.34;
+    breathRad = st.breathPhase;
+    wagRad = st.wagPhase;
+    maneRad = st.manePhase;
+    microRad = st.microPhase;
+    ember = st.emberLevel;
+    timeSec = st.timeSec;
   }
 
   const breath = Math.sin(breathRad);
   const breathLag = Math.sin(breathRad - 0.55);
 
-  // Gentle curious micro head-tilt, nod & living weight shift in calm poses
-  const calm = isRoll || isSleep || stateTag === 'spinFall' ? 0 : isWalk || isRun ? 0.25 : 1.0;
-  const headRollAdd = calm * (0.042 * Math.sin(microRad * 0.75) + turnDrag * 0.08);
-  const headPitchAdd = calm * (0.028 * breathLag - bounceDrag * 0.06);
-  const headYawAdd = calm * (0.048 * Math.sin(microRad * 0.52 + 1.1) - turnDrag * 0.14);
-  const weightShift = calm * (isSit ? 0.55 : 0.95) * Math.sin(breathRad * 0.5 + 0.3);
-  const jawBreath = isSleep || isRoll || (pose.mouth?.open || 0) > 0.1 ? 0 : (0.5 + 0.5 * breath) * (isSit || isExcited ? 0.065 : 0.025);
+  // Subtle, disciplined head micro-motion so neck & helm NEVER fight or clip!
+  const calm = isRoll || isSleep || stateTag === 'spinFall' ? 0 : isWalk || isRun ? 0.16 : 0.72;
+  const headRollAdd = calm * (0.024 * Math.sin(microRad * 0.75) + turnDrag * 0.032);
+  const headPitchAdd = calm * (0.018 * breathLag - bounceDrag * 0.028);
+  const headYawAdd = calm * (0.028 * Math.sin(microRad * 0.52 + 1.1) - turnDrag * 0.045);
+  const weightShift = calm * (isSit ? 0.28 : 0.46) * Math.sin(breathRad * 0.5 + 0.3);
+  const jawBreath = isSleep || isRoll || (pose.mouth?.open || 0) > 0.1 ? 0 : (0.5 + 0.5 * breath) * (isSit || isExcited ? 0.04 : 0.014);
 
   return {
     breath,
@@ -281,6 +301,8 @@ function sampleLivingMotion(
     headYawAdd,
     weightShift,
     jawBreath,
+    ember,
+    timeSec,
   };
 }
 
@@ -404,44 +426,43 @@ function solveWolfAnatomy(
   );
   const torsoFrame = orthoFrame(torsoHoriz, rootUp);
 
-  // Exact b008b10 per-joint standing clearance + living breathing lift & subtle lateral weight shift!
+  // Balanced anatomical standing clearance (avoids over-stretching shoulder/hip sockets & limb-torso clipping!)
   const pelClear = smooth(skPel[1] - floor, 18, 26) * (1 - up) * activeCanine;
   const cheClear = smooth(skChe[1] - floor, 18, 26) * (1 - up) * activeCanine;
 
-  // Living breathing lift + subtle weight shift + playful paw-attack forward lean
-  const breathLiftPel = (isRoll ? 0 : 0.38 * motion.breath) * (1 - up * 0.7);
-  const breathLiftChe = isRoll ? 0 : 0.95 * motion.breath;
-  const breathLiftHead = isRoll ? 0 : 0.90 * motion.breathLag;
-  const attackLean = isAttack ? 2.0 * activeCanine : 0;
+  const breathLiftPel = (isRoll ? 0 : 0.26 * motion.breath) * (1 - up * 0.7);
+  const breathLiftChe = isRoll ? 0 : 0.58 * motion.breath;
+  const breathLiftHead = isRoll ? 0 : 0.54 * motion.breathLag;
+  const attackLean = isAttack ? 1.4 * activeCanine : 0;
 
   const pelvis = v3AddScaled(
     v3AddScaled(
-      v3AddScaled(skPel, [0, 1, 0], 4.6 * pelClear + breathLiftPel),
+      v3AddScaled(skPel, [0, 1, 0], 2.9 * pelClear + breathLiftPel),
       torsoFrame.z,
-      -2.2 * pelClear
+      -1.4 * pelClear
     ),
     torsoFrame.x,
-    motion.weightShift * 0.70 * activeCanine
+    motion.weightShift * 0.55 * activeCanine
   );
 
   const chest = v3AddScaled(
     v3AddScaled(
-      v3AddScaled(skChe, [0, 1, 0], 5.0 * cheClear + 1.8 * up * activeCanine + breathLiftChe),
+      v3AddScaled(skChe, [0, 1, 0], 3.2 * cheClear + 1.1 * up * activeCanine + breathLiftChe),
       torsoFrame.z,
-      1.4 * cheClear + attackLean
+      1.0 * cheClear + attackLean
     ),
     torsoFrame.x,
-    motion.weightShift * activeCanine
+    motion.weightShift * 0.72 * activeCanine
   );
 
   const head = v3AddScaled(
     v3AddScaled(
-      v3AddScaled(skHead, [0, 1, 0], 5.2 * cheClear + 2.2 * up * activeCanine + breathLiftHead),
+      v3AddScaled(skHead, [0, 1, 0], 3.4 * cheClear + 1.4 * up * activeCanine + breathLiftHead),
       torsoFrame.z,
-      3.6 * cheClear + 1.4 * up * activeCanine + attackLean * 1.1
+      2.6 * cheClear + 0.9 * up * activeCanine + attackLean * 1.05
     ),
     torsoFrame.x,
-    motion.weightShift * 0.85 * activeCanine
+    motion.weightShift * 0.65 * activeCanine
   );
 
   const spineDir = v3Nrm(v3Sub(chest, pelvis), torsoFrame.z);
@@ -541,17 +562,17 @@ function solveWolfAnatomy(
     return { c, ax, up: upDir, side: sideDir, rx: r * 0.98, ry: r * 1.04 };
   };
 
-  // ---- 4-Segment Upright Athletic Canine Forelimbs ----
+  // ---- 4-Segment Upright Athletic Canine Forelimbs with Torso Anti-Clip Constraint ----
   const buildFrontLeg = (L: CatSkeleton['legFL'], side: number): WolfFrontLeg => {
     const scapula = v3AddScaled(
-      v3AddScaled(v3AddScaled(chest, torsoFrame.x, side * 7.2), spineFrame.y, 5.4 * (1 - up * 0.45)),
+      v3AddScaled(v3AddScaled(chest, torsoFrame.x, side * 8.2), spineFrame.y, 4.6 * (1 - up * 0.45)),
       spineFrame.z,
-      -2.6 * (1 - up)
+      -2.2 * (1 - up)
     );
     const canShoulder = v3AddScaled(
-      v3AddScaled(v3AddScaled(chest, torsoFrame.x, side * 8.8), spineFrame.y, -3.0 * (1 - up * 0.5)),
+      v3AddScaled(v3AddScaled(chest, torsoFrame.x, side * 9.8), spineFrame.y, -2.4 * (1 - up * 0.5)),
       torsoFrame.z,
-      4.0 * (1 - up * 0.35) + 3.6 * up
+      3.4 * (1 - up * 0.35) + 3.0 * up
     );
     const shoulder = v3Lerp(toTup(L.hip), canShoulder, activeCanine);
     const paw = toTup(L.paw);
@@ -559,22 +580,33 @@ function solveWolfAnatomy(
     const toe = toTup(L.toe);
 
     const pawLift = smooth(paw[1] - floor, 2.5, 13);
-    const wristOffset = v3Lerp([0, 4.0, 0], v3Nrm(v3Sub(shoulder, paw), [0, 1, 0]), pawLift * 0.82);
-    const wrist = v3AddScaled(paw, wristOffset, pawLift > 0.2 ? 3.5 : 1.0);
+    const wristOffset = v3Lerp([0, 3.6, 0], v3Nrm(v3Sub(shoulder, paw), [0, 1, 0]), pawLift * 0.8);
+    const wrist = v3AddScaled(paw, wristOffset, pawLift > 0.2 ? 3.2 : 1.0);
 
-    // Taller athletic forelimb lengths matching lifted upright chest & hindquarters
-    const lHum = mix(15.2, 12.6, up);
-    const lFore = mix(17.6, 14.2, up);
+    // Properly proportioned lengths so shoulder/elbow never hyper-extend or dive into chest cuirass
+    const reachDist = v3Len(v3Sub(wrist, shoulder));
+    const lHum = Math.max(mix(13.8, 11.8, up), reachDist * 0.48);
+    const lFore = Math.max(mix(15.6, 13.0, up), reachDist * 0.52);
     const elbowPole = v3Nrm(
       v3AddScaled(
-        v3AddScaled(v3Mul(torsoFrame.z, -1.0), torsoFrame.y, -0.20 * (1 - up)),
+        v3AddScaled(v3Mul(torsoFrame.z, -1.0), torsoFrame.y, -0.18 * (1 - up)),
         torsoFrame.x,
-        side * (0.14 + 0.12 * pawLift)
+        side * (0.28 + 0.14 * pawLift)
       ),
       [0, 0, -1]
     );
     const canElbow = solve2BoneIK(shoulder, wrist, lHum, lFore, elbowPole);
-    const elbow = v3Lerp(toTup(L.knee), canElbow, activeCanine);
+    let elbow = v3Lerp(toTup(L.knee), canElbow, activeCanine);
+
+    // Anti-clip pushout: keep elbow strictly outside the ribcage flank!
+    if (activeCanine > 0.35 && !isRoll) {
+      const rel = v3Sub(elbow, chest);
+      const lat = v3Dot(rel, torsoFrame.x) * side;
+      const minLat = rc * 0.78;
+      if (lat < minLat) {
+        elbow = v3AddScaled(elbow, torsoFrame.x, side * (minLat - lat));
+      }
+    }
 
     return {
       side,
@@ -587,19 +619,19 @@ function solveWolfAnatomy(
       toe,
       dir: toTup(L.dir),
       pawLift,
-      rScap: sdf.legs.front[0] * 0.92,
-      rShld: sdf.legs.front[0] * 0.96,
-      rElb: sdf.legs.front[1] * 0.88,
-      rWri: sdf.legs.front[2] * 0.86,
+      rScap: sdf.legs.front[0] * 0.88,
+      rShld: sdf.legs.front[0] * 0.92,
+      rElb: sdf.legs.front[1] * 0.84,
+      rWri: sdf.legs.front[2] * 0.82,
     };
   };
 
-  // ---- 4-Segment Proud Upright Digitigrade Wolf Hindlimbs (ZERO Crouching/Sprawling!) ----
+  // ---- 4-Segment Bone-Length-Preserving 2-Bone IK Digitigrade Hindlimbs (ZERO Belly Clipping / Rubber Legs!) ----
   const buildHindLeg = (L: CatSkeleton['legBL'], poseLeg: CatPoseData['legBL'], side: number): WolfHindLeg => {
     const canHip = v3AddScaled(
-      v3AddScaled(v3AddScaled(pelvis, torsoFrame.x, side * (9.2 + 1.6 * up)), spineFrame.y, -0.4),
+      v3AddScaled(v3AddScaled(pelvis, torsoFrame.x, side * (9.8 + 1.8 * up)), spineFrame.y, -0.4),
       torsoFrame.z,
-      1.0 * (1 - up) + 2.0 * up
+      0.8 * (1 - up) + 1.8 * up
     );
     const hip = v3Lerp(toTup(L.hip), canHip, activeCanine);
     const paw = toTup(L.paw);
@@ -609,47 +641,48 @@ function solveWolfAnatomy(
     const pawLift = smooth(paw[1] - floor, 2.5, 13);
     const legCurl = clamp(poseLeg?.curl || 0, 0, 1);
 
-    const legVec = v3Sub(paw, hip);
-    const legDist = Math.max(8, v3Len(legVec));
-    const legDown = v3Nrm(legVec, [0, -1, 0]);
-    let legFwd = v3AddScaled(torsoFrame.z, legDown, -v3Dot(torsoFrame.z, legDown));
-    if (v3Len(legFwd) < 0.15) legFwd = v3AddScaled(spineFrame.z, legDown, -v3Dot(spineFrame.z, legDown));
-    legFwd = v3Nrm(legFwd, torsoFrame.z);
-
-    // Exact b008b10 digitigrade wolf Z-hindleg stance (flexes smoothly during swing curl!)
-    const stretchRelax = 1 - smooth(legDist, 28, 46) * 0.52;
-    const stifleStand = v3AddScaled(
-      v3AddScaled(
-        v3AddScaled(hip, legDown, legDist * (0.40 - 0.04 * legCurl)),
-        legFwd,
-        8.6 * stretchRelax + 1.8 * legCurl
-      ),
-      torsoFrame.x,
-      side * 1.4
+    // 1. Place hock (ankle) conservatively above & slightly behind the paw with bone-length clamping
+    const ankleDir = v3Nrm(
+      v3AddScaled(v3AddScaled([0, 1, 0], torsoFrame.z, -0.34 - 0.12 * legCurl), torsoFrame.x, side * 0.12),
+      [0, 1, 0]
     );
-    const hockStand: Vec3 = v3AddScaled(
-      v3AddScaled(
-        v3AddScaled(hip, legDown, legDist * (0.72 - 0.05 * legCurl)),
-        legFwd,
-        -7.8 * stretchRelax - 1.0 * legCurl
-      ),
-      torsoFrame.x,
-      side * 0.5
-    );
-    if (hockStand[1] < floor + 5.2 && activeCanine > 0.5 && up < 0.45) {
-      hockStand[1] = mix(hockStand[1], floor + 5.2, 0.75);
+    const metatarsalLen = mix(10.2, 8.2, up) * (1 - 0.14 * legCurl);
+    let hockStand = v3AddScaled(paw, ankleDir, metatarsalLen);
+    if (hockStand[1] < floor + 5.0 && activeCanine > 0.5 && up < 0.45) {
+      hockStand = [hockStand[0], floor + 5.0, hockStand[2]];
     }
 
-    // Authentic sitting dog haunch fold when up -> 1
+    // 2. Solve stifle (knee) via TRUE 2-bone length-preserving IK between hip -> hock (forward-outer pole!)
+    const hipToHock = v3Len(v3Sub(hockStand, hip));
+    const lFemur = Math.max(12.2, hipToHock * 0.53);
+    const lTibia = Math.max(12.4, hipToHock * 0.55);
+    const stiflePole = v3Nrm(
+      v3AddScaled(v3AddScaled(torsoFrame.z, torsoFrame.x, side * 0.36), torsoFrame.y, 0.14),
+      torsoFrame.z
+    );
+    let stifleStand = solve2BoneIK(hip, hockStand, lFemur, lTibia, stiflePole);
+
+    // Anti-clip pushout: keep stifle cleanly outside the waist/pelvis cylinder!
+    if (activeCanine > 0.35 && !isRoll) {
+      const midTorso = v3Lerp(pelvis, lumbar, 0.5);
+      const rel = v3Sub(stifleStand, midTorso);
+      const lat = v3Dot(rel, torsoFrame.x) * side;
+      const minLat = rm * 0.86;
+      if (lat < minLat) {
+        stifleStand = v3AddScaled(stifleStand, torsoFrame.x, side * (minLat - lat));
+      }
+    }
+
+    // Authentic sitting dog haunch fold when up -> 1 (cleanly outside pelvis!)
     const stifleSit = v3AddScaled(
-      v3AddScaled(v3AddScaled(hip, torsoFrame.z, 9.2), [0, 1, 0], 2.6),
+      v3AddScaled(v3AddScaled(hip, torsoFrame.z, 8.6), [0, 1, 0], 2.2),
       torsoFrame.x,
-      side * 4.5
+      side * 4.2
     );
     const hockSit = v3AddScaled(
-      v3AddScaled([hip[0], floor + 4.6, hip[2]], torsoFrame.z, -2.2),
+      v3AddScaled([hip[0], floor + 4.8, hip[2]], torsoFrame.z, -1.8),
       torsoFrame.x,
-      side * 2.6
+      side * 2.8
     );
 
     const canStifle = v3Lerp(stifleStand, stifleSit, up);
@@ -669,10 +702,10 @@ function solveWolfAnatomy(
       toe,
       dir: toTup(L.dir),
       pawLift,
-      rHip: mix(sdf.legs.back[0], sdf.legs.backSit[0], up),
-      rStifle: mix(sdf.legs.back[1], sdf.legs.backSit[1], up),
-      rHock: sdf.legs.back[2] * 0.88,
-      rAnkle: sdf.legs.back[2] * 0.84,
+      rHip: mix(sdf.legs.back[0] * 0.92, sdf.legs.backSit[0] * 0.9, up),
+      rStifle: mix(sdf.legs.back[1] * 0.92, sdf.legs.backSit[1] * 0.9, up),
+      rHock: sdf.legs.back[2] * 0.84,
+      rAnkle: sdf.legs.back[2] * 0.80,
     };
   };
 
@@ -702,41 +735,50 @@ function solveWolfAnatomy(
     isRoll || stateTag === 'spinFall'
       ? 0
       : isSleep
-        ? 1.4
+        ? 0.9
         : stateTag === 'purr360' || isAttack
-          ? 10.5
+          ? 7.0
           : up > 0.5
-            ? 7.2
+            ? 5.2
             : stateTag === 'run'
-              ? 6.0
-              : 7.5;
-  const wagAmpUp = isRoll || isSleep ? 0.6 : stateTag === 'run' ? 5.5 : 3.2;
+              ? 4.2
+              : 5.0;
+  const wagAmpUp = isRoll || isSleep ? 0.4 : stateTag === 'run' ? 3.2 : 2.0;
 
   for (let i = 0; i <= tn; i++) {
     const u = i / Math.max(1, tn);
     const raw = v3Add(toTup(sk.tail[i]), tailOffset);
-    const uPow = Math.pow(u, 1.28);
-    // Organic traveling S-wave from tail base -> fluffy brush tip + turn/bounce follow-through!
-    const waveSide = (Math.sin(motion.wagRad - u * 2.9) * wagAmpSide + motion.turnDrag * 11.5) * uPow;
-    const waveUp = (Math.cos(motion.wagRad * 2.0 - u * 2.4) * wagAmpUp + motion.bounceDrag * 7.5) * uPow;
+    const uPow = Math.pow(u, 1.32);
+    const waveSide = (Math.sin(motion.wagRad - u * 2.4) * wagAmpSide + motion.turnDrag * 6.0) * uPow;
+    const waveUp = (Math.cos(motion.wagRad * 2.0 - u * 2.1) * wagAmpUp + motion.bounceDrag * 3.8) * uPow;
 
     let pt: Vec3;
     if (wolfFlow > 0.02) {
-      const sBack = 43.0 * u;
-      const sUp = -2.4 * Math.sin(u * PI * 0.90) + 14.5 * Math.pow(u, 2.0) - 0.5 * u;
-      const sSide = 5.2 * Math.sin(u * PI * 1.08 - 0.3) * uPow;
+      const sBack = 42.0 * u;
+      const sUp = -1.6 * Math.sin(u * PI * 0.88) + 13.5 * Math.pow(u, 2.0);
+      const sSide = 3.8 * Math.sin(u * PI * 1.05 - 0.25) * uPow;
       const wolfP = v3AddScaled(
         v3AddScaled(v3AddScaled(tRoot, torsoFrame.z, -sBack), torsoFrame.y, sUp),
         torsoFrame.x,
         sSide
       );
-      // Preserve 58% of CatClips's expressive per-clip tail animation while blending smooth wolf arc (42%)!
-      pt = v3Lerp(raw, wolfP, wolfFlow * 0.44);
+      pt = v3Lerp(raw, wolfP, wolfFlow * 0.46);
     } else {
       pt = raw;
     }
 
     pt = v3AddScaled(v3AddScaled(pt, torsoFrame.x, waveSide), torsoFrame.y, waveUp);
+
+    // Anti-clip pushout: keep tail outside pelvis & rear body when turning or sitting!
+    if (i > 0 && !isRoll) {
+      const relPel = v3Sub(pt, pelvis);
+      const fwdDot = v3Dot(relPel, torsoFrame.z);
+      if (fwdDot > -rp * 0.45) {
+        const pushBack = rp * 0.45 + fwdDot;
+        pt = v3AddScaled(pt, torsoFrame.z, -pushBack * 0.72);
+      }
+    }
+
     const minY = floor + tailR(u) + 0.6;
     if (gndTail && pt[1] < minY) pt[1] = minY;
     tailPts.push(pt);
@@ -1063,24 +1105,30 @@ function buildMalikethMesh(
       uvFn: headSkinUV,
     });
 
-    // Hinged 3D Lower Jaw (Mandible) fitted cleanly to b008b10 elongated wolf snout!
+    // Hinged 3D Lower Jaw (tucked cleanly inside snout when closed -> ZERO Z-fighting flicker!)
     const jAng = anat.jawAngle;
     const cj = Math.cos(jAng);
     const sj = Math.sin(jAng);
-    const hY = -6.5;
-    const hZ = 6.0;
+    const hY = -6.8;
+    const hZ = 5.4;
     const jawToW = (lp: Vec3): Vec3 => {
       const ly = hY + lp[1] * cj - lp[2] * sj;
       const lz = hZ + lp[1] * sj + lp[2] * cj;
       return anat.hp(lp[0], ly, lz);
     };
+    const mOpenVal = clamp(pose.mouth?.open || 0, 0, 1.15);
+    const jawFit = mOpenVal > 0.08 ? 1.0 : 0.88;
     eng.addEllipsoid(
       jawToW,
-      [0, -2.2, 10.6],
-      [sdf.snout.radius[0] * 0.74, sdf.snout.radius[1] * 0.60, sdf.snout.radius[2] * 0.74],
+      [0, -2.5, 9.8],
+      [
+        sdf.snout.radius[0] * 0.68 * jawFit,
+        sdf.snout.radius[1] * 0.52 * jawFit,
+        sdf.snout.radius[2] * 0.68 * jawFit,
+      ],
       matFur,
       PID_HEAD,
-      { n: 18 }
+      { n: 16 }
     );
 
     // Prominent Glossy Dark Canine Nose
@@ -1166,18 +1214,18 @@ function buildMalikethMesh(
     }
   }
 
-  // ==================== 5. UNIFIED FLOWING WHITE LION-WOLF MANE (PID_MANE = 8, Living Wind & Bounce!) ====================
+  // ==================== 5. DISCIPLINED FLOWING WHITE LION-WOLF MANE (Anti-Helm & Anti-Chest Clipping!) ====================
   const maneSc = anat.isRoll ? 0.34 : 1.0;
-  const flutterAmp = anat.isRoll ? 0 : 0.08 + motion.speedDrag * 0.09;
+  const flutterAmp = anat.isRoll ? 0 : 0.036 + motion.speedDrag * 0.045;
 
-  // Plump occipital/neck fur cloud core behind mask so 180° & +132° back views are lush & seamless
+  // Compact occipital/neck fur core strictly behind visor plane (`z = -12.6`)
   eng.addEllipsoid(
     headToW,
-    [0, 3.4, -12.0],
-    [13.8 * maneSc, 12.6 * maneSc, 10.2 * maneSc],
+    [0, 2.8, -12.8],
+    [12.4 * maneSc, 11.4 * maneSc, 9.2 * maneSc],
     matFur,
     PID_MANE,
-    { n: 18 }
+    { n: 16 }
   );
 
   for (let pi = 0; pi < sdf.mane.length; pi++) {
@@ -1189,28 +1237,29 @@ function buildMalikethMesh(
       let wup: Vec3;
       let wside: Vec3;
       let scB: number;
-      const phaseOff = pi * 0.72 + sgn * 0.85;
+      const phaseOff = pi * 0.68 + sgn * 0.75;
       const flutter = Math.sin(motion.maneRad + phaseOff) * flutterAmp;
-      const bounceLift = motion.bounceDrag * 0.14 + motion.breathLag * 0.04;
-      const dx = pl.dir[0] * sgn + flutter * 0.35 + motion.turnDrag * 0.16;
-      const dy = pl.dir[1] + flutter * 0.25 + bounceLift;
-      const dz = pl.dir[2] - motion.speedDrag * 0.16;
+      const bounceLift = motion.bounceDrag * 0.065 + motion.breathLag * 0.022;
+      const dx = pl.dir[0] * sgn + flutter * 0.20 + motion.turnDrag * 0.075;
+      const dy = pl.dir[1] + flutter * 0.14 + bounceLift;
+      const dz = Math.min(-0.35, pl.dir[2] - motion.speedDrag * 0.10);
 
       if (pl.bone === 'head') {
-        orig = anat.hp(pl.pos[0] * sgn, pl.pos[1], pl.pos[2]);
+        // Anchor safely behind helmet rear edge so mane locks NEVER poke through the visor!
+        orig = anat.hp(pl.pos[0] * sgn, pl.pos[1], Math.min(-5.8, pl.pos[2] - 2.2));
         wdir = v3Nrm(
           v3AddScaled(v3AddScaled(v3Mul(anat.hx, dx), anat.hy, dy), anat.hz, dz),
           v3Mul(anat.hz, -1)
         );
         wup = anat.hy;
         wside = anat.hx;
-        scB = EFF_HEAD_SCALE * 0.94 * maneSc;
+        scB = EFF_HEAD_SCALE * 0.88 * maneSc;
       } else {
         const anchor = pl.bone === 'neck' ? anat.neckMid : anat.withers;
         orig = v3AddScaled(
-          v3AddScaled(v3AddScaled(anchor, anat.torsoFrame.x, pl.pos[0] * sgn), anat.torsoFrame.y, pl.pos[1]),
+          v3AddScaled(v3AddScaled(anchor, anat.torsoFrame.x, pl.pos[0] * sgn), anat.torsoFrame.y, pl.pos[1] + 0.8),
           anat.torsoFrame.z,
-          pl.pos[2] - 2.0
+          pl.pos[2] - 3.6
         );
         wdir = v3Nrm(
           v3AddScaled(
@@ -1222,28 +1271,34 @@ function buildMalikethMesh(
         );
         wup = anat.torsoFrame.y;
         wside = anat.torsoFrame.x;
-        scB = maneSc * 1.04;
+        scB = maneSc * 0.94;
       }
 
-      const Ltot = pl.length * 1.14 * scB;
-      const wBase = pl.radii[0] * 0.90 * scB;
-      const uList = [0.0, 0.22, 0.46, 0.70, 0.88, 1.0];
-      // Crisp spiky anime mane tips
-      const wMult = [0.96, 0.90, 0.72, 0.44, 0.19, 0.03];
+      const Ltot = pl.length * 1.02 * scB;
+      const wBase = pl.radii[0] * 0.76 * scB;
+      const uList = [0.0, 0.24, 0.48, 0.72, 0.89, 1.0];
+      const wMult = [0.92, 0.86, 0.68, 0.42, 0.18, 0.03];
       const pts: Vec3[] = [];
       const rads: number[] = [];
       for (let si = 0; si < uList.length; si++) {
         const u = uList[si];
-        // Progressive tip ripple + damped inertia drag so mane locks billow organically!
-        const tipRippleY = Math.sin(motion.maneRad - u * 2.6 + phaseOff) * (1.8 + motion.speedDrag * 1.6) * u * u;
-        const tipRippleX = (Math.cos(motion.maneRad * 0.85 - u * 2.2 + phaseOff) * 1.4 + motion.turnDrag * 4.5) * u * u;
-        const bend = pl.curve * Ltot * (u * u * 0.85 + Math.sin(u * PI) * 0.16) + tipRippleY;
-        const pCur = v3AddScaled(v3AddScaled(v3AddScaled(orig, wdir, u * Ltot), wup, bend), wside, tipRippleX);
-        if (!anat.isRoll && pCur[1] < anat.floor + 3.2) pCur[1] = anat.floor + 3.2;
+        const tipRippleY = Math.sin(motion.maneRad - u * 2.2 + phaseOff) * (0.9 + motion.speedDrag * 0.8) * u * u;
+        const tipRippleX = (Math.cos(motion.maneRad * 0.82 - u * 1.9 + phaseOff) * 0.75 + motion.turnDrag * 2.2) * u * u;
+        const bend = pl.curve * Ltot * (u * u * 0.82 + Math.sin(u * PI) * 0.14) + tipRippleY;
+        let pCur = v3AddScaled(v3AddScaled(v3AddScaled(orig, wdir, u * Ltot), wup, bend), wside, tipRippleX);
+
+        // Hard anti-clip planes: never poke forward into visor/face or downward through chest core!
+        if (!anat.isRoll) {
+          const headFwd = v3Dot(v3Sub(pCur, anat.head), anat.hz);
+          if (pl.bone === 'head' && headFwd > -3.0) {
+            pCur = v3AddScaled(pCur, anat.hz, -(headFwd + 3.0));
+          }
+          if (pCur[1] < anat.floor + 3.8) pCur[1] = anat.floor + 3.8;
+        }
         pts.push(pCur);
         rads.push(wBase * wMult[si]);
       }
-      eng.addTube(pts, rads, matFur, PID_MANE, 12, 2);
+      eng.addTube(pts, rads, matFur, PID_MANE, 10, 2);
     }
   }
 }
@@ -1482,10 +1537,13 @@ export function drawWebGLMalikethAnimal(
     happy: isHappy,
     outline: opts.outline !== false,
     rim: opts.rim !== false,
-    inkWidth: model.skeleton.outlineWidth ?? 1.9,
-    stickerWidth: model.skeleton.stickerWidth ?? 2.8,
-    inkColor: pal.outline,
+    inkWidth: 1.25,
+    stickerWidth: 2.35,
+    inkColor: '#1B1720',
     stickerColor: pal.sticker,
+    auraMode: 'destined-death',
+    ember: motion.ember,
+    timeSec: motion.timeSec,
   });
 
   // 3. 2D Front Overlays (dizzy spirals, forehead spinner, native CatFX, AWOO! speech, Show bones)

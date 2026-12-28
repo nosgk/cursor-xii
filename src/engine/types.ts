@@ -3,12 +3,21 @@ export type BuiltInSpeciesId =
   | 'orange-cat'
   | 'calico-cat'
   | 'golden-shaded-cat'
+  | 'mainecoon'
+  | 'siamese'
   | 'brown-dog'
   | 'pug'
   | 'dachshund'
   | 'golden-retriever'
+  | 'jumping-spider'
+  | 'tarantula'
+  | 'black-widow'
   | 'hamster'
+  | 'mouse'
   | 'rabbit'
+  | 'fox'
+  | 'redpanda'
+  | 'crab'
   | 'silver-cat'
   | 'blue-cat'
   | 'cream-cat'
@@ -30,6 +39,29 @@ export type ActionId =
   | 'hard'
   | 'rest';
 
+export type HotkeyActionId =
+  | 'move'
+  | 'click'
+  | 'drag'
+  | 'scroll'
+  | 'shake'
+  | 'purr'
+  | 'rest'
+  | 'meow'
+  | 'busy';
+
+export const HOTKEY_ACTIONS: readonly HotkeyActionId[] = [
+  'move',
+  'click',
+  'drag',
+  'scroll',
+  'shake',
+  'purr',
+  'rest',
+  'meow',
+  'busy',
+] as const;
+
 export interface CustomColors {
   enabled: boolean;
   primary: string;
@@ -38,7 +70,9 @@ export interface CustomColors {
   accent: string;
 }
 
-export type PointerStyle = 'system' | 'dot' | 'laser';
+export type PointerStyle = 'system' | 'dot' | 'laser' | 'paw' | 'fish';
+
+export type RenderLook = 'lit' | 'flat';
 
 export type PointerDotDiameter = 4 | 6 | 8;
 
@@ -55,8 +89,8 @@ export interface PetConfig {
   idleSleepSec: number;       // 2..60 seconds before lying down & sleeping
   overlayEnabled: boolean;
   paused: boolean;
-  hideSystemCursor: boolean;  // false = System pointer, true = Black dot or Red laser
-  pointerStyle: PointerStyle; // 'system' | 'dot' | 'laser'
+  hideSystemCursor: boolean;  // false = System pointer, true = custom pointer (dot/laser/paw/fish)
+  pointerStyle: PointerStyle; // 'system' | 'dot' | 'laser' | 'paw' | 'fish'
   dotDiameter: number;        // 4 (Small) | 6 (Medium) | 8 (Large)
   pointerFeedback: boolean;   // click rebound, link hover/mouse, text caret, zoom lens, resize/move/cross/no
   hidePointerOnIdle: boolean; // hide pointer after 1s inactivity & let cat catch/scoop dot
@@ -72,6 +106,23 @@ export interface PetConfig {
   reactSystemVolume: boolean;
   launchAtStartup: boolean;
   customColors: CustomColors;
+
+  // --- P0 / P1 / P2 absorbed & enhanced settings ---
+  hideOnScreenshot: boolean;         // SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) on Win10 2004+
+  panelCursorComposite: boolean;     // Composite pet onto Windows arrow over Taskbar/Start Menu without UAC
+  renderLook: RenderLook;            // 'lit' (soft 3D shading) | 'flat' (classic flat comic)
+  outlineWidth: number;              // 0..6.2 sticker outline thickness (default 3.1)
+  stripesEnabled: boolean | null;    // null = species default, true/false = override cat stripes
+  stripeColor: string | null;        // optional custom stripe colour hex
+  pointerColor: string | null;       // optional custom colour for dot/paw/fish pointer (null = match coat)
+  pointerScale: number;              // 0.7..1.5 pointer mark scale multiplier
+  keepOnTextCursor: boolean;         // stay visible above/below I-beam text cursor instead of hiding
+  pounceCatchup: boolean;            // agile forward pounce/lunge animation when mouse flicks quickly
+  toggleHotkey: string;              // global toggle shortcut (default 'Ctrl+Alt+P')
+  globalShortcutsEnabled: boolean;   // enable global action hotkeys
+  actionHotkeys: Partial<Record<HotkeyActionId, string>>;
+  disabledActions: HotkeyActionId[]; // fine-grained per-action reaction mute (includes 'move' -> moveOff)
+  middleMenuEnabled: boolean;        // 1000ms middle-mouse-button native quick menu
 }
 
 export interface GlobalInputEvent {
@@ -114,7 +165,7 @@ export const DEFAULT_PET_CONFIG: PetConfig = {
   opacity: 1.0,
   followSpeed: 1.0,
   pointerGap: 0,
-  idleSleepSec: 2.6,
+  idleSleepSec: 5.0,
   overlayEnabled: true,
   paused: false,
   hideSystemCursor: false,
@@ -140,4 +191,19 @@ export const DEFAULT_PET_CONFIG: PetConfig = {
     eye: '#eab73c',
     accent: '#a32a38',
   },
+  hideOnScreenshot: false,
+  panelCursorComposite: true,
+  renderLook: 'lit',
+  outlineWidth: 3.1,
+  stripesEnabled: null,
+  stripeColor: null,
+  pointerColor: null,
+  pointerScale: 1.0,
+  keepOnTextCursor: false,
+  pounceCatchup: true,
+  toggleHotkey: 'Ctrl+Alt+P',
+  globalShortcutsEnabled: true,
+  actionHotkeys: {},
+  disabledActions: [],
+  middleMenuEnabled: true,
 };

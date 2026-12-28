@@ -523,8 +523,8 @@ export class PointerFeedbackController {
 
 /**
  * Limits large jumps of the pet follower independently of the real pointer dot.
- * Short moves remain 1:1; clicks and drags snap immediately with `lock = true`.
- * Ported from 0xlau/CatCursor PR #1 `Input.swift` (`ChasePosition`).
+ * Short moves remain 1:1; clicks/drags snap immediately with `lock = true`.
+ * Enhanced with fast agile catch-up ceiling so rapid mouse flicks never leave the pet stranded.
  */
 export class ChasePosition {
   private prevX: number | null = null;
@@ -537,8 +537,14 @@ export class ChasePosition {
     this.lastTime = 0;
   }
 
-  sample(targetX: number, targetY: number, timeSec: number, lock: boolean): { x: number; y: number } {
-    const dt = clamp(timeSec - this.lastTime, 0, 1 / 40);
+  sample(
+    targetX: number,
+    targetY: number,
+    timeSec: number,
+    lock: boolean,
+    agile = false
+  ): { x: number; y: number } {
+    const dt = clamp(timeSec - this.lastTime, 0, 1 / 30);
     this.lastTime = timeSec;
     let nextX = targetX;
     let nextY = targetY;
@@ -547,9 +553,11 @@ export class ChasePosition {
       const dy = targetY - this.prevY;
       const d = Math.hypot(dx, dy);
       if (d > 0) {
-        const baseline = 1250 * dt;
-        const travel = baseline + Math.max(0, d - baseline) * (1 - Math.exp(-dt / 0.033));
-        const fraction = Math.min(1, Math.min(5400 * dt, travel) / d);
+        const baseline = (agile ? 1650 : 1250) * dt;
+        const tau = agile && d > 120 ? 0.021 : 0.033;
+        const maxPerSec = agile ? 14500 : 5400;
+        const travel = baseline + Math.max(0, d - baseline) * (1 - Math.exp(-dt / tau));
+        const fraction = Math.min(1, Math.min(maxPerSec * dt, travel) / d);
         nextX = this.prevX + dx * fraction;
         nextY = this.prevY + dy * fraction;
       }
@@ -560,19 +568,40 @@ export class ChasePosition {
   }
 }
 
+export interface FollowerStepResult {
+  x: number;
+  y: number;
+  pounceIntensity: number;
+  pounceDirX: number;
+  pounceDirY: number;
+  lagDist: number;
+}
+
 /**
- * Speed-limited follower corresponding to `CatFollower` in 0xlau/CatCursor.
- * `followSpeed >= 1.98` is instant tracking; lower speeds cap px/s chase speed.
+ * Speed-limited follower with automatic agile **forward-pounce catch-up**:
+ * - Slow/medium mouse motion follows smoothly at `followSpeed`.
+ * - Rapid flicks across 2K/4K/multi-monitor screens engage a distance-proportional spring burst
+ *   + pounce intensity signal so the pet leaps forward and catches the Windows system cursor within ~0.22s!
  */
 export class SpeedFollower {
   private curX: number | null = null;
   private curY: number | null = null;
   private lastTime = 0;
+  private lastTargetX: number | null = null;
+  private lastTargetY: number | null = null;
+  private pounceLevel = 0;
+  private lastDirX = 1;
+  private lastDirY = 0;
 
   reset(): void {
     this.curX = null;
     this.curY = null;
     this.lastTime = 0;
+    this.lastTargetX = null;
+    this.lastTargetY = null;
+    this.pounceLevel = 0;
+    this.lastDirX = 1;
+    this.lastDirY = 0;
   }
 
   advance(
@@ -580,20 +609,92 @@ export class SpeedFollower {
     targetY: number,
     timeSec: number,
     followSpeed: number,
-    dragging: boolean
-  ): { x: number; y: number } {
+    dragging: boolean,
+    pounceCatchup = true
+  ): FollowerStepResult {
     const dt = clamp(timeSec - this.lastTime, 0, 0.05);
     this.lastTime = timeSec;
-    if (this.curX === null || this.curY === null || followSpeed >= 1.98 || dragging) {
+
+    const ptrDx = this.lastTargetX !== null ? targetX - this.lastTargetX : 0;
+    const ptrDy = this.lastTargetY !== null ? targetY - this.lastTargetY : 0;
+    const ptrSpeed = dt > 0.0005 ? Math.hypot(ptrDx, ptrDy) / dt : 0;
+    this.lastTargetX = targetX;
+    this.lastTargetY = targetY;
+
+    if (this.curX === null || this.curY === null || dragging) {
       this.curX = targetX;
       this.curY = targetY;
-      return { x: targetX, y: targetY };
+      this.pounceLevel = 0;
+      return {
+        x: targetX,
+        y: targetY,
+        pounceIntensity: 0,
+        pounceDirX: this.lastDirX,
+        pounceDirY: this.lastDirY,
+        lagDist: 0,
+      };
     }
-    const maxSpeedPx = 300 + (clamp(followSpeed, 0.5, 2.0) - 0.5) * 1400;
+
     const dx = targetX - this.curX;
     const dy = targetY - this.curY;
     const dist = Math.hypot(dx, dy);
-    const step = maxSpeedPx * dt;
+    if (dist > 1) {
+      this.lastDirX = dx / dist;
+      this.lastDirY = dy / dist;
+    }
+
+    // Even in instant follow (followSpeed >= 1.98), trigger a brief athletic pounce visual on fast flicks!
+    if (followSpeed >= 1.98) {
+      const targetPounce =
+        pounceCatchup && (ptrSpeed > 1350 || dist > 140)
+          ? clamp((Math.max(ptrSpeed - 1200, dist * 6) / 2200), 0, 1)
+          : 0;
+      this.pounceLevel +=
+        (targetPounce - this.pounceLevel) *
+        (1 - Math.exp(-dt / (targetPounce > this.pounceLevel ? 0.04 : 0.14)));
+      if (this.pounceLevel < 0.01) this.pounceLevel = 0;
+      if (pounceCatchup && dist > 120) {
+        // Give a crisp 0.14s visible pounce arc rather than a jarring 1-frame teleport
+        const burstStep = Math.max(2600, dist * 11.5) * dt;
+        if (dist <= burstStep) {
+          this.curX = targetX;
+          this.curY = targetY;
+        } else {
+          this.curX += (dx / dist) * burstStep;
+          this.curY += (dy / dist) * burstStep;
+        }
+      } else {
+        this.curX = targetX;
+        this.curY = targetY;
+      }
+      return {
+        x: this.curX,
+        y: this.curY,
+        pounceIntensity: this.pounceLevel,
+        pounceDirX: this.lastDirX,
+        pounceDirY: this.lastDirY,
+        lagDist: Math.hypot(targetX - this.curX, targetY - this.curY),
+      };
+    }
+
+    const baseSpeedPx = 380 + (clamp(followSpeed, 0.5, 2.0) - 0.5) * 1550;
+    // Distance-proportional spring pounce boost when mouse moves fast & pulls away
+    const excessDist = Math.max(0, dist - 105);
+    const pounceBoostPx = pounceCatchup
+      ? excessDist * (6.2 + clamp(followSpeed, 0.5, 2.0) * 2.8)
+      : 0;
+    const effSpeedPx = baseSpeedPx + pounceBoostPx;
+
+    const wantPounce =
+      pounceCatchup && (dist > 110 || (ptrSpeed > 1450 && dist > 55))
+        ? clamp(Math.max((dist - 85) / 220, (ptrSpeed - 1300) / 2600), 0, 1)
+        : 0;
+    this.pounceLevel +=
+      (wantPounce - this.pounceLevel) *
+      (1 - Math.exp(-dt / (wantPounce > this.pounceLevel ? 0.045 : 0.15)));
+    if (this.pounceLevel < 0.01) this.pounceLevel = 0;
+
+    const step = effSpeedPx * dt;
     if (dist <= step || dist < 0.5) {
       this.curX = targetX;
       this.curY = targetY;
@@ -601,7 +702,14 @@ export class SpeedFollower {
       this.curX += (dx / dist) * step;
       this.curY += (dy / dist) * step;
     }
-    return { x: this.curX, y: this.curY };
+    return {
+      x: this.curX,
+      y: this.curY,
+      pounceIntensity: this.pounceLevel,
+      pounceDirX: this.lastDirX,
+      pounceDirY: this.lastDirY,
+      lagDist: Math.hypot(targetX - this.curX, targetY - this.curY),
+    };
   }
 }
 

@@ -37,7 +37,8 @@
         "x": 0,
         "y": 0,
         "width": 1920,
-        "height": 1080
+        "height": 1080,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --autoplay-policy=no-user-gesture-required"
       }
     ],
     "security": {

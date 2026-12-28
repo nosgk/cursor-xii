@@ -142,6 +142,8 @@ in vec3 vN;
 in float vDist;
 in vec4 vUV;
 
+uniform float uSE;
+uniform float uCE;
 uniform vec3 uBase;
 uniform vec3 uShade;
 uniform float uLitMode;
@@ -156,6 +158,8 @@ uniform vec3 uInk;
 uniform vec3 uBlush;
 uniform float uSitUp;
 uniform float uHappy;
+uniform float uEmber;
+uniform float uTime;
 
 layout(location=0) out vec4 oC;
 layout(location=1) out vec4 oM;
@@ -173,7 +177,7 @@ float aaStroke(float d, float hw) {
   return 1.0 - smoothstep(-fw * 0.85, fw * 0.85, ad);
 }
 
-// Reference-art Maliketh gothic V-hood visor lower rim profile (sharp V-beak over nose bridge -> sleek cheek arch -> temple flare)
+// Reference-art Maliketh gothic V-hood visor lower rim profile
 float helmRimEl(float az) {
   float a = abs(az);
   if (a < 0.56) {
@@ -181,7 +185,6 @@ float helmRimEl(float az) {
   }
   if (a < 0.96) {
     float u = (a - 0.56) / (0.96 - 0.56);
-    // Subtle gothic temple brow-wing flare before sweeping upward cleanly into the white mane
     return mix(0.255, 0.305, u) - sin(u * 3.14159) * 0.025;
   }
   float u = clamp((a - 0.96) / (1.58 - 0.96), 0.0, 1.0);
@@ -191,38 +194,51 @@ float helmRimEl(float az) {
 void main() {
   vec3 n = normalize(vN);
   if (!gl_FrontFacing) n = -n;
-  // Upper-left key light matching CatRig & warm mauve-pink hand-drawn cel washes
   vec3 L = normalize(vec3(-0.42, 0.76, 0.48));
+  vec3 V = normalize(vec3(0.0, uSE, uCE));
+  vec3 H = normalize(L + V);
   float ndl = dot(n, L);
-  float litFur = smoothstep(-0.02, 0.24, ndl);
-  float litArm = smoothstep(-0.04, 0.16, ndl);
+  float ndv = max(0.0, dot(n, V));
+  float fres = pow(1.0 - ndv, 2.55);
+  float spec = pow(max(0.0, dot(n, H)), 18.0);
+
+  // Soft volumetric 3D shading with subtle dark-fantasy Fresnel rim (gold on armor, warm moon-silver on fur)
+  float litFur = smoothstep(-0.14, 0.38, ndl);
+  float litArm = smoothstep(-0.10, 0.32, ndl);
+  float emberPulse = (0.78 + 0.22 * sin(uTime * 3.4)) * uEmber;
+  vec3 emberCrimson = vec3(0.86, 0.14, 0.22);
 
   vec3 furCol = mix(uFurShade, uFur, litFur);
+  // Subtle moonlit rim + faint warm-crimson underbounce on shadow side so fur reads sculpted, never flat cutout
+  furCol = mix(furCol, vec3(1.0, 0.985, 0.97), fres * 0.22 * smoothstep(-0.2, 0.5, n.y));
+  furCol = mix(furCol, uGold * 0.95, fres * 0.10 * emberPulse);
+
   vec3 armCol = mix(uArmorShade, uArmor, litArm);
-  vec3 goldCol = mix(uGold * 0.82, uGold * 1.06, smoothstep(-0.22, 0.26, ndl));
+  // Subtle brushed dark-iron specular + antique gold Fresnel edge catch
+  armCol += uGold * (spec * 0.16 + fres * (0.20 + 0.14 * emberPulse));
+  armCol += emberCrimson * (fres * 0.16 * emberPulse * smoothstep(0.3, -0.6, n.y));
+
+  vec3 goldCol = mix(uGold * 0.78, uGold * 1.14, smoothstep(-0.24, 0.34, ndl)) + vec3(1.0, 0.95, 0.76) * spec * 0.30;
 
   vec3 col = uLitMode > 0.5 ? mix(uShade, uBase, litFur) : uBase;
   float skinId = floor(vUV.x + 0.5);
   float outMatGroup = uMatGroup;
 
-  // -------- SKIN 1: Torso & Neck (Scalloped Chest Cuirass + Sleeveless Shoulders + Belly Mark + Waist V-Armor) --------
+  // -------- SKIN 1: Torso & Neck (Scalloped Chest Cuirass + White Belly + Waist V-Armor) --------
   if (skinId == 1.0) {
     float t = vUV.y;
-    float cA = vUV.z; // +1 = front/ventral belly, -1 = dorsal back
-    float sA = vUV.w; // +-1 = left/right flanks
+    float cA = vUV.z;
+    float sA = vUV.w;
     float ang = atan(sA, cA);
     float frontW = max(0.0, cA);
     float scallop = cos(ang * 7.0) * 0.052;
-    // Sleeveless armhole curve on upper-front flanks so fluffy white shoulders emerge cleanly!
     float shoulderZone = exp(-pow((abs(sA) - 0.94) / 0.24, 2.0)) * (0.45 + 0.55 * frontW);
 
-    // 1a. Scalloped Matte Slate Chest Cuirass (sleeveless armholes reveal white shoulders; exposes fluffy white belly below!)
     float tLow = 0.56 + frontW * 0.04 + scallop + shoulderZone * 0.14;
     float tHigh = 1.04 + frontW * 0.14 - shoulderZone * 0.12;
     float dCuirass = max(tLow - t, t - tHigh);
     float mCuirass = aaMask(dCuirass);
 
-    // 1b. Pelvis Waist V-Armor (clean front V-dip, exposing white belly between chest & waist!)
     float vDip = pow(frontW, 1.45) * 0.10;
     float hipCut = exp(-pow((abs(sA) - 0.92) / 0.25, 2.0)) * 0.05;
     float tWLow = -0.04 - vDip + hipCut;
@@ -232,43 +248,38 @@ void main() {
 
     col = furCol;
 
-    // Cute subtle belly curve mark on exposed white tummy
     if (cA > 0.65) {
       float bx = sA * 4.5;
       float by = (t - 0.37) * 8.0 + 0.14 * bx * bx;
       float bellyArc = aaStroke(by, 0.12) * (1.0 - smoothstep(0.6, 0.9, abs(bx)));
-      col = mix(col, vec3(0.68, 0.60, 0.63), bellyArc * 0.68);
+      col = mix(col, vec3(0.68, 0.60, 0.63), bellyArc * 0.62);
     }
 
-    // Apply clean matte-slate Chest Cuirass: ONLY 2 crisp gold lines (collar trim + sweeping lower-chest V-band) above dark scalloped hem!
     if (mCuirass > 0.001 || abs(dCuirass) < 0.05) {
       vec3 cCol = armCol;
-      // Single clean sweeping gold chest chevron band above the scalloped dark slate hem
       float tMidGold = mix(tLow, tHigh, 0.36) - frontW * 0.050 + cos(ang * 2.0) * 0.012;
+      // Subtle Destined Death crimson hairline tucked right beneath the gold chevron
+      float runeGlow = aaStroke(t - (tMidGold - 0.032), 0.010) * emberPulse;
+      cCol = mix(cCol, emberCrimson * 1.15, runeGlow * 0.82);
       cCol = mix(cCol, goldCol, aaStroke(t - tMidGold, 0.020));
-      // Crisp gold neck collar & sleeveless shoulder rim right inside upper border
       cCol = mix(cCol, goldCol, aaStroke(t - (tHigh - 0.030), 0.022));
       col = mix(col, cCol, mCuirass);
-      // Razor-sharp comic ink outline along outer cuirass boundary & scalloped hem
-      col = mix(col, uInk, aaStroke(dCuirass, 0.016) * 0.96);
+      col = mix(col, uInk, aaStroke(dCuirass, 0.013) * 0.85);
     }
 
-    // Apply Pelvis Waist V-Armor skin texture + crisp gold top & V-dip hem trim
     if (mWaist > 0.001 || abs(dWaist) < 0.05) {
       vec3 wCol = armCol;
       wCol = mix(wCol, goldCol, aaStroke(t - (tWHigh - 0.026), 0.021));
       wCol = mix(wCol, goldCol, aaStroke(t - (tWLow + 0.028), 0.016));
       col = mix(col, wCol, mWaist);
-      col = mix(col, uInk, aaStroke(dWaist, 0.015) * 0.96);
+      col = mix(col, uInk, aaStroke(dWaist, 0.013) * 0.85);
     }
   }
 
-  // -------- SKIN 2: Forelimb (Clean White Shoulder/Upper-Arm/Paw + Sleek Banded Forearm Bracer!) --------
+  // -------- SKIN 2: Forelimb --------
   else if (skinId == 2.0) {
-    float t = vUV.y; // 0 = scapula, 0.25 = shoulder, 0.52 = elbow, 0.88 = wrist, 1.0 = paw
+    float t = vUV.y;
     col = furCol;
-
-    // Clean sleek forearm bracer (elbow -> wrist) with twin bold gold cuffs, keeping upper shoulder & wrist/paw bright fluffy white!
     float dBracer = max(0.46 - t, t - 0.81);
     float mBracer = aaMask(dBracer);
     if (mBracer > 0.001 || abs(dBracer) < 0.05) {
@@ -276,18 +287,17 @@ void main() {
       bCol = mix(bCol, goldCol, aaStroke(t - 0.525, 0.019));
       bCol = mix(bCol, goldCol, aaStroke(t - 0.745, 0.019));
       col = mix(col, bCol, mBracer);
-      col = mix(col, uInk, aaStroke(dBracer, 0.014) * 0.96);
+      col = mix(col, uInk, aaStroke(dBracer, 0.012) * 0.84);
     }
   }
 
-  // -------- SKIN 3: Hindlimb (Muscular Striped Thigh Armor + Gold Diamond Knee Mark + White Hock + Ankle Greave) --------
+  // -------- SKIN 3: Hindlimb --------
   else if (skinId == 3.0) {
-    float t = vUV.y; // 0 = hip, 0.37 = stifle/knee, 0.70 = hock, 1.0 = paw
-    float cA = vUV.z; // +1 = front-outer face of thigh/stifle!
-    float sA = vUV.w; // lateral around leg
+    float t = vUV.y;
+    float cA = vUV.z;
+    float sA = vUV.w;
     col = furCol;
 
-    // 3a. Muscular Thigh Wrap (hip -> stifle) with clean curved gold stripes
     float dThigh = max(0.05 - t, t - 0.34);
     float mThigh = aaMask(dThigh);
     if (mThigh > 0.001 || abs(dThigh) < 0.05) {
@@ -295,10 +305,9 @@ void main() {
       tCol = mix(tCol, goldCol, aaStroke(t - 0.155, 0.015));
       tCol = mix(tCol, goldCol, aaStroke(t - 0.285, 0.016));
       col = mix(col, tCol, mThigh);
-      col = mix(col, uInk, aaStroke(dThigh, 0.014) * 0.95);
+      col = mix(col, uInk, aaStroke(dThigh, 0.012) * 0.84);
     }
 
-    // 3b. Iconic Gold-Framed Diamond Knee Plate painted FLUSH squarely on the forward Stifle
     if (cA > 0.08) {
       float du = (t - 0.37) / 0.125;
       float dv = sA / 0.68;
@@ -308,22 +317,21 @@ void main() {
         vec3 dCol = armCol;
         dCol = mix(dCol, goldCol, aaStroke(dDia + 0.16, 0.15));
         col = mix(col, dCol, mDia);
-        col = mix(col, uInk, aaStroke(dDia, 0.11) * 0.96);
+        col = mix(col, uInk, aaStroke(dDia, 0.10) * 0.84);
       }
     }
 
-    // 3c. Clean white furry wolf hock -> Sleek charcoal-gold Ankle Greave (hock -> ankle, leaving fluffy white paw bright!)
     float dGreave = max(0.73 - t, t - 0.88);
     float mGreave = aaMask(dGreave);
     if (mGreave > 0.001 || abs(dGreave) < 0.05) {
       vec3 gCol = armCol;
       gCol = mix(gCol, goldCol, aaStroke(t - 0.835, 0.018));
       col = mix(col, gCol, mGreave);
-      col = mix(col, uInk, aaStroke(dGreave, 0.014) * 0.96);
+      col = mix(col, uInk, aaStroke(dGreave, 0.012) * 0.84);
     }
   }
 
-  // -------- SKIN 4: Tied-Plume Tail (Flush Charcoal-and-Gold Tie Ring right at the Pinch!) --------
+  // -------- SKIN 4: Tied-Plume Tail --------
   else if (skinId == 4.0) {
     float u = vUV.y;
     float bandAt = vUV.z - 0.030;
@@ -335,13 +343,12 @@ void main() {
       rCol = mix(rCol, goldCol, aaStroke(u - (bandAt - 0.038), 0.018));
       rCol = mix(rCol, goldCol, aaStroke(u - (bandAt + 0.038), 0.018));
       col = mix(col, rCol, mBand);
-      col = mix(col, uInk, aaStroke(dBand, 0.015) * 0.96);
+      col = mix(col, uInk, aaStroke(dBand, 0.013) * 0.84);
     }
   }
 
-  // -------- SKIN 5: Reference-Art Gothic Kite V-Hood Visor + Crisp Cheek Guards + Rosy Blush (NO Black Ear Flaps!) --------
+  // -------- SKIN 5: Gothic Kite V-Hood Visor + Cheek Guards + Subtle Ember Crest --------
   else if (skinId == 5.0) {
-    // vUV.yzw = continuous head-local (lx, ly, lz) across BOTH skull and elongated b008b10 wolf snout!
     vec3 lp = vUV.yzw;
     float rXZ = max(length(lp.xz), 1e-4);
     float az = atan(lp.x, lp.z);
@@ -350,17 +357,13 @@ void main() {
 
     col = furCol;
 
-    // 1. Sleek Gothic Kite/V-Hood Visor: sharp V-beak dipping along nose bridge -> temple wing flare -> pointed gothic crown peak!
     float rEl = helmRimEl(az);
-    // Pointed gothic crown-gable back edge: peaks cleanly at center crest (aAz=0) and sweeps forward cleanly into the white mane!
     float dBack = (-lp.z - 4.0 + pow(aAz, 1.12) * 4.4 - max(0.0, lp.y - 6.0) * 0.24) * 0.062;
     float dHood = max(rEl - el, dBack);
-    // Crisp pointed V-beak stopping neatly right above the glossy dark puppy nose!
     float dNoseCut = (lp.z - 25.4) * 0.085;
     dHood = max(dHood, dNoseCut);
     float mHood = aaMask(dHood);
 
-    // 2. Signature Reference-Art Elongated Triangular Cheek Guards (cleanly separated below V-visor rim so white cheek & rosy blush shine!)
     float cgTop = rEl - 0.052;
     float cgBot = -0.47;
     float cgU = clamp((cgTop - el) / max(0.01, cgTop - cgBot), 0.0, 1.0);
@@ -370,7 +373,6 @@ void main() {
     dCheek = max(dCheek, (-lp.z - 0.2) * 0.085);
     float mCheek = aaMask(dCheek);
 
-    // Rosy anime blush ticks ('///') snugly on bright white cheeks right below the golden V-visor rim
     if (mHood < 0.5 && mCheek < 0.5 && lp.z > 13.0) {
       float bx = abs(lp.x) - 6.6;
       float by = lp.y - (-1.4);
@@ -386,48 +388,47 @@ void main() {
       }
     }
 
-    // Paint clean matte-slate Gothic V-hood visor with bold crisp gold perimeter border & sleek gold center ridge!
     if (mHood > 0.001 || abs(dHood) < 0.09) {
       vec3 hCol = armCol;
       float goldRim = aaStroke(dHood + 0.037, 0.027);
       hCol = mix(hCol, goldCol, goldRim);
-      // Single bold antique-gold center crest ridge running from crown gable straight down to V-beak tip
       float centerCrest = aaStroke(lp.x, 0.62) * smoothstep(-3.8, 1.5, lp.z);
+      // Subtle crimson Destined Death ember flanking the golden crest ridge!
+      float crestEmber = aaStroke(abs(lp.x) - 1.25, 0.34) * smoothstep(-2.0, 4.0, lp.z) * emberPulse;
+      hCol = mix(hCol, emberCrimson * 1.12, crestEmber * 0.75);
       hCol = mix(hCol, goldCol, centerCrest);
 
       col = mix(col, hCol, mHood);
-      col = mix(col, uInk, aaStroke(dHood, 0.021) * 0.97);
+      col = mix(col, uInk, aaStroke(dHood, 0.017) * 0.86);
     }
 
-    // Paint distinct gold-framed elongated triangular cheek guards cleanly on both cheeks!
     if (mCheek > 0.001 || abs(dCheek) < 0.08) {
       vec3 cCol = armCol;
       float cgGold = aaStroke(dCheek + 0.030, 0.023);
       cCol = mix(cCol, goldCol, cgGold);
       col = mix(col, cCol, mCheek);
-      col = mix(col, uInk, aaStroke(dCheek, 0.019) * 0.97);
+      col = mix(col, uInk, aaStroke(dCheek, 0.016) * 0.86);
     }
   }
 
-  // -------- SKIN 6: Prominent Armored Wolf Ears (Matte Charcoal + Crisp Gold Trim + Dark Inner Ear Dish) --------
+  // -------- SKIN 6: Armored Wolf Ears --------
   else if (skinId == 6.0) {
-    float vTip = vUV.y;    // 0 base -> 1 tip
-    float uEdge = vUV.z;   // -1..+1 across leaf width
-    float isFront = vUV.w; // > 0 front cupped face, <= 0 convex back
+    float vTip = vUV.y;
+    float uEdge = vUV.z;
+    float isFront = vUV.w;
     col = armCol;
     float dRim = min(1.0 - abs(uEdge), 1.0 - vTip * 0.93);
     float mGold = aaMask(dRim - 0.14);
     col = mix(col, goldCol, mGold);
-    // Dark recessed inner ear bowl on front face
     if (isFront > 0.05) {
       float dInner = length(vec2(uEdge / 0.56, (vTip - 0.42) / 0.36)) - 1.0;
       col = mix(col, uArmorShade * 0.68, aaMask(dInner));
     }
   }
 
-  // -------- SKIN 7: Fluttering Back Sash (Charcoal Ribbon + Crisp Flush Gold Hem Borders!) --------
+  // -------- SKIN 7: Fluttering Back Sash --------
   else if (skinId == 7.0) {
-    float vAcross = abs(vUV.z); // 0 center -> 1 edge
+    float vAcross = abs(vUV.z);
     col = armCol;
     float mGold = aaMask((1.0 - vAcross) - 0.22);
     col = mix(col, goldCol, mGold);
@@ -447,6 +448,9 @@ void main() {
   gl_Position = vec4(p, 0.0, 1.0);
 }`;
 
+// Fast (~10x fewer taps than old 256-tap border!) Destined Death Ember Rim + Obsidian Shadow Aura:
+// Replaces the flat "black edge + white paper sticker border" with an atmospheric dark-fantasy edge
+// that stays crisp and high-contrast on BOTH bright white windows and dark wallpapers/IDEs!
 const FS_POST = `#version 300 es
 precision highp float;
 in vec2 vU;
@@ -460,6 +464,9 @@ uniform float uRimOn;
 uniform float uStickerOn;
 uniform vec3 uInkCol;
 uniform vec3 uStickCol;
+uniform float uAuraMode;
+uniform float uEmber;
+uniform float uTime;
 out vec4 fC;
 
 float dZ(vec4 m) {
@@ -467,10 +474,8 @@ float dZ(vec4 m) {
 }
 
 bool isSeamlessFurJoint(float a, float b) {
-  // Body(2) <-> Head(1), Legs(3..6), Tail(7), Unified Mane Cloud(8)
   if ((a == 2.0 && (b == 1.0 || (b >= 3.0 && b <= 8.0))) ||
       (b == 2.0 && (a == 1.0 || (a >= 3.0 && a <= 8.0)))) return true;
-  // Head(1) <-> Unified Mane Cloud(8)
   if ((a == 1.0 && b == 8.0) || (b == 1.0 && a == 8.0)) return true;
   return false;
 }
@@ -489,67 +494,115 @@ void main() {
       return;
     }
 
-    // Crisp internal comic overlap contour ONLY where one 3D part overlaps clearly in front of another!
+    // Refined 8-neighbor internal depth-crease contour (clean & subtle — zero messy black blobs!)
     float ink = 0.0;
     float rd = max(1.0, uInnerPx);
+    const vec2 OFF[8] = vec2[8](
+      vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0),
+      vec2(0.707, 0.707), vec2(-0.707, 0.707), vec2(0.707, -0.707), vec2(-0.707, -0.707)
+    );
+    for (int k = 0; k < 8; k++) {
+      vec2 u2 = vU + OFF[k] * uTx * rd;
+      vec4 c2 = texture(uCT, u2);
+      if (c2.a < 0.5) continue;
+      vec4 m2 = texture(uMT, u2);
+      float nid = floor(m2.r * 32.0 + 0.5);
+      float nmg = floor(m2.a * 8.0 + 0.5);
+      if (nmg < 0.5 || nid == id) continue;
 
-    for (int ky = -2; ky <= 2; ky++) {
-      for (int kx = -2; kx <= 2; kx++) {
-        if (kx == 0 && ky == 0) continue;
-        float dist = length(vec2(float(kx), float(ky)));
-        if (dist > 2.08) continue;
-        vec2 u2 = vU + vec2(float(kx), float(ky)) * uTx * (rd * 0.54);
-        vec4 c2 = texture(uCT, u2);
-        if (c2.a < 0.5) continue;
-        vec4 m2 = texture(uMT, u2);
-        float nid = floor(m2.r * 32.0 + 0.5);
-        float nmg = floor(m2.a * 8.0 + 0.5);
-        if (nmg < 0.5 || nid == id) continue;
-
-        float dz = dZ(m2) - z;
-        float w = dist <= 1.45 ? 1.0 : 0.45;
-        bool joint = isSeamlessFurJoint(id, nid);
-        // Ears (11,12) and Sash (15) always get a crisp contour wherever they overlap foreground/background
-        bool acc = (mg == 2.0 || nmg == 2.0);
-        float th = acc ? 0.6 : (joint ? 9.8 : 2.0);
-        float rp = acc ? 1.4 : (joint ? 4.2 : 2.0);
-        float zf = clamp((dz - th) / rp, 0.0, 1.0);
-        ink = max(ink, zf * w);
-      }
+      float dz = dZ(m2) - z;
+      bool joint = isSeamlessFurJoint(id, nid);
+      bool acc = (mg == 2.0 || nmg == 2.0);
+      float th = acc ? 1.2 : (joint ? 12.5 : 3.2);
+      float rp = acc ? 2.0 : (joint ? 5.5 : 3.2);
+      float zf = clamp((dz - th) / rp, 0.0, 1.0);
+      ink = max(ink, zf);
     }
 
-    c.rgb = mix(c.rgb, uInkCol, ink * 0.94);
+    float creaseStrength = uAuraMode > 0.5 ? 0.58 : 0.88;
+    vec3 creaseCol = uAuraMode > 0.5 ? vec3(0.11, 0.08, 0.12) : uInkCol;
+    c.rgb = mix(c.rgb, creaseCol, ink * creaseStrength);
     fC = c;
     return;
   }
 
-  // Outside opaque silhouette: razor-sharp anti-aliased comic ink border + unified paper-sticker halo!
+  // Outside opaque silhouette:
+  if (uAuraMode > 0.5) {
+    // ---- Destined Death Rim + Obsidian Shadow Aura (ZERO white sticker border, ultra-fast 24 taps!) ----
+    float haloW = max(2.2, uInkPx + uStickPx * 1.35);
+    // Quick 8-tap coarse check skips ~85% of transparent pixels immediately
+    float nearMask = 0.0;
+    for (int k = 0; k < 8; k++) {
+      float a = float(k) * 0.7853982;
+      vec2 dir = vec2(cos(a), sin(a)) * uTx;
+      nearMask = max(nearMask, texture(uCT, vU + dir * haloW).a);
+      nearMask = max(nearMask, texture(uCT, vU + dir * (haloW * 0.42)).a);
+    }
+    if (nearMask < 0.05) {
+      fC = vec4(0.0);
+      return;
+    }
+
+    // 4-ring x 12-angle smooth distance estimate (48 taps max ONLY on thin edge band!)
+    float minD = haloW + 1.5;
+    float softSum = 0.0;
+    for (int r = 1; r <= 4; r++) {
+      float rad = haloW * (float(r) * 0.25);
+      for (int k = 0; k < 12; k++) {
+        float a = float(k) * 0.5235988 + float(r) * 0.13;
+        float hit = texture(uCT, vU + vec2(cos(a), sin(a)) * rad * uTx).a;
+        softSum += hit * (1.2 - float(r) * 0.22);
+        if (hit > 0.5 && rad < minD) {
+          minD = rad;
+        }
+      }
+    }
+    float dNorm = clamp(minD / haloW, 0.0, 1.0);
+    float blurGlow = clamp(softSum / 14.0, 0.0, 1.0);
+
+    // Layer 1: Razor-thin obsidian dark contact edge (keeps white fur razor-sharp on white browsers/Word!)
+    float edgeMask = 1.0 - smoothstep(0.10, 0.30, dNorm);
+    // Layer 2: Antique Gold -> Destined Death Crimson delicate luminous rim (pops gorgeously on dark desktops!)
+    float rimBand = smoothstep(0.08, 0.26, dNorm) * (1.0 - smoothstep(0.32, 0.68, dNorm));
+    // Layer 3: Soft dark obsidian-ember shadow halo feathering smoothly into desktop wallpaper
+    float shadowHalo = (1.0 - smoothstep(0.18, 1.0, dNorm)) * blurGlow;
+
+    float wave = 0.5 + 0.5 * sin(uTime * 2.8 + vU.x * 11.0 - vU.y * 9.0);
+    float emberAmt = clamp(uEmber, 0.22, 1.0);
+    vec3 obsidian = vec3(0.075, 0.055, 0.085);
+    vec3 antiqueGold = vec3(0.86, 0.67, 0.28);
+    vec3 crimsonEmber = vec3(0.76, 0.13, 0.22);
+    // Upper contour glows antique gold; lower/active contour breathes Destined Death crimson!
+    vec3 rimCol = mix(crimsonEmber, antiqueGold, clamp(vU.y * 0.85 + 0.15 - emberAmt * 0.25, 0.0, 1.0));
+    rimCol = mix(rimCol, crimsonEmber * 1.25, wave * 0.35 * emberAmt);
+
+    float outA = clamp(edgeMask * 0.82 + rimBand * (0.48 + 0.36 * emberAmt) + shadowHalo * 0.38, 0.0, 0.94);
+    vec3 outCol = mix(obsidian, rimCol, clamp(rimBand * (0.72 + 0.28 * emberAmt) / max(0.001, outA), 0.0, 1.0));
+    fC = vec4(outCol, outA);
+    return;
+  }
+
+  // Fallback classic sticker border for generic 3D pets
   float inkW = max(1.0, uInkPx);
   float stickW = uStickerOn > 0.5 ? max(0.0, uStickPx) : 0.0;
   float totalW = inkW + stickW;
-
-  // Coarse early-out skips ~85% of transparent background immediately
   float anyHit = 0.0;
-  for (int k = 0; k < 12; k++) {
-    float a = float(k) * 0.5235988;
+  for (int k = 0; k < 8; k++) {
+    float a = float(k) * 0.7853982;
     vec2 dir = vec2(cos(a), sin(a)) * uTx;
     anyHit = max(anyHit, texture(uCT, vU + dir * totalW).a);
-    anyHit = max(anyHit, texture(uCT, vU + dir * (totalW * 0.52)).a);
+    anyHit = max(anyHit, texture(uCT, vU + dir * (totalW * 0.5)).a);
   }
   if (anyHit < 0.05) {
     fC = vec4(0.0);
     return;
   }
-
-  // High-precision radial distance search (8 rings x 24 angles + binary refinement -> razor-crisp edges!)
-  float minD = totalW + 2.0;
-  const int RINGS = 8;
-  const int ANGS = 24;
-  for (int r = 1; r <= RINGS; r++) {
-    float rad = totalW * (float(r) / float(RINGS));
+  float minD = totalW + 1.5;
+  for (int r = 1; r <= 4; r++) {
+    float rad = totalW * (float(r) * 0.25);
     if (rad >= minD) break;
-    for (int k = 0; k < ANGS; k++) {
-      float a = float(k) * 0.2617994;
+    for (int k = 0; k < 16; k++) {
+      float a = float(k) * 0.3926991;
       if (texture(uCT, vU + vec2(cos(a), sin(a)) * rad * uTx).a > 0.5) {
         minD = rad;
         break;
@@ -560,34 +613,13 @@ void main() {
     fC = vec4(0.0);
     return;
   }
-
-  // 2-step binary refinement inside the hit ring for sub-pixel sharpness!
-  float stepD = totalW / float(RINGS);
-  float lo = max(0.0, minD - stepD);
-  float hi = minD;
-  for (int it = 0; it < 2; it++) {
-    float mid = (lo + hi) * 0.5;
-    bool hit = false;
-    for (int k = 0; k < 20; k++) {
-      float a = float(k) * 0.3141593;
-      if (texture(uCT, vU + vec2(cos(a), sin(a)) * mid * uTx).a > 0.5) {
-        hit = true;
-        break;
-      }
-    }
-    if (hit) hi = mid;
-    else lo = mid;
-  }
-  minD = (lo + hi) * 0.5;
-
-  // Tight crisp 0.42px AA transition (becomes 0.21 physical pixels after 2x SSAA downsample!)
   if (stickW > 0.05) {
-    float inkBlend = 1.0 - smoothstep(inkW - 0.42, inkW + 0.42, minD);
+    float inkBlend = 1.0 - smoothstep(inkW - 0.5, inkW + 0.5, minD);
     vec3 col = mix(uStickCol, uInkCol, inkBlend);
-    float alpha = 1.0 - smoothstep(totalW - 0.48, totalW + 0.38, minD);
+    float alpha = 1.0 - smoothstep(totalW - 0.55, totalW + 0.45, minD);
     fC = vec4(col, alpha);
   } else {
-    float alpha = 1.0 - smoothstep(inkW - 0.42, inkW + 0.42, minD);
+    float alpha = 1.0 - smoothstep(inkW - 0.5, inkW + 0.5, minD);
     fC = vec4(uInkCol, alpha);
   }
 }`;
@@ -730,13 +762,13 @@ export class WebGLPetEngine {
       'uSE', 'uCE', 'uCamW', 'uCamH', 'uUpOff',
       'uBase', 'uShade', 'uLitMode', 'uPartId', 'uMatGroup',
       'uFur', 'uFurShade', 'uArmor', 'uArmorShade', 'uGold', 'uInk', 'uBlush',
-      'uSitUp', 'uHappy',
+      'uSitUp', 'uHappy', 'uEmber', 'uTime',
     ]) {
       this.u3[name] = gl.getUniformLocation(prog3d, name);
     }
     for (const name of [
       'uCT', 'uMT', 'uTx', 'uInkPx', 'uStickPx', 'uInnerPx',
-      'uRimOn', 'uStickerOn', 'uInkCol', 'uStickCol',
+      'uRimOn', 'uStickerOn', 'uInkCol', 'uStickCol', 'uAuraMode', 'uEmber', 'uTime',
     ]) {
       this.uP[name] = gl.getUniformLocation(progPost, name);
     }
@@ -1246,6 +1278,9 @@ export class WebGLPetEngine {
       stickerWidth?: number;
       inkColor?: string;
       stickerColor?: string;
+      auraMode?: 'destined-death' | 'sticker';
+      ember?: number;
+      timeSec?: number;
     } = {}
   ): void {
     const gl = this.gl;
@@ -1257,12 +1292,15 @@ export class WebGLPetEngine {
     const dW = camW * scale;
     const dH = camH * scale;
 
-    // Exact physical pixel dimensions on target 2D canvas -> exact 2x SSAA FBO (ZERO fractional blur!)
+    // Exact physical pixel dimensions on target 2D canvas -> adaptive SSAA FBO (2x crispness when <= 480px, 1.5x/1x on ultra-large scales for max FPS!)
     const physW = Math.max(48, Math.round(dW * dpr));
     const physH = Math.max(48, Math.round(dH * dpr));
-    const ss = physW <= 800 && physH <= 800 ? 2 : 1;
-    const W = Math.min(1600, physW * ss);
-    const H = Math.min(1600, physH * ss);
+    const ss = physW <= 512 && physH <= 512 ? 2 : 1;
+    const W = Math.min(1280, physW * ss);
+    const H = Math.min(1280, physH * ss);
+    const ember = opts.ember ?? 0.35;
+    const timeSec = opts.timeSec ?? 0;
+    const useAura = opts.auraMode === 'destined-death' ? 1 : 0;
 
     const fbo = this.getOrMakeFbo(gl, W, H);
     if (glC.width < W || glC.height < H) {
@@ -1270,7 +1308,7 @@ export class WebGLPetEngine {
       glC.height = Math.max(glC.height, H);
     }
 
-    // ---- Pass 1: 3D Geometry + Procedural fwidth() Skin-Texture Armor into 2x SSAA MRT FBO ----
+    // ---- Pass 1: 3D Geometry + Procedural fwidth() Skin-Texture Armor + Fresnel Rim ----
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.fb);
     gl.disable(gl.SCISSOR_TEST);
     gl.viewport(0, 0, W, H);
@@ -1296,6 +1334,8 @@ export class WebGLPetEngine {
     gl.uniform3fv(this.u3.uBlush, skinPal.blush);
     gl.uniform1f(this.u3.uSitUp, opts.sitUp ?? 0);
     gl.uniform1f(this.u3.uHappy, opts.happy ?? 0);
+    gl.uniform1f(this.u3.uEmber, ember);
+    gl.uniform1f(this.u3.uTime, timeSec);
 
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vboPos);
@@ -1316,7 +1356,7 @@ export class WebGLPetEngine {
     }
     gl.bindVertexArray(null);
 
-    // ---- Pass 2: Crisp Comic Ink Outline + Unified Paper-Sticker Border ----
+    // ---- Pass 2: Destined Death Ember Rim & Obsidian Shadow Aura (or classic fallback) ----
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     const y0 = glC.height - H;
     gl.enable(gl.SCISSOR_TEST);
@@ -1336,15 +1376,18 @@ export class WebGLPetEngine {
     gl.uniform2f(this.uP.uTx, 1 / W, 1 / H);
 
     const pxPerWorld = W / camW;
-    const inkWorld = opts.inkWidth ?? 1.9;
-    const stickWorld = opts.stickerWidth ?? 2.9;
-    gl.uniform1f(this.uP.uInkPx, Math.max(1.25 * ss, inkWorld * pxPerWorld));
-    gl.uniform1f(this.uP.uStickPx, Math.max(1.5 * ss, stickWorld * pxPerWorld));
-    gl.uniform1f(this.uP.uInnerPx, Math.max(1.0 * ss, inkWorld * 0.72 * pxPerWorld));
+    const inkWorld = opts.inkWidth ?? 1.4;
+    const stickWorld = opts.stickerWidth ?? 2.4;
+    gl.uniform1f(this.uP.uInkPx, Math.max(1.1 * ss, inkWorld * pxPerWorld));
+    gl.uniform1f(this.uP.uStickPx, Math.max(1.4 * ss, stickWorld * pxPerWorld));
+    gl.uniform1f(this.uP.uInnerPx, Math.max(0.95 * ss, inkWorld * 0.68 * pxPerWorld));
     gl.uniform1f(this.uP.uRimOn, opts.rim === false ? 0 : 1);
     gl.uniform1f(this.uP.uStickerOn, opts.outline === false ? 0 : 1);
-    gl.uniform3fv(this.uP.uInkCol, hexToRgb01(opts.inkColor ?? '#242226'));
+    gl.uniform3fv(this.uP.uInkCol, hexToRgb01(opts.inkColor ?? '#1B1720'));
     gl.uniform3fv(this.uP.uStickCol, hexToRgb01(opts.stickerColor ?? '#F6F6F3'));
+    gl.uniform1f(this.uP.uAuraMode, useAura);
+    gl.uniform1f(this.uP.uEmber, ember);
+    gl.uniform1f(this.uP.uTime, timeSec);
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.disable(gl.SCISSOR_TEST);

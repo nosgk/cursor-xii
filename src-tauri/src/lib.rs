@@ -12,7 +12,10 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+#[cfg(not(windows))]
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use win32::hotkeys::HotkeyApplyResult;
+use win32::quick_menu::QuickMenuStateDto;
 
 pub struct AppState {
     pub config: Mutex<PetConfig>,
@@ -44,6 +47,9 @@ pub fn sync_native_cursor_hidden(app: &AppHandle) {
         && !yielded
         && !remote
         && (cfg.uses_custom_pointer() || (cfg.hide_pointer_on_idle && idle_hidden));
+    if should_hide {
+        win32::cursor_composite::leave();
+    }
     win32::cursor_hide::set_hidden(should_hide);
 }
 
@@ -53,6 +59,8 @@ pub fn set_surface_yielded(app: &AppHandle, yielded: bool) {
     if prev != yielded {
         if yielded {
             state.idle_cursor_hidden.store(false, Ordering::Release);
+        } else {
+            win32::cursor_composite::leave();
         }
         sync_native_cursor_hidden(app);
     }
@@ -62,6 +70,9 @@ pub fn set_remote_session(app: &AppHandle, remote: bool) {
     let state = app.state::<AppState>();
     let prev = state.remote_session.swap(remote, Ordering::SeqCst);
     if prev != remote {
+        if remote {
+            win32::cursor_composite::leave();
+        }
         sync_native_cursor_hidden(app);
         tray::update_tray_tooltip(app);
     }
@@ -94,8 +105,12 @@ pub fn apply_and_broadcast_config(app: &AppHandle, raw_cfg: PetConfig) {
     if !overlay_active || !next_cfg.hide_pointer_on_idle {
         state.idle_cursor_hidden.store(false, Ordering::Release);
     }
+    if !overlay_active || !next_cfg.panel_cursor_composite {
+        win32::cursor_composite::leave();
+    }
 
     if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = win32::overlay::set_exclude_from_capture(&overlay, next_cfg.hide_on_screenshot);
         if overlay_active {
             let _ = overlay.show();
             let mut bounds_guard = state.overlay_bounds.lock().unwrap();
@@ -104,6 +119,12 @@ pub fn apply_and_broadcast_config(app: &AppHandle, raw_cfg: PetConfig) {
             let _ = overlay.hide();
         }
     }
+
+    win32::hotkeys::sync_config(
+        next_cfg.toggle_hotkey.clone(),
+        next_cfg.action_hotkeys.clone(),
+        next_cfg.global_shortcuts_enabled && overlay_active,
+    );
 
     sync_native_cursor_hidden(app);
     if win32::autostart::is_launch_at_startup_enabled() != next_cfg.launch_at_startup {
@@ -149,6 +170,26 @@ fn set_overlay_status(app: AppHandle, state: tauri::State<AppState>, status: Str
         *st = status;
     }
     tray::update_tray_tooltip(&app);
+}
+
+#[tauri::command]
+fn set_panel_pet_bitmap(rgba: Vec<u8>, size_pct: u8) {
+    win32::cursor_composite::set_pet_bitmap(rgba, size_pct);
+}
+
+#[tauri::command]
+fn set_hotkey_recording(recording: bool) {
+    win32::hotkeys::set_recording(recording);
+}
+
+#[tauri::command]
+fn get_hotkey_conflicts() -> HotkeyApplyResult {
+    win32::hotkeys::get_conflicts()
+}
+
+#[tauri::command]
+fn sync_quick_menu_state(menu_state: QuickMenuStateDto) {
+    win32::quick_menu::sync_state(menu_state);
 }
 
 #[tauri::command]
@@ -216,6 +257,7 @@ pub fn run() {
     // Safety net: always restore Windows system cursors even on unexpected panic
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        win32::cursor_composite::leave();
         win32::cursor_hide::restore_system_cursors();
         if is_startup {
             win32::autostart::log_startup_error(&format!("panic during startup: {info}"));
@@ -226,19 +268,22 @@ pub fn run() {
     let initial_cfg = load_config();
     let self_elevated = win32::elevation::is_elevated();
 
-    let build_res = tauri::Builder::default()
-        .plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
-                    if event.state() == ShortcutState::Pressed {
-                        let state = app.state::<AppState>();
-                        let mut cfg = state.config.lock().unwrap().clone();
-                        cfg.paused = !cfg.paused;
-                        apply_and_broadcast_config(app, cfg);
-                    }
-                })
-                .build(),
-        )
+    let builder = tauri::Builder::default();
+    #[cfg(not(windows))]
+    let builder = builder.plugin(
+        tauri_plugin_global_shortcut::Builder::new()
+            .with_handler(|app, _shortcut, event| {
+                if event.state() == ShortcutState::Pressed {
+                    let state = app.state::<AppState>();
+                    let mut cfg = state.config.lock().unwrap().clone();
+                    cfg.paused = !cfg.paused;
+                    apply_and_broadcast_config(app, cfg);
+                }
+            })
+            .build(),
+    );
+
+    let build_res = builder
         .manage(AppState {
             config: Mutex::new(initial_cfg.clone()),
             overlay_bounds: Mutex::new(OverlayBounds::default()),
@@ -255,6 +300,10 @@ pub fn run() {
             toggle_pause,
             set_idle_cursor_hidden,
             set_overlay_status,
+            set_panel_pet_bitmap,
+            set_hotkey_recording,
+            get_hotkey_conflicts,
+            sync_quick_menu_state,
             get_runtime_status,
             relaunch_as_admin,
             get_overlay_bounds,
@@ -268,14 +317,21 @@ pub fn run() {
             // Configure Windows 11 system tray
             tray::setup_tray(&handle)?;
 
-            // Register global shortcut Ctrl+Alt+P to pause/resume pet
-            let pause_shortcut =
-                Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyP);
-            let _ = app.global_shortcut().register(pause_shortcut);
+            // Non-Windows fallback shortcut (Windows uses native `win32::hotkeys`)
+            #[cfg(not(windows))]
+            {
+                let pause_shortcut =
+                    Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyP);
+                let _ = app.global_shortcut().register(pause_shortcut);
+            }
 
-            // Configure multi-monitor transparent click-through overlay
+            // Configure multi-monitor transparent click-through overlay & screenshot privacy
             if let Some(overlay) = app.get_webview_window("overlay") {
                 let bounds = win32::overlay::configure_overlay_window(&overlay);
+                let _ = win32::overlay::set_exclude_from_capture(
+                    &overlay,
+                    initial_cfg.hide_on_screenshot,
+                );
                 *app.state::<AppState>().overlay_bounds.lock().unwrap() = bounds;
                 if !initial_cfg.overlay_enabled || initial_cfg.paused {
                     let _ = overlay.hide();
@@ -288,17 +344,23 @@ pub fn run() {
                 }
             }
 
-            // Apply initial cursor hiding & startup registry synchronization
+            // Apply initial cursor hiding, startup sync, and customizable global hotkeys
             sync_native_cursor_hidden(&handle);
             if win32::autostart::is_launch_at_startup_enabled() != initial_cfg.launch_at_startup {
                 win32::autostart::set_launch_at_startup(initial_cfg.launch_at_startup);
             }
+            win32::hotkeys::sync_config(
+                initial_cfg.toggle_hotkey.clone(),
+                initial_cfg.action_hotkeys.clone(),
+                initial_cfg.global_shortcuts_enabled
+                    && initial_cfg.overlay_enabled
+                    && !initial_cfg.paused,
+            );
 
-            // Start native Win32 global mouse, Precision Touchpad HID, cursor/UIPI/RDP watch, and Core Audio hooks
+            // Start native Win32 hooks (mouse coalescer, quick menu, hotkeys, touchpad, cursor watch, audio)
             win32::start_all_hooks(handle.clone());
 
-            // PR #16 + Monitor Hotplug Guard: check every 350ms to restore lost WS_EX_TOPMOST / hidden layers
-            // and automatically resize overlay if monitors or DPI change.
+            // PR #16 + Monitor Hotplug Guard
             let topmost_handle = handle.clone();
             thread::Builder::new()
                 .name("overlay-topmost-guard".into())

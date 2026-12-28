@@ -1,5 +1,6 @@
-import type { ActionId, BuiltInSpeciesId } from './engine/types';
+import type { ActionId, BuiltInSpeciesId, HotkeyActionId } from './engine/types';
 import type { CatClipName } from './engine/catcursor/catcursor.d.ts';
+import type { BuiltInAnimalFamily } from './engine/catRuntime';
 
 export type Locale = 'zh' | 'en';
 
@@ -137,7 +138,7 @@ export interface LocaleStrings {
     tagNone: string;
   };
   clips: Record<CatClipName, string>;
-  animalClips: Record<'dog' | 'hamster' | 'rabbit', Partial<Record<CatClipName, string>>>;
+  animalClips: Record<'dog' | 'hamster' | 'rabbit' | 'spider' | 'wild', Partial<Record<CatClipName, string>>>;
   sheet: {
     eyebrow: string;
     title: string;
@@ -228,6 +229,11 @@ export interface LocaleStrings {
     pointerSystem: string;
     pointerDot: string;
     pointerLaser: string;
+    pointerPaw: string;
+    pointerFish: string;
+    pointerScaleTitle: string;
+    pointerColorTitle: string;
+    pointerColorAuto: string;
     dotSizeTitle: string;
     dotSizeDesc: string;
     dotSizeAria: string;
@@ -240,6 +246,16 @@ export interface LocaleStrings {
     idleHideDesc: string;
     keepClearTitle: string;
     keepClearDesc: string;
+    keepOnTextTitle: string;
+    keepOnTextDesc: string;
+    pounceCatchupTitle: string;
+    pounceCatchupDesc: string;
+    panelCompositeTitle: string;
+    panelCompositeDesc: string;
+    hideOnScreenshotTitle: string;
+    hideOnScreenshotDesc: string;
+    middleMenuTitle: string;
+    middleMenuDesc: string;
     lowPowerTitle: string;
     lowPowerDesc: string;
     dragYarnTitle: string;
@@ -250,6 +266,32 @@ export interface LocaleStrings {
     speechlessDesc: string;
     startupTitle: string;
     startupDesc: string;
+    renderLookTitle: string;
+    renderLookDesc: string;
+    lookLit: string;
+    lookFlat: string;
+    outlineWidthTitle: string;
+    stripesTitle: string;
+    stripesDesc: string;
+    hotkeysCardTitle: string;
+    hotkeysCardSub: string;
+    toggleHotkeyTitle: string;
+    toggleHotkeyDesc: string;
+    globalShortcutsTitle: string;
+    globalShortcutsDesc: string;
+    recordKeyBtn: string;
+    recordingKeyPrompt: string;
+    clearKeyBtn: string;
+    conflictBadge: string;
+    reactionEnabledCol: string;
+    actionNames: Record<HotkeyActionId, string>;
+    exportProfileBtn: string;
+    importProfileBtn: string;
+    profileExported: string;
+    profileImported: string;
+    profileImportFailed: string;
+    pointerSummaryPaw: string;
+    pointerSummaryFish: string;
     playVoice: string;
     sayMeow: string;
     resumePet: string;
@@ -341,7 +383,7 @@ const ZH: LocaleStrings = {
   htmlLang: 'zh-CN',
   pageTitle: '猫咪光标 — 3D 骨骼桌面宠物与互动游乐场',
   metaDescription:
-    '猫咪光标（Cursor XII）— 内置 16 只 3D 骨骼宠物（含 9 只猫咪、棕毛小狗、巴哥犬、腊肠犬、金毛、黄金仓鼠、灰毛兔与黑剑大狗狗玛利喀斯），配备 65 条真实宠物音效、.zip 自定义 3D 模型导入与 Windows 11 桌面宠物。',
+    '猫咪光标（Cursor XII）— 内置 25 只 3D 骨骼宠物（含缅因猫、暹罗猫、跳蛛、捕鸟蛛、黑寡妇蛛、狐狸、小熊猫、螃蟹、小鼠与迭代黑剑大狗狗玛利喀斯），配备 65 条真实宠物音效、.zip 自定义 3D 模型导入与 Windows 11 桌面宠物。',
   brandTitle: '猫咪光标',
   brandAriaLabel: '猫咪光标首页',
   navAriaLabel: '页面导航',
@@ -359,9 +401,9 @@ const ZH: LocaleStrings = {
     soundOn: '声音已开启（点击静音）',
     soundOff: '声音已静音（点击开启）',
     soundToggleAria: '切换声音开关',
-    catsTriggerAria: '选择内置 16 只宠物或导入自定义宠物',
-    catsTriggerTitle: '内置 16 只宠物 / 导入自定义宠物',
-    catsGroupAria: '选择内置 16 只宠物或自定义宠物',
+    catsTriggerAria: '选择内置 25 只宠物或导入自定义宠物',
+    catsTriggerTitle: '内置 25 只宠物 / 导入自定义宠物',
+    catsGroupAria: '选择内置 25 只宠物或自定义宠物',
     importZipTitle: '导入自定义 3D 宠物 (.zip)',
     importZipAria: '导入自定义 3D 宠物压缩包 (.zip)',
   },
@@ -370,12 +412,21 @@ const ZH: LocaleStrings = {
     'orange-cat': { label: '橘猫', shortName: '橘猫' },
     'calico-cat': { label: '三花猫', shortName: '三花猫' },
     'golden-shaded-cat': { label: '金渐层', shortName: '金渐层' },
+    mainecoon: { label: '缅因猫', shortName: '缅因猫' },
+    siamese: { label: '暹罗猫', shortName: '暹罗猫' },
     'brown-dog': { label: '棕毛小狗', shortName: '小狗' },
     pug: { label: '巴哥犬', shortName: '巴哥犬' },
     dachshund: { label: '腊肠犬', shortName: '腊肠犬' },
     'golden-retriever': { label: '金毛寻回犬', shortName: '金毛' },
+    'jumping-spider': { label: '跳蛛', shortName: '跳蛛' },
+    tarantula: { label: '捕鸟蛛', shortName: '捕鸟蛛' },
+    'black-widow': { label: '黑寡妇蛛', shortName: '黑寡妇' },
     hamster: { label: '黄金仓鼠', shortName: '仓鼠' },
+    mouse: { label: '小鼠', shortName: '小鼠' },
     rabbit: { label: '灰毛兔', shortName: '灰兔' },
+    fox: { label: '红狐狸', shortName: '狐狸' },
+    redpanda: { label: '小熊猫', shortName: '小熊猫' },
+    crab: { label: '红螃蟹', shortName: '螃蟹' },
     'silver-cat': { label: '银渐层', shortName: '银渐层' },
     'blue-cat': { label: '俄蓝猫', shortName: '俄蓝猫' },
     'cream-cat': { label: '奶油猫', shortName: '奶油猫' },
@@ -386,9 +437,9 @@ const ZH: LocaleStrings = {
     label: '玛利喀斯 · 黑剑大狗狗',
     shortName: '玛利喀斯',
     description:
-      '艾尔登法环玛利喀斯 — 沿用本机经典狼犬造型，转换至 WebGL2 双通道 MRT + 2x-SSAA 贴肤甲冑渲染，保留 V 形战盔与护颊、10 簇白鬃、露肚皮胸甲与金环白尾，融合犬科步态与 6 层呼吸/惯性次级动态。',
-    badge: '艾尔登法环 · WebGL2 3D',
-    subText: '经典造型 · WebGL2 2x-SSAA 贴肤甲冑 · 增强动态',
+      '艾尔登法环玛利喀斯 — 全新迭代 WebGL2 骨骼防穿模与连续相位稳态动态，彻底告别贴纸白边，升级「命定之死」暗金绯焰 Fresnel 边缘光与柔和幽影轮廓。',
+    badge: '艾尔登法环 · 暗金绯焰 3D',
+    subText: '防穿模稳态 IK · 命定之死暗金绯焰边缘光 · 流畅 WebGL2',
   },
   dock: {
     move: { label: '移动', touchLabel: '行走' },
@@ -476,6 +527,8 @@ const ZH: LocaleStrings = {
     dog: { meow: '汪叫', purr360: '摇尾转圈' },
     hamster: { meow: '吱吱叫', purr360: '搓脸洗脸' },
     rabbit: { meow: '跺脚', purr360: '开心蹦跳' },
+    spider: { meow: '轻叩', purr360: '欢快转圈' },
+    wild: { meow: '鸣叫', purr360: '转圈撒娇' },
   },
   sheet: {
     eyebrow: '3D 骨骼动画检视器',
@@ -533,9 +586,9 @@ const ZH: LocaleStrings = {
     aiStep2: '粘贴给 AI 并把末尾【】改成你想做的 3D 宠物',
     aiStep3: '将 AI 输出的 <code>manifest.json</code>（或 <code>.obj/.glb</code>）压缩成 <code>.zip</code> 拖入上方即可互动',
     builtinTitle: (importedCount) =>
-      `内置 16 只宠物${importedCount > 0 ? ` · 已额外导入 ${importedCount} 只` : ''}`,
+      `内置 25 只宠物${importedCount > 0 ? ` · 已额外导入 ${importedCount} 只` : ''}`,
     builtinSub:
-      '包含 9 只经典猫咪（含 3D 斑块三花猫与软毛金渐层）、棕毛小狗、巴哥犬、腊肠犬、金毛寻回犬、黄金仓鼠、灰毛兔（全套独立 3D 骨骼与真实音效）以及艾尔登法环「玛利喀斯 · 黑剑大狗狗」。',
+      '包含 11 只经典与品种猫咪（含三花、金渐层、缅因、暹罗）、4 只狗狗、3 只八足蜘蛛（跳蛛/捕鸟蛛/黑寡妇）、仓鼠/小鼠/灰兔、狐狸/小熊猫/螃蟹，以及迭代升级的「玛利喀斯 · 黑剑大狗狗」。',
     backToPlay: '前往游乐场互动',
     builtinBadge: '3D 骨骼',
     builtinSubText: (index) => `内置 #${index + 1} · 3D 投影骨骼模型`,
@@ -573,6 +626,11 @@ const ZH: LocaleStrings = {
     pointerSystem: '系统光标',
     pointerDot: '小黑点',
     pointerLaser: '红点激光',
+    pointerPaw: '专属爪印',
+    pointerFish: '小鱼干',
+    pointerScaleTitle: '爪印 / 小鱼干尺寸倍率',
+    pointerColorTitle: '指针自定义配色',
+    pointerColorAuto: '自动跟随毛色',
     dotSizeTitle: '光标尺寸',
     dotSizeDesc: '在「小黑点」与「红点激光」模式下生效（4px / 6px / 8px）',
     dotSizeAria: '选择光标尺寸',
@@ -585,8 +643,18 @@ const ZH: LocaleStrings = {
     idleHideDesc: '停下 1 秒后宠物按住光点并拨到身下入睡；轻挪低头找点，快移立刻追赶',
     keepClearTitle: '避让系统操作区与顶部标题栏',
     keepClearDesc: '自动避开光标热点、窗口顶部 44px 标题栏按钮、任务栏图标与文本选区',
+    keepOnTextTitle: '选字输入时上下翻避保留宠物',
+    keepOnTextDesc: '遇到 I 型文本光标时自动抬升到文字上方（靠屏顶时自动翻到下方），不遮挡打字且不消失',
+    pounceCatchupTitle: '快速移动前扑跟手动画',
+    pounceCatchupDesc: '以系统光标为准，高速甩动鼠标时宠物触发敏捷前扑飞跃，瞬间跟上光标不掉队',
+    panelCompositeTitle: '系统面板穿透显示（免管理员）',
+    panelCompositeDesc: '移到任务栏、开始菜单与通知中心时，自动将宠物合成到系统指针旁继续显示',
+    hideOnScreenshotTitle: '截屏与录屏中隐藏宠物',
+    hideOnScreenshotDesc: '启用 Windows 显示保护（Win10 2004+ / Win11），截图、OBS 录屏与会议共享画面自动隐身',
+    middleMenuTitle: '鼠标中键长按 1 秒快捷菜单',
+    middleMenuDesc: '桌面任意位置按住中键不动 1 秒，原生弹出显隐、换宠与“关闭当前动作反应”菜单',
     lowPowerTitle: '低功耗模式（30 帧 + 深睡休眠）',
-    lowPowerDesc: '覆盖层上限限制在 30 FPS，深睡 8 秒后完全停止动画循环以大幅降低 CPU/GPU 占用',
+    lowPowerDesc: '关闭时解锁显示器原生高帧率；开启后上限 30 FPS 并在深睡 8 秒后彻底停帧节能',
     dragYarnTitle: '拖拽半透明毛线球',
     dragYarnDesc: '桌面左键拖动时呈现 70% 半透明滚动毛线球，保持文字选区清晰可见',
     idleGroomingTitle: '坐姿待机舔爪与挠耳',
@@ -595,6 +663,42 @@ const ZH: LocaleStrings = {
     speechlessDesc: '持续 2 秒高速甩动鼠标追不上时，宠物会无奈坐下眯眼并冒出「···」',
     startupTitle: '开机静默自启',
     startupDesc: '登录当前 Windows 账户时自动最小化运行于系统托盘',
+    renderLookTitle: '着色质感（柔光立体 / 经典平涂）',
+    renderLookDesc: '切换内置 2.5D 宠物的体积柔光层次与经典扁平漫画风',
+    lookLit: '柔光立体',
+    lookFlat: '经典平涂',
+    outlineWidthTitle: '外轮廓描边粗细',
+    stripesTitle: '强制开关猫咪条纹',
+    stripesDesc: '为短毛猫自由开启或隐藏虎斑条纹（配合下方条纹配色实时生效）',
+    hotkeysCardTitle: '全局快捷键、单动作控制与配置档案',
+    hotkeysCardSub: '自定义全局显隐热键与 9 项动作触发快捷键，支持单项动作静音及 JSON 配置备份迁移。',
+    toggleHotkeyTitle: '显示 / 暂停全局快捷键',
+    toggleHotkeyDesc: '点击录制按钮后直接按下组合键（建议包含两个修饰键，默认 Ctrl+Alt+P）',
+    globalShortcutsTitle: '启用动作全局快捷键',
+    globalShortcutsDesc: '允许在任意软件中按键立即触发对应宠物动作（自动拦截 Ctrl+C/V/X/Z/Alt+F4 等保留键）',
+    recordKeyBtn: '录制按键',
+    recordingKeyPrompt: '请按键 (Esc 取消)…',
+    clearKeyBtn: '清除',
+    conflictBadge: '键位冲突',
+    reactionEnabledCol: '自动反应',
+    actionNames: {
+      move: '移动行走',
+      click: '点击拍爪',
+      drag: '拖拽伸展',
+      scroll: '滚轮翻滚',
+      shake: '剧烈晃动摔倒',
+      purr: '轻晃撒娇呼噜',
+      rest: '静置坐下睡觉',
+      meow: '音量发声叫唤',
+      busy: '系统忙碌加载',
+    },
+    exportProfileBtn: '导出配置 JSON',
+    importProfileBtn: '导入配置 JSON',
+    profileExported: '已导出当前配置文件 (.json)',
+    profileImported: '已导入并应用配置档案 ✓',
+    profileImportFailed: '配置文件格式无效，导入失败',
+    pointerSummaryPaw: '物种专属爪印',
+    pointerSummaryFish: '小鱼干指针',
     playVoice: '试听语音',
     sayMeow: '叫一声！',
     resumePet: '恢复宠物',
@@ -690,7 +794,7 @@ const EN: LocaleStrings = {
   htmlLang: 'en',
   pageTitle: 'Cat Cursor — 3D Skeletal Desktop Pet & Playground',
   metaDescription:
-    'Cat Cursor (Cursor XII) — 16 built-in 3D skeletal pets (9 cats including Calico & Golden Shaded, Brown dog, Pug, Dachshund, Golden retriever, Golden hamster, Grey rabbit, and Maliketh), 65 real pet audio samples, custom .zip 3D importer, and Windows 11 desktop pet.',
+    'Cat Cursor (Cursor XII) — 25 built-in 3D skeletal pets (including Maine Coon, Siamese, Jumping Spider, Tarantula, Black Widow, Fox, Red Panda, Crab, Mouse, and upgraded Maliketh), 65 real pet audio samples, custom .zip 3D importer, and Windows 11 desktop pet.',
   brandTitle: 'Cat Cursor',
   brandAriaLabel: 'Cat Cursor home',
   navAriaLabel: 'Primary navigation',
@@ -708,8 +812,8 @@ const EN: LocaleStrings = {
     soundOn: 'Sound on (click to mute)',
     soundOff: 'Sound muted (click to unmute)',
     soundToggleAria: 'Toggle sound',
-    catsTriggerAria: 'Choose from 16 built-in pets or import a custom pet',
-    catsTriggerTitle: '16 built-in pets / Import custom pet',
+    catsTriggerAria: 'Choose from 25 built-in pets or import a custom pet',
+    catsTriggerTitle: '25 built-in pets / Import custom pet',
     catsGroupAria: 'Choose a built-in or custom 3D pet',
     importZipTitle: 'Import custom 3D pet (.zip)',
     importZipAria: 'Import custom 3D pet archive (.zip)',
@@ -719,12 +823,21 @@ const EN: LocaleStrings = {
     'orange-cat': { label: 'Orange Tabby', shortName: 'Orange' },
     'calico-cat': { label: 'Calico Cat', shortName: 'Calico' },
     'golden-shaded-cat': { label: 'Golden Shaded Cat', shortName: 'Golden Cat' },
+    mainecoon: { label: 'Maine Coon', shortName: 'Maine Coon' },
+    siamese: { label: 'Siamese Cat', shortName: 'Siamese' },
     'brown-dog': { label: 'Brown Dog', shortName: 'Brown Dog' },
     pug: { label: 'Pug', shortName: 'Pug' },
     dachshund: { label: 'Dachshund', shortName: 'Dachshund' },
     'golden-retriever': { label: 'Golden Retriever', shortName: 'Golden' },
+    'jumping-spider': { label: 'Jumping Spider', shortName: 'Jumping' },
+    tarantula: { label: 'Tarantula', shortName: 'Tarantula' },
+    'black-widow': { label: 'Black Widow', shortName: 'Widow' },
     hamster: { label: 'Golden Hamster', shortName: 'Hamster' },
+    mouse: { label: 'Mouse', shortName: 'Mouse' },
     rabbit: { label: 'Grey Rabbit', shortName: 'Rabbit' },
+    fox: { label: 'Red Fox', shortName: 'Fox' },
+    redpanda: { label: 'Red Panda', shortName: 'Red Panda' },
+    crab: { label: 'Red Crab', shortName: 'Crab' },
     'silver-cat': { label: 'Silver Tabby', shortName: 'Silver' },
     'blue-cat': { label: 'Russian Blue', shortName: 'Blue' },
     'cream-cat': { label: 'Cream Tabby', shortName: 'Cream' },
@@ -735,9 +848,9 @@ const EN: LocaleStrings = {
     label: 'Maliketh, the Black Blade',
     shortName: 'Maliketh',
     description:
-      'Elden Ring Maliketh — classic local wolf-hound proportions converted to WebGL2 2-pass MRT 2x-SSAA flush skin-textured armor, V-hood war helm, 10-plume white mane, gilded tied-plume tail, and 6-layer living canine motion.',
-    badge: 'Elden Ring · WebGL2 3D',
-    subText: 'Classic model · WebGL2 2x-SSAA flush armor · Living motion',
+      'Elden Ring Maliketh — upgraded WebGL2 skeletal anti-clipping IK & C1-continuous motion, replacing the white paper sticker border with a Destined Death antique-gold & crimson ember Fresnel rim and obsidian shadow aura.',
+    badge: 'Elden Ring · Destined Death 3D',
+    subText: 'Anti-clip IK · Destined Death Gold/Crimson Rim · Fast WebGL2',
   },
   dock: {
     move: { label: 'Move', touchLabel: 'Walk' },
@@ -825,6 +938,8 @@ To do
     dog: { meow: 'Bark', purr360: 'Wag and turn' },
     hamster: { meow: 'Squeak', purr360: 'Wash the face' },
     rabbit: { meow: 'Thump', purr360: 'Jump for joy' },
+    spider: { meow: 'Tap', purr360: 'Spin happily' },
+    wild: { meow: 'Call', purr360: 'Spin happily' },
   },
   sheet: {
     eyebrow: '3D Skeletal Rig Inspector',
@@ -884,9 +999,9 @@ To do
     aiStep2: 'Paste into your AI assistant and replace the bracketed idea at the end',
     aiStep3: 'Zip the generated <code>manifest.json</code> (or <code>.obj/.glb</code>) and drop it above to play',
     builtinTitle: (importedCount) =>
-      `16 Built-in 3D Pets${importedCount > 0 ? ` · ${importedCount} Custom Imported` : ''}`,
+      `25 Built-in 3D Pets${importedCount > 0 ? ` · ${importedCount} Custom Imported` : ''}`,
     builtinSub:
-      'Includes 9 classic cats (with depth-mapped Calico & Golden Shaded rigs), Brown Dog, Pug, Dachshund, Golden Retriever, Golden Hamster, Grey Rabbit (each with dedicated 3D rigs & real sounds), plus Maliketh, the Black Blade.',
+      'Includes 11 classic & breed cats (Calico, Golden Shaded, Maine Coon, Siamese), 4 dogs, 3 arachnids (Jumping Spider, Tarantula, Black Widow), Hamster, Mouse, Grey Rabbit, Fox, Red Panda, Crab, plus upgraded Maliketh, the Black Blade.',
     backToPlay: 'Go to Playground',
     builtinBadge: '3D Rig',
     builtinSubText: (index) => `Built-in #${index + 1} · 3D projected skeletal rig`,
@@ -925,6 +1040,11 @@ To do
     pointerSystem: 'System cursor',
     pointerDot: 'Black dot',
     pointerLaser: 'Red laser',
+    pointerPaw: 'Paw print',
+    pointerFish: 'Dried fish',
+    pointerScaleTitle: 'Paw / fish pointer scale',
+    pointerColorTitle: 'Custom pointer ink',
+    pointerColorAuto: 'Auto match fur',
     dotSizeTitle: 'Pointer size',
     dotSizeDesc: 'Applies in Black dot and Red laser modes (4px / 6px / 8px)',
     dotSizeAria: 'Pointer size',
@@ -937,8 +1057,18 @@ To do
     idleHideDesc: 'After 1 second still, your pet pins and scoops the dot to nap; nudge gently to peek or move fast to chase',
     keepClearTitle: 'Keep controls & titlebars clear',
     keepClearDesc: 'Steer clear of the pointer hotspot, top 44px window titlebars, taskbar icons, and text selection',
+    keepOnTextTitle: 'Smart offset on text cursor (I-beam)',
+    keepOnTextDesc: 'Keep your pet visible above text lines (flipping below near screen top) without covering what you type',
+    pounceCatchupTitle: 'Fast-mouse forward pounce catch-up',
+    pounceCatchupDesc: 'Track the real Windows system cursor and perform an agile pounce leap to catch up instantly on rapid flicks',
+    panelCompositeTitle: 'Show over Start Menu & Taskbar (no UAC)',
+    panelCompositeDesc: 'Composite your pet beside the real Windows arrow over system shell panels without requiring admin privileges',
+    hideOnScreenshotTitle: 'Hide in screenshots & screen recordings',
+    hideOnScreenshotDesc: 'Applies Windows capture exclusion (Win10 2004+ / Win11) so OBS, Snipping Tool, and screen shares hide the pet',
+    middleMenuTitle: 'Middle-button 1s hold quick menu',
+    middleMenuDesc: 'Hold middle mouse button still for 1 second anywhere on desktop to show native hide/switch/mute-action menu',
     lowPowerTitle: 'Low-power mode (30 FPS + deep sleep)',
-    lowPowerDesc: 'Cap overlay rendering to 30 FPS and suspend the animation loop after 8s of deep sleep to save battery & CPU',
+    lowPowerDesc: 'Off unlocks full native display refresh rate; On caps overlay to 30 FPS and suspends loop after 8s deep sleep',
     dragYarnTitle: 'Translucent drag yarn',
     dragYarnDesc: 'Roll a 70% translucent yarn ball during desktop drag gestures so selected text and icons stay readable',
     idleGroomingTitle: 'Idle grooming (lick paw & ear scratch)',
@@ -947,6 +1077,42 @@ To do
     speechlessDesc: 'If rapid cursor sweeps outrun your pet for 2 seconds, it sits down deadpan with pulsing ellipsis dots',
     startupTitle: 'Silent launch on Windows startup',
     startupDesc: 'Start minimized in the Windows 11 system tray on sign-in',
+    renderLookTitle: 'Shading style (Soft 3D Lit / Classic Flat)',
+    renderLookDesc: 'Switch built-in 2.5D pets between soft directional lighting and classic flat comic shading',
+    lookLit: 'Soft Lit',
+    lookFlat: 'Classic Flat',
+    outlineWidthTitle: 'Sticker outline thickness',
+    stripesTitle: 'Override cat tabby stripes',
+    stripesDesc: 'Toggle tabby stripes on shorthair cats (uses the stripe color swatch below)',
+    hotkeysCardTitle: 'Global Hotkeys, Per-Action Reactions & Profile Backup',
+    hotkeysCardSub: 'Customize toggle & 9 action shortcuts, mute individual automatic reactions, or export/import JSON profiles.',
+    toggleHotkeyTitle: 'Global Show / Pause shortcut',
+    toggleHotkeyDesc: 'Click Record and press your shortcut (2 modifiers recommended, default Ctrl+Alt+P)',
+    globalShortcutsTitle: 'Enable global action shortcuts',
+    globalShortcutsDesc: 'Trigger any pet animation from any app (blocks reserved combos like Ctrl+C/V/X/Z and Alt+F4)',
+    recordKeyBtn: 'Record',
+    recordingKeyPrompt: 'Press keys (Esc cancels)…',
+    clearKeyBtn: 'Clear',
+    conflictBadge: 'Conflict',
+    reactionEnabledCol: 'Auto react',
+    actionNames: {
+      move: 'Move / walk',
+      click: 'Click swat',
+      drag: 'Drag stretch',
+      scroll: 'Scroll roll',
+      shake: 'Hard shake',
+      purr: 'Gentle purr',
+      rest: 'Rest & sleep',
+      meow: 'Volume call',
+      busy: 'Busy spinner',
+    },
+    exportProfileBtn: 'Export JSON Profile',
+    importProfileBtn: 'Import JSON Profile',
+    profileExported: 'Exported settings profile (.json)',
+    profileImported: 'Settings profile imported ✓',
+    profileImportFailed: 'Invalid profile JSON file',
+    pointerSummaryPaw: 'Species paw print',
+    pointerSummaryFish: 'Dried fish pointer',
     playVoice: 'Play Voice',
     sayMeow: 'Say Hi!',
     resumePet: 'Resume Pet',
@@ -1077,7 +1243,7 @@ export function getLocalizedSpeciesDescription(
 
 export function getLocalizedClipLabel(
   clip: CatClipName,
-  family: 'cat' | 'dog' | 'hamster' | 'rabbit' = 'cat',
+  family: BuiltInAnimalFamily = 'cat',
   locale: Locale = currentLocale
 ): string {
   const dict = DICTIONARIES[locale];

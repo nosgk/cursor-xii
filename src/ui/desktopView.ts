@@ -1,11 +1,21 @@
-import type { CursorHintValue, PetConfig, PointerStyle, SpeciesId } from '../engine/types';
+import {
+  HOTKEY_ACTIONS,
+  type CursorHintValue,
+  type HotkeyActionId,
+  type PetConfig,
+  type PointerStyle,
+  type RenderLook,
+  type SpeciesId,
+} from '../engine/types';
 import {
   animalRegistry,
   getActiveCoatKey,
+  getAnimalNameForCoat,
   getAnimalScale,
   getClipPose,
   getCoatMeta,
   renderCoatAvatar,
+  syncActiveAnimal,
 } from '../engine/catRuntime';
 import type { AnimalPackParseReport } from '../engine/animalPack';
 import {
@@ -18,13 +28,26 @@ import {
   PointerFeedbackController,
 } from '../engine/pointerFeedback';
 import {
+  drawRichPointerMark,
+  isRichMarkStyle,
+  POINTER_INK_PRESETS,
+} from '../engine/pointerMarks';
+import {
   getLocale,
   getLocalizedSpeciesDescription,
   getLocalizedSpeciesLabel,
   onLocaleChange,
   t,
 } from '../i18n';
-import { isTauriEnv, type NativeRuntimeStatus } from './tauriBridge';
+import {
+  exportConfigProfileJson,
+  isReservedCombo,
+  isTauriEnv,
+  parseImportedProfileJson,
+  pushHotkeyRecording,
+  type HotkeyConflictReport,
+  type NativeRuntimeStatus,
+} from './tauriBridge';
 
 const TAU = Math.PI * 2;
 
@@ -44,6 +67,7 @@ export interface DesktopViewCallbacks {
   onExportAnimalZip: (id: string) => void;
   onDownloadTemplateZip: () => void;
   onRemoveAnimal: (id: string) => Promise<void>;
+  onImportProfileConfig?: (nextCfg: PetConfig) => void;
 }
 
 function escapeHtml(s: string): string {
@@ -60,10 +84,38 @@ function formatKb(bytes: number): string {
 }
 
 function resolvePointerStyle(cfg: PetConfig): PointerStyle {
-  if (cfg.pointerStyle === 'system' || cfg.pointerStyle === 'dot' || cfg.pointerStyle === 'laser') {
+  if (
+    cfg.pointerStyle === 'system' ||
+    cfg.pointerStyle === 'dot' ||
+    cfg.pointerStyle === 'laser' ||
+    cfg.pointerStyle === 'paw' ||
+    cfg.pointerStyle === 'fish'
+  ) {
     return cfg.pointerStyle;
   }
   return cfg.hideSystemCursor ? 'dot' : 'system';
+}
+
+function formatKeyboardCombo(ev: KeyboardEvent): string | null {
+  const code = ev.code;
+  if (
+    !/^(Key[A-Z]|Digit[0-9]|F(?:[1-9]|1[0-2])|Arrow(?:Up|Down|Left|Right)|Space|Enter|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash|Backquote)$/.test(
+      code
+    )
+  ) {
+    return null;
+  }
+  const mods: string[] = [];
+  if (ev.ctrlKey) mods.push('Ctrl');
+  if (ev.altKey) mods.push('Alt');
+  if (ev.shiftKey) mods.push('Shift');
+  if (ev.metaKey) mods.push('Meta');
+  const keyLabel = code.startsWith('Key')
+    ? code.slice(3)
+    : code.startsWith('Digit')
+      ? code.slice(5)
+      : code;
+  return [...mods, keyLabel].join('+');
 }
 
 export class DesktopView {
@@ -73,9 +125,15 @@ export class DesktopView {
   private built = false;
   private lastConfig: PetConfig | null = null;
   private statusMessage: { ok: boolean; text: string } | null = null;
+  private profileStatus: { ok: boolean; text: string } | null = null;
   private runtimeStatus: NativeRuntimeStatus | null = null;
+  private hotkeyConflicts: HotkeyConflictReport = { failedToggle: false, failedActions: [] };
 
-  // Live preview of configurable dot / red laser pointer, contextual feedback glyphs, and idle dot catch
+  // Active shortcut capture state ('toggle' or action id)
+  private recordingTarget: 'toggle' | HotkeyActionId | null = null;
+  private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
+
+  // Live preview state
   private previewMode: PreviewDemoMode = 'static';
   private previewPressed = false;
   private previewFeedback = new PointerFeedbackController();
@@ -109,6 +167,64 @@ export class DesktopView {
     if (this.built && this.lastConfig) {
       this.renderDom(this.lastConfig);
     }
+  }
+
+  setHotkeyConflicts(report: HotkeyConflictReport): void {
+    this.hotkeyConflicts = report;
+    if (this.built && this.lastConfig) {
+      this.renderDom(this.lastConfig);
+    }
+  }
+
+  private stopRecording(): void {
+    if (this.keydownHandler) {
+      window.removeEventListener('keydown', this.keydownHandler, true);
+      this.keydownHandler = null;
+    }
+    if (this.recordingTarget !== null) {
+      this.recordingTarget = null;
+      void pushHotkeyRecording(false);
+    }
+  }
+
+  private startRecording(target: 'toggle' | HotkeyActionId): void {
+    this.stopRecording();
+    this.recordingTarget = target;
+    void pushHotkeyRecording(true);
+    if (this.lastConfig) this.renderDom(this.lastConfig);
+
+    this.keydownHandler = (ev: KeyboardEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (ev.code === 'Escape') {
+        this.stopRecording();
+        if (this.lastConfig) this.renderDom(this.lastConfig);
+        return;
+      }
+      const combo = formatKeyboardCombo(ev);
+      if (!combo) return;
+      if (isReservedCombo(combo)) {
+        return;
+      }
+      const cfg = this.lastConfig;
+      const recTarget = this.recordingTarget;
+      this.stopRecording();
+      if (!cfg || !recTarget) return;
+
+      if (recTarget === 'toggle') {
+        // Require at least 1 modifier (or function key) for global toggle
+        const hasMod = combo.includes('+') || /^F([1-9]|1[0-2])$/.test(combo);
+        if (!hasMod) {
+          this.renderDom(cfg);
+          return;
+        }
+        this.callbacks.onConfigChange({ toggleHotkey: combo });
+      } else {
+        const nextActions = { ...cfg.actionHotkeys, [recTarget]: combo };
+        this.callbacks.onConfigChange({ actionHotkeys: nextActions });
+      }
+    };
+    window.addEventListener('keydown', this.keydownHandler, true);
   }
 
   private renderCustomPacksHtml(cfg: PetConfig): string {
@@ -189,7 +305,10 @@ export class DesktopView {
     const isRig3D = meta.kind === 'rig3d';
     const pointerStyle = resolvePointerStyle(cfg);
     const customPointer = pointerStyle !== 'system';
+    const isRichPointer = isRichMarkStyle(pointerStyle);
     const diameter = Math.min(8, Math.max(4, Math.round(cfg.dotDiameter || 6)));
+    const pointerScale = Math.min(1.5, Math.max(0.7, cfg.pointerScale || 1.0));
+    const outlineWidth = Math.min(6.2, Math.max(0, cfg.outlineWidth ?? 3.1));
     const opacity = Math.min(1, Math.max(0.25, cfg.opacity ?? 1));
     const idleSleepSec = Math.min(60, Math.max(1.5, cfg.idleSleepSec ?? 5));
     const pointerLabel =
@@ -197,10 +316,50 @@ export class DesktopView {
         ? d.pointerSummaryLaser(diameter)
         : pointerStyle === 'dot'
           ? d.pointerSummaryDot(diameter)
-          : d.pointerSummarySystem;
+          : pointerStyle === 'paw'
+            ? d.pointerSummaryPaw
+            : pointerStyle === 'fish'
+              ? d.pointerSummaryFish
+              : d.pointerSummarySystem;
     const isAdmin = Boolean(this.runtimeStatus?.elevated);
     const elevatedFg = Boolean(this.runtimeStatus?.elevatedForeground);
     const remoteSafe = Boolean(this.runtimeStatus?.remoteSession);
+
+    const renderInkSwatches = () =>
+      POINTER_INK_PRESETS.map((hex) => {
+        const active = (cfg.pointerColor ?? null) === hex;
+        if (hex === null) {
+          return `<button type="button" class="ink-dot auto ${active ? 'active' : ''}" data-pointer-color="" title="${escapeHtml(d.pointerColorAuto)}">A</button>`;
+        }
+        return `<button type="button" class="ink-dot ${active ? 'active' : ''}" data-pointer-color="${hex}" style="background:${hex}" title="${hex}" aria-label="${hex}"></button>`;
+      }).join('');
+
+    const renderActionRows = () =>
+      HOTKEY_ACTIONS.map((actId) => {
+        const enabled = !cfg.disabledActions.includes(actId);
+        const binding = cfg.actionHotkeys[actId] || '';
+        const isRec = this.recordingTarget === actId;
+        const hasConflict = this.hotkeyConflicts.failedActions.includes(actId);
+        return `
+          <div class="hotkey-row">
+            <div class="hotkey-name">
+              <strong>${escapeHtml(d.actionNames[actId])}</strong>
+              ${hasConflict ? `<span class="conflict-tag">${escapeHtml(d.conflictBadge)}</span>` : ''}
+            </div>
+            <div class="hotkey-controls">
+              <button type="button" class="switch switch-sm" role="switch" data-action-toggle="${actId}" aria-checked="${enabled}" title="${escapeHtml(d.reactionEnabledCol)}"></button>
+              <button type="button" class="pill-btn hotkey-cap-btn ${isRec ? 'active' : ''}" data-record-hotkey="${actId}">
+                ${escapeHtml(isRec ? d.recordingKeyPrompt : binding || d.recordKeyBtn)}
+              </button>
+              ${
+                binding
+                  ? `<button type="button" class="pill-btn hotkey-clear-btn" data-clear-hotkey="${actId}">${escapeHtml(d.clearKeyBtn)}</button>`
+                  : ''
+              }
+            </div>
+          </div>
+        `;
+      }).join('');
 
     this.root.innerHTML = `
       <header class="view-intro">
@@ -257,13 +416,31 @@ export class DesktopView {
                 <strong>${escapeHtml(d.pointerStyleTitle)}</strong>
                 <span>${escapeHtml(d.pointerStyleDesc)}</span>
               </div>
-              <div class="seg-group" role="radiogroup" aria-label="${escapeHtml(d.pointerStyleAria)}">
+              <div class="seg-group seg-wrap" role="radiogroup" aria-label="${escapeHtml(d.pointerStyleAria)}">
                 <button type="button" class="seg-btn ${pointerStyle === 'system' ? 'active' : ''}" data-pointer-style="system" aria-checked="${pointerStyle === 'system'}">${escapeHtml(d.pointerSystem)}</button>
                 <button type="button" class="seg-btn ${pointerStyle === 'dot' ? 'active' : ''}" data-pointer-style="dot" aria-checked="${pointerStyle === 'dot'}">${escapeHtml(d.pointerDot)}</button>
                 <button type="button" class="seg-btn ${pointerStyle === 'laser' ? 'active' : ''}" data-pointer-style="laser" aria-checked="${pointerStyle === 'laser'}">${escapeHtml(d.pointerLaser)}</button>
+                <button type="button" class="seg-btn ${pointerStyle === 'paw' ? 'active' : ''}" data-pointer-style="paw" aria-checked="${pointerStyle === 'paw'}">${escapeHtml(d.pointerPaw)}</button>
+                <button type="button" class="seg-btn ${pointerStyle === 'fish' ? 'active' : ''}" data-pointer-style="fish" aria-checked="${pointerStyle === 'fish'}">${escapeHtml(d.pointerFish)}</button>
               </div>
             </div>
 
+            ${
+              isRichPointer
+                ? `
+            <div class="setting-row">
+              <div class="setting-label">
+                <strong>${escapeHtml(d.pointerColorTitle)}</strong>
+                <span>${escapeHtml(d.pointerColorAuto)}</span>
+              </div>
+              <div class="ink-swatch-bar">${renderInkSwatches()}</div>
+            </div>
+            <div class="range-row">
+              <div class="range-head"><strong>${escapeHtml(d.pointerScaleTitle)}</strong><span id="val-ptr-scale">${pointerScale.toFixed(2)}x</span></div>
+              <input class="clean-range" type="range" id="rng-ptr-scale" min="0.7" max="1.5" step="0.05" value="${pointerScale}" />
+            </div>
+            `
+                : `
             <div class="setting-row ${!customPointer ? 'disabled' : ''}">
               <div class="setting-label">
                 <strong>${escapeHtml(d.dotSizeTitle)}</strong>
@@ -275,8 +452,15 @@ export class DesktopView {
                 <button type="button" class="seg-btn ${diameter >= 8 ? 'active' : ''}" data-dot-size="8" ${!customPointer ? 'disabled' : ''}>${escapeHtml(d.sizeLarge)}</button>
               </div>
             </div>
+            `
+            }
 
-            ${this.switchHtml('pointerFeedback', d.feedbackTitle, d.feedbackDesc, cfg.pointerFeedback, !customPointer)}
+            ${this.switchHtml('pounceCatchup', d.pounceCatchupTitle, d.pounceCatchupDesc, cfg.pounceCatchup !== false)}
+            ${this.switchHtml('panelCursorComposite', d.panelCompositeTitle, d.panelCompositeDesc, cfg.panelCursorComposite !== false)}
+            ${this.switchHtml('hideOnScreenshot', d.hideOnScreenshotTitle, d.hideOnScreenshotDesc, Boolean(cfg.hideOnScreenshot))}
+            ${this.switchHtml('keepOnTextCursor', d.keepOnTextTitle, d.keepOnTextDesc, Boolean(cfg.keepOnTextCursor))}
+            ${this.switchHtml('middleMenuEnabled', d.middleMenuTitle, d.middleMenuDesc, cfg.middleMenuEnabled !== false)}
+            ${this.switchHtml('pointerFeedback', d.feedbackTitle, d.feedbackDesc, cfg.pointerFeedback, !customPointer || isRichPointer)}
             ${this.switchHtml('hidePointerOnIdle', d.idleHideTitle, d.idleHideDesc, cfg.hidePointerOnIdle)}
             ${this.switchHtml('keepControlsClear', d.keepClearTitle, d.keepClearDesc, cfg.keepControlsClear)}
             ${this.switchHtml('lowPowerMode', d.lowPowerTitle, d.lowPowerDesc, Boolean(cfg.lowPowerMode))}
@@ -315,7 +499,55 @@ export class DesktopView {
         </div>
       </section>
 
-      <section class="desk-card stagger-card" style="--stagger: 2" id="custom-animal-card">
+      <section class="desk-card stagger-card" style="--stagger: 2" id="hotkeys-profile-card">
+        <div class="desk-card-head">
+          <div>
+            <h3>${escapeHtml(d.hotkeysCardTitle)}</h3>
+            <p class="desk-sub">${escapeHtml(d.hotkeysCardSub)}</p>
+          </div>
+          <div class="desk-actions">
+            <button type="button" class="pill-btn" id="btn-export-profile">${escapeHtml(d.exportProfileBtn)}</button>
+            <button type="button" class="pill-btn" id="btn-import-profile">${escapeHtml(d.importProfileBtn)}</button>
+            <input type="file" id="inp-profile-json" accept=".json,application/json" style="display:none" />
+          </div>
+        </div>
+
+        ${
+          this.profileStatus
+            ? `<div class="pack-status ${this.profileStatus.ok ? 'ok' : 'err'}">${escapeHtml(this.profileStatus.text)}</div>`
+            : ''
+        }
+
+        <div class="setting-list">
+          <div class="setting-row">
+            <div class="setting-label">
+              <strong>
+                ${escapeHtml(d.toggleHotkeyTitle)}
+                ${this.hotkeyConflicts.failedToggle ? `<span class="conflict-tag">${escapeHtml(d.conflictBadge)}</span>` : ''}
+              </strong>
+              <span>${escapeHtml(d.toggleHotkeyDesc)}</span>
+            </div>
+            <div class="hotkey-controls">
+              <button type="button" class="pill-btn hotkey-cap-btn ${this.recordingTarget === 'toggle' ? 'active' : ''}" data-record-hotkey="toggle">
+                ${escapeHtml(this.recordingTarget === 'toggle' ? d.recordingKeyPrompt : cfg.toggleHotkey || d.recordKeyBtn)}
+              </button>
+              ${
+                cfg.toggleHotkey
+                  ? `<button type="button" class="pill-btn hotkey-clear-btn" data-clear-hotkey="toggle">${escapeHtml(d.clearKeyBtn)}</button>`
+                  : ''
+              }
+            </div>
+          </div>
+
+          ${this.switchHtml('globalShortcutsEnabled', d.globalShortcutsTitle, d.globalShortcutsDesc, cfg.globalShortcutsEnabled !== false)}
+        </div>
+
+        <div class="hotkey-grid">
+          ${renderActionRows()}
+        </div>
+      </section>
+
+      <section class="desk-card stagger-card" style="--stagger: 3" id="custom-animal-card">
         <div class="desk-card-head">
           <div>
             <h3>${escapeHtml(d.packsTitle)}</h3>
@@ -353,7 +585,7 @@ export class DesktopView {
       </section>
 
       <section class="desk-grid-2">
-        <div class="desk-card stagger-card" style="--stagger: 3">
+        <div class="desk-card stagger-card" style="--stagger: 4">
           <h3>${escapeHtml(d.physicsTitle)}</h3>
           <div class="setting-list">
             <div class="range-row">
@@ -388,7 +620,7 @@ export class DesktopView {
           </div>
         </div>
 
-        <div class="desk-card stagger-card" style="--stagger: 4">
+        <div class="desk-card stagger-card" style="--stagger: 5">
           <div class="desk-card-head">
             <div>
               <h3>${escapeHtml(d.paletteTitle)}</h3>
@@ -398,12 +630,29 @@ export class DesktopView {
           </div>
 
           <div class="setting-list">
+            <div class="setting-row">
+              <div class="setting-label">
+                <strong>${escapeHtml(d.renderLookTitle)}</strong>
+                <span>${escapeHtml(d.renderLookDesc)}</span>
+              </div>
+              <div class="seg-group" role="radiogroup">
+                <button type="button" class="seg-btn ${cfg.renderLook !== 'flat' ? 'active' : ''}" data-render-look="lit">${escapeHtml(d.lookLit)}</button>
+                <button type="button" class="seg-btn ${cfg.renderLook === 'flat' ? 'active' : ''}" data-render-look="flat">${escapeHtml(d.lookFlat)}</button>
+              </div>
+            </div>
+
+            <div class="range-row">
+              <div class="range-head"><strong>${escapeHtml(d.outlineWidthTitle)}</strong><span id="val-outline">${outlineWidth.toFixed(1)} px</span></div>
+              <input class="clean-range" type="range" id="rng-outline" min="0" max="6.2" step="0.1" value="${outlineWidth}" />
+            </div>
+
+            ${this.switchHtml('stripesOverride', d.stripesTitle, d.stripesDesc, cfg.stripesEnabled === true)}
             ${this.switchHtml('customColorsEnabled', d.enableCustomTitle, d.enableCustomDesc, cfg.customColors.enabled)}
           </div>
 
           <div class="color-swatches">
             <label class="color-item"><span>${escapeHtml(d.furColor)}</span><input type="color" id="col-primary" value="${cfg.customColors.primary}" /></label>
-            <label class="color-item"><span>${escapeHtml(d.tabbyStripes)}</span><input type="color" id="col-secondary" value="${cfg.customColors.secondary}" /></label>
+            <label class="color-item"><span>${escapeHtml(d.tabbyStripes)}</span><input type="color" id="col-secondary" value="${cfg.stripeColor || cfg.customColors.secondary}" /></label>
             <label class="color-item"><span>${escapeHtml(d.eyeColor)}</span><input type="color" id="col-eye" value="${cfg.customColors.eye}" /></label>
             <label class="color-item"><span>${escapeHtml(d.mouthAccent)}</span><input type="color" id="col-accent" value="${cfg.customColors.accent}" /></label>
           </div>
@@ -463,6 +712,8 @@ export class DesktopView {
         const next = btn.getAttribute('aria-checked') !== 'true';
         if (key === 'customColorsEnabled') {
           this.callbacks.onCustomColorChange({ enabled: next });
+        } else if (key === 'stripesOverride') {
+          this.callbacks.onConfigChange({ stripesEnabled: next });
         } else if (key === 'paused') {
           this.callbacks.onTogglePause();
         } else {
@@ -474,11 +725,33 @@ export class DesktopView {
     this.root.querySelectorAll<HTMLButtonElement>('[data-pointer-style]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const style = btn.dataset.pointerStyle as PointerStyle;
-        if (style === 'system' || style === 'dot' || style === 'laser') {
+        if (
+          style === 'system' ||
+          style === 'dot' ||
+          style === 'laser' ||
+          style === 'paw' ||
+          style === 'fish'
+        ) {
           this.callbacks.onConfigChange({
             pointerStyle: style,
             hideSystemCursor: style !== 'system',
           });
+        }
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-pointer-color]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.pointerColor || null;
+        this.callbacks.onConfigChange({ pointerColor: val });
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-render-look]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const look = btn.dataset.renderLook as RenderLook;
+        if (look === 'lit' || look === 'flat') {
+          this.callbacks.onConfigChange({ renderLook: look });
         }
       });
     });
@@ -491,6 +764,84 @@ export class DesktopView {
           this.callbacks.onConfigChange({ dotDiameter: size });
         }
       });
+    });
+
+    // Hotkey capture & clear buttons
+    this.root.querySelectorAll<HTMLButtonElement>('[data-record-hotkey]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.recordHotkey as 'toggle' | HotkeyActionId;
+        if (this.recordingTarget === target) {
+          this.stopRecording();
+          if (this.lastConfig) this.renderDom(this.lastConfig);
+        } else {
+          this.startRecording(target);
+        }
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-clear-hotkey]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.clearHotkey as 'toggle' | HotkeyActionId;
+        const cfg = this.lastConfig;
+        if (!cfg) return;
+        if (target === 'toggle') {
+          this.callbacks.onConfigChange({ toggleHotkey: '' });
+        } else {
+          const next = { ...cfg.actionHotkeys };
+          delete next[target];
+          this.callbacks.onConfigChange({ actionHotkeys: next });
+        }
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const actId = btn.dataset.actionToggle as HotkeyActionId;
+        const cfg = this.lastConfig;
+        if (!cfg) return;
+        const enabledNow = btn.getAttribute('aria-checked') === 'true';
+        const nextDisabled = enabledNow
+          ? [...new Set([...cfg.disabledActions, actId])]
+          : cfg.disabledActions.filter((x) => x !== actId);
+        this.callbacks.onConfigChange({ disabledActions: nextDisabled });
+      });
+    });
+
+    // Profile JSON Export / Import (P2-3)
+    this.root.querySelector('#btn-export-profile')?.addEventListener('click', () => {
+      if (!this.lastConfig) return;
+      const json = exportConfigProfileJson(this.lastConfig);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'cursor-xii-profile.json';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      this.profileStatus = { ok: true, text: t().desktop.profileExported };
+      this.renderDom(this.lastConfig);
+    });
+
+    const profileInput = this.root.querySelector<HTMLInputElement>('#inp-profile-json');
+    this.root.querySelector('#btn-import-profile')?.addEventListener('click', () => {
+      profileInput?.click();
+    });
+    profileInput?.addEventListener('change', async () => {
+      const f = profileInput.files?.[0];
+      profileInput.value = '';
+      if (!f) return;
+      const parsed = parseImportedProfileJson(await f.text());
+      if (!parsed.ok) {
+        this.profileStatus = { ok: false, text: t().desktop.profileImportFailed };
+        if (this.lastConfig) this.renderDom(this.lastConfig);
+        return;
+      }
+      this.profileStatus = { ok: true, text: t().desktop.profileImported };
+      if (this.callbacks.onImportProfileConfig) {
+        this.callbacks.onImportProfileConfig(parsed.config);
+      } else {
+        this.callbacks.onConfigChange(parsed.config);
+      }
     });
 
     this.root.querySelector('#btn-relaunch-admin')?.addEventListener('click', () => {
@@ -532,6 +883,12 @@ export class DesktopView {
     bindRange('#rng-scale', '#val-scale', (v) => `${v.toFixed(2)}x`, (v) =>
       this.callbacks.onConfigChange({ scale: v })
     );
+    bindRange('#rng-ptr-scale', '#val-ptr-scale', (v) => `${v.toFixed(2)}x`, (v) =>
+      this.callbacks.onConfigChange({ pointerScale: v })
+    );
+    bindRange('#rng-outline', '#val-outline', (v) => `${v.toFixed(1)} px`, (v) =>
+      this.callbacks.onConfigChange({ outlineWidth: v })
+    );
     bindRange('#rng-opacity', '#val-opacity', (v) => `${Math.round(v * 100)}%`, (v) =>
       this.callbacks.onConfigChange({ opacity: v })
     );
@@ -551,6 +908,9 @@ export class DesktopView {
     const bindColor = (id: string, field: keyof Omit<PetConfig['customColors'], 'enabled'>) => {
       const inp = this.root.querySelector<HTMLInputElement>(id);
       inp?.addEventListener('input', () => {
+        if (field === 'secondary') {
+          this.callbacks.onConfigChange({ stripeColor: inp.value });
+        }
         this.callbacks.onCustomColorChange({ enabled: true, [field]: inp.value });
       });
     };
@@ -561,6 +921,12 @@ export class DesktopView {
     bindColor('#col-accent', 'accent');
 
     this.root.querySelector('#btn-reset-colors')?.addEventListener('click', () => {
+      this.callbacks.onConfigChange({
+        renderLook: 'lit',
+        outlineWidth: 3.1,
+        stripesEnabled: null,
+        stripeColor: null,
+      });
       this.callbacks.onCustomColorChange({
         enabled: false,
         primary: '#ee8e35',
@@ -641,14 +1007,14 @@ export class DesktopView {
     this.renderDom(cfg);
   }
 
-  private getDemoHint(t: number): CursorHintValue {
+  private getDemoHint(tSec: number): CursorHintValue {
     switch (this.previewMode) {
       case 'link':
         return CursorHint.Link;
       case 'text':
         return CursorHint.Text;
       case 'zoom':
-        return Math.floor(t / 1.4) % 2 === 0 ? CursorHint.ZoomIn : CursorHint.ZoomOut;
+        return Math.floor(tSec / 1.4) % 2 === 0 ? CursorHint.ZoomIn : CursorHint.ZoomOut;
       case 'resize': {
         const seq: CursorHintValue[] = [
           CursorHint.Horizontal,
@@ -656,7 +1022,7 @@ export class DesktopView {
           CursorHint.Vertical,
           CursorHint.Ascending,
         ];
-        return seq[Math.floor(t / 1.1) % seq.length];
+        return seq[Math.floor(tSec / 1.1) % seq.length];
       }
       case 'extras': {
         const seq: CursorHintValue[] = [
@@ -664,7 +1030,7 @@ export class DesktopView {
           CursorHint.Crosshair,
           CursorHint.Forbidden,
         ];
-        return seq[Math.floor(t / 1.2) % seq.length];
+        return seq[Math.floor(tSec / 1.2) % seq.length];
       }
       default:
         return CursorHint.Plain;
@@ -679,7 +1045,8 @@ export class DesktopView {
     const ctx = cv.getContext('2d');
     if (!ctx) return;
 
-    // 2x HiDPI backing store (520x420 -> 260x210 CSS px)
+    syncActiveAnimal(cfg.species, cfg.customColors, cfg);
+
     const W = cv.width * 0.5;
     const H = cv.height * 0.5;
     ctx.setTransform(2, 0, 0, 2, 0, 0);
@@ -688,7 +1055,6 @@ export class DesktopView {
     const cx = W * 0.5;
     const cy = H * 0.72;
 
-    // Warm amber mat
     ctx.save();
     ctx.fillStyle = '#e9b53a';
     ctx.beginPath();
@@ -705,21 +1071,20 @@ export class DesktopView {
     const glyphStyle = pointerStyle === 'laser' ? 'laser' : 'dot';
 
     if (this.previewMode === 'catch') {
-      // Loop a complete 5.2s cycle: sit -> 1s idle dot pin/scoop -> sleep -> gentle nudge peek!
       const cycleSec = 5.2;
       this.catchClock += dt;
       if (this.catchClock >= cycleSec) {
         this.catchClock = 0;
         this.catchReset = true;
       }
-      const t = this.catchClock;
+      const tCur = this.catchClock;
       const dotX = cx - 22;
       const dotY = cy - 16;
-      const wake = t >= 4.1;
-      const wakeShift = wake ? Math.min(18, (t - 4.1) * 28) : 0;
+      const wake = tCur >= 4.1;
+      const wakeShift = wake ? Math.min(18, (tCur - 4.1) * 28) : 0;
       const px = dotX - wakeShift;
       const py = dotY;
-      const idleAge = t >= 1.0 && !wake ? t - 1.0 : -1;
+      const idleAge = tCur >= 1.0 && !wake ? tCur - 1.0 : -1;
 
       this.catchChoreo.paint(ctx, {
         screenX: 5000 + (px - dotX),
@@ -742,7 +1107,8 @@ export class DesktopView {
         idleAge,
         diameter,
         opacity,
-        nowMs: 10000 + t * 1000,
+        nowMs: 10000 + tCur * 1000,
+        appearance: cfg,
       });
       this.catchReset = false;
 
@@ -754,7 +1120,6 @@ export class DesktopView {
       return;
     }
 
-    // Standard preview: pet (with opacity) + pointer spacing & live dot/laser/glyph feedback
     const pointerX = cx - 24 * scale - gap * 0.5;
     const pointerY = cy + 6 * scale;
     const petX = pointerX + gap + 28 * scale;
@@ -777,7 +1142,18 @@ export class DesktopView {
     });
     ctx.restore();
 
-    if (pointerStyle !== 'system' || this.previewMode !== 'static') {
+    if (isRichMarkStyle(pointerStyle) && this.previewMode === 'static') {
+      const baseSize = Math.max(18, 24 * Math.sqrt(Math.min(1.5, Math.max(0.6, cfg.scale))));
+      drawRichPointerMark(ctx, pointerStyle, {
+        x: pointerX,
+        y: pointerY,
+        size: baseSize * Math.min(1.5, Math.max(0.7, cfg.pointerScale || 1)),
+        press: this.previewPressed ? 1 : 0,
+        animal: getAnimalNameForCoat(coatKey),
+        coatKey,
+        color: cfg.pointerColor,
+      });
+    } else if (pointerStyle !== 'system' || this.previewMode !== 'static') {
       const hint = cfg.pointerFeedback ? this.getDemoHint(this.previewTime) : CursorHint.Plain;
       this.previewFeedback.sample(
         this.previewTime,

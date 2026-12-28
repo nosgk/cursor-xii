@@ -1,10 +1,22 @@
+//! Zero-blocking high-refresh-rate global low-level mouse hook (`WH_MOUSE_LL`).
+//!
+//! Architecture for buttery high-FPS desktop rendering (120Hz/144Hz/240Hz):
+//! - Inside `low_level_mouse_proc`, `WM_MOUSEMOVE` NEVER performs JSON serialization or Tauri IPC;
+//!   it only stores the latest `(x, y)` into an atomic slot (< 1 microsecond!), guaranteeing Windows
+//!   never stalls or unhooks the low-level mouse hook.
+//! - A dedicated coalescing emitter thread drains pointer moves up to ~240Hz (every 4ms) when moving
+//!   and sleeps cleanly (0% CPU) when the mouse is still.
+//! - Clicks & wheel events are dispatched immediately through a bounded channel.
+//! - Middle-button hold state is forwarded to `quick_menu` for the 1000ms native quick menu.
+
 #[cfg(windows)]
 mod imp {
     use crate::events::GlobalInputEvent;
+    use crate::win32::quick_menu;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::sync::OnceLock;
+    use std::sync::{mpsc, Condvar, Mutex, OnceLock};
     use std::thread;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::Duration;
     use tauri::{AppHandle, Emitter};
     use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -15,15 +27,34 @@ mod imp {
         WM_RBUTTONDOWN, WM_RBUTTONUP,
     };
 
-    static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
-    static LAST_MOVE_MS: AtomicU64 = AtomicU64::new(0);
     static RUNNING: AtomicBool = AtomicBool::new(false);
+    static MOVE_DIRTY: AtomicBool = AtomicBool::new(false);
+    static LATEST_POS: AtomicU64 = AtomicU64::new(0);
+    static DISCRETE_TX: OnceLock<mpsc::SyncSender<GlobalInputEvent>> = OnceLock::new();
+    static WAKE_PAIR: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
 
-    fn now_ms() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
+    #[inline]
+    fn pack_xy(x: i32, y: i32) -> u64 {
+        ((x as u32 as u64) << 32) | (y as u32 as u64)
+    }
+
+    #[inline]
+    fn unpack_xy(packed: u64) -> (f64, f64) {
+        let x = ((packed >> 32) as u32) as i32;
+        let y = (packed as u32) as i32;
+        (x as f64, y as f64)
+    }
+
+    #[inline]
+    fn wake_emitter() {
+        if let Some((lock, cvar)) = WAKE_PAIR.get() {
+            if let Ok(mut pending) = lock.try_lock() {
+                *pending = true;
+                cvar.notify_one();
+            } else {
+                cvar.notify_one();
+            }
+        }
     }
 
     unsafe extern "system" fn low_level_mouse_proc(
@@ -33,45 +64,55 @@ mod imp {
     ) -> LRESULT {
         if code >= 0 {
             let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
-            let x = info.pt.x as f64;
-            let y = info.pt.y as f64;
+            let ix = info.pt.x;
+            let iy = info.pt.y;
+            let x = ix as f64;
+            let y = iy as f64;
             let msg = wparam.0 as u32;
 
-            let event = match msg {
+            match msg {
                 WM_MOUSEMOVE => {
-                    let t = now_ms();
-                    let prev = LAST_MOVE_MS.load(Ordering::Relaxed);
-                    // ~125Hz smooth throttling so WebView IPC remains ultra-light
-                    if t.saturating_sub(prev) >= 8 {
-                        LAST_MOVE_MS.store(t, Ordering::Relaxed);
-                        Some(GlobalInputEvent::simple("move", x, y))
-                    } else {
-                        None
+                    LATEST_POS.store(pack_xy(ix, iy), Ordering::Release);
+                    if !MOVE_DIRTY.swap(true, Ordering::AcqRel) {
+                        wake_emitter();
+                    }
+                    quick_menu::on_middle_move(ix, iy);
+                }
+                WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN
+                | WM_MBUTTONUP | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                    let ev = match msg {
+                        WM_LBUTTONDOWN => GlobalInputEvent::simple("left_down", x, y),
+                        WM_LBUTTONUP => GlobalInputEvent::simple("left_up", x, y),
+                        WM_RBUTTONDOWN => GlobalInputEvent::simple("right_down", x, y),
+                        WM_RBUTTONUP => GlobalInputEvent::simple("right_up", x, y),
+                        WM_MBUTTONDOWN => {
+                            quick_menu::on_middle_down(ix, iy);
+                            GlobalInputEvent::simple("middle_down", x, y)
+                        }
+                        WM_MBUTTONUP => {
+                            quick_menu::on_middle_up();
+                            GlobalInputEvent::simple("middle_up", x, y)
+                        }
+                        WM_MOUSEWHEEL => {
+                            let delta = ((info.mouseData >> 16) & 0xffff) as i16 as i32;
+                            let mut ev = GlobalInputEvent::simple("wheel", x, y);
+                            ev.delta = Some(delta);
+                            ev
+                        }
+                        WM_MOUSEHWHEEL => {
+                            let delta_x = ((info.mouseData >> 16) & 0xffff) as i16 as i32;
+                            let mut ev = GlobalInputEvent::simple("wheel", x, y);
+                            ev.delta_x = Some(delta_x);
+                            ev
+                        }
+                        _ => unreachable!(),
+                    };
+                    if let Some(tx) = DISCRETE_TX.get() {
+                        let _ = tx.try_send(ev);
+                        wake_emitter();
                     }
                 }
-                WM_LBUTTONDOWN => Some(GlobalInputEvent::simple("left_down", x, y)),
-                WM_LBUTTONUP => Some(GlobalInputEvent::simple("left_up", x, y)),
-                WM_RBUTTONDOWN => Some(GlobalInputEvent::simple("right_down", x, y)),
-                WM_RBUTTONUP => Some(GlobalInputEvent::simple("right_up", x, y)),
-                WM_MBUTTONDOWN => Some(GlobalInputEvent::simple("middle_down", x, y)),
-                WM_MBUTTONUP => Some(GlobalInputEvent::simple("middle_up", x, y)),
-                WM_MOUSEWHEEL => {
-                    let delta = ((info.mouseData >> 16) & 0xffff) as i16 as i32;
-                    let mut ev = GlobalInputEvent::simple("wheel", x, y);
-                    ev.delta = Some(delta);
-                    Some(ev)
-                }
-                WM_MOUSEHWHEEL => {
-                    let delta_x = ((info.mouseData >> 16) & 0xffff) as i16 as i32;
-                    let mut ev = GlobalInputEvent::simple("wheel", x, y);
-                    ev.delta_x = Some(delta_x);
-                    Some(ev)
-                }
-                _ => None,
-            };
-
-            if let (Some(ev), Some(app)) = (event, APP_HANDLE.get()) {
-                let _ = app.emit_to("overlay", "pet://input", ev);
+                _ => {}
             }
         }
         CallNextHookEx(HHOOK::default(), code, wparam, lparam)
@@ -81,8 +122,53 @@ mod imp {
         if RUNNING.swap(true, Ordering::SeqCst) {
             return;
         }
-        let _ = APP_HANDLE.set(app);
 
+        let (tx, rx) = mpsc::sync_channel::<GlobalInputEvent>(256);
+        let _ = DISCRETE_TX.set(tx);
+        let pair = WAKE_PAIR.get_or_init(|| (Mutex::new(false), Condvar::new()));
+
+        // Dedicated high-refresh coalescing emitter thread (~240Hz cap while moving, 0% CPU while still)
+        let emit_app = app.clone();
+        thread::Builder::new()
+            .name("win32-mouse-emitter".into())
+            .spawn(move || {
+                while RUNNING.load(Ordering::Relaxed) {
+                    let mut did_work = false;
+
+                    // Drain all immediate click/wheel events first
+                    while let Ok(ev) = rx.try_recv() {
+                        let _ = emit_app.emit_to("overlay", "pet://input", ev);
+                        did_work = true;
+                    }
+
+                    // Coalesce all mouse moves since last tick into one ultra-fresh move event
+                    if MOVE_DIRTY.swap(false, Ordering::AcqRel) {
+                        let (x, y) = unpack_xy(LATEST_POS.load(Ordering::Acquire));
+                        let _ = emit_app.emit_to(
+                            "overlay",
+                            "pet://input",
+                            GlobalInputEvent::simple("move", x, y),
+                        );
+                        did_work = true;
+                    }
+
+                    if did_work {
+                        // ~4ms pacing = up to 240Hz smooth cursor sync without flooding WebView2 IPC
+                        thread::sleep(Duration::from_millis(4));
+                    } else {
+                        let (lock, cvar) = pair;
+                        let mut pending = lock.lock().unwrap();
+                        if !*pending && !MOVE_DIRTY.load(Ordering::Acquire) {
+                            let _ = cvar.wait_timeout(pending, Duration::from_millis(25));
+                        } else {
+                            *pending = false;
+                        }
+                    }
+                }
+            })
+            .ok();
+
+        // Low-level Windows mouse hook pump thread
         thread::Builder::new()
             .name("win32-mouse-hook".into())
             .spawn(|| unsafe {
@@ -113,6 +199,7 @@ mod imp {
 
     pub fn stop() {
         RUNNING.store(false, Ordering::SeqCst);
+        wake_emitter();
     }
 }
 

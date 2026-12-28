@@ -1,14 +1,38 @@
-import { DEFAULT_PET_CONFIG, type GlobalInputEvent, type PetConfig } from '../engine/types';
+import {
+  DEFAULT_PET_CONFIG,
+  HOTKEY_ACTIONS,
+  type GlobalInputEvent,
+  type HotkeyActionId,
+  type PetConfig,
+  type PointerStyle,
+} from '../engine/types';
 import { normalizeSpeciesId } from '../engine/catRuntime';
 import type { NativeAnimalBridge, StoredAnimalRecord } from '../engine/animalStore';
 
 const STORAGE_KEY = 'cursor-xii:config:v1';
+const VALID_POINTER_STYLES: ReadonlySet<PointerStyle> = new Set([
+  'system',
+  'dot',
+  'laser',
+  'paw',
+  'fish',
+]);
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+const VALID_ACTION_SET: ReadonlySet<string> = new Set(HOTKEY_ACTIONS);
 
 export function isTauriEnv(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-function normalizeConfig(parsed: Partial<PetConfig>): PetConfig {
+function cleanHex(v: unknown): string | null {
+  return typeof v === 'string' && HEX_RE.test(v.trim()) ? v.trim() : null;
+}
+
+export function isReservedCombo(combo: string): boolean {
+  return /^(?:(?:Ctrl|Control|Meta|Win)\+(?:Key)?[ACVXZQW]|Alt\+F4)$/i.test(combo.trim());
+}
+
+export function normalizeConfig(parsed: Partial<PetConfig>): PetConfig {
   const rawDiameter =
     typeof parsed.dotDiameter === 'number' && Number.isFinite(parsed.dotDiameter)
       ? Math.round(parsed.dotDiameter)
@@ -24,12 +48,23 @@ function normalizeConfig(parsed: Partial<PetConfig>): PetConfig {
       ? parsed.idleSleepSec
       : DEFAULT_PET_CONFIG.idleSleepSec;
   const idleSleepSec = Math.min(60, Math.max(1.5, rawSleep));
+  const outlineWidth =
+    typeof parsed.outlineWidth === 'number' && Number.isFinite(parsed.outlineWidth)
+      ? Math.min(6.2, Math.max(0, parsed.outlineWidth))
+      : DEFAULT_PET_CONFIG.outlineWidth;
+  const pointerScale =
+    typeof parsed.pointerScale === 'number' && Number.isFinite(parsed.pointerScale)
+      ? Math.min(1.5, Math.max(0.7, parsed.pointerScale))
+      : DEFAULT_PET_CONFIG.pointerScale;
 
-  // Keep pointerStyle and legacy hideSystemCursor cleanly synchronized
-  let pointerStyle = parsed.pointerStyle;
-  if (pointerStyle !== 'system' && pointerStyle !== 'dot' && pointerStyle !== 'laser') {
-    pointerStyle = parsed.hideSystemCursor ? 'dot' : 'system';
-  }
+  let pointerStyle: PointerStyle =
+    typeof parsed.pointerStyle === 'string' &&
+    VALID_POINTER_STYLES.has(parsed.pointerStyle as PointerStyle)
+      ? (parsed.pointerStyle as PointerStyle)
+      : parsed.hideSystemCursor
+        ? 'dot'
+        : 'system';
+
   const hideSystemCursor =
     typeof parsed.hideSystemCursor === 'boolean'
       ? parsed.pointerStyle
@@ -39,6 +74,43 @@ function normalizeConfig(parsed: Partial<PetConfig>): PetConfig {
   if (!parsed.pointerStyle && hideSystemCursor && pointerStyle === 'system') {
     pointerStyle = 'dot';
   }
+
+  const rawActions = parsed.actionHotkeys;
+  const actionHotkeys: Partial<Record<HotkeyActionId, string>> = {};
+  if (rawActions && typeof rawActions === 'object') {
+    const seen = new Set<string>();
+    for (const id of HOTKEY_ACTIONS) {
+      const val = rawActions[id];
+      if (
+        typeof val === 'string' &&
+        val.trim().length > 0 &&
+        val.trim().length <= 48 &&
+        !isReservedCombo(val) &&
+        !seen.has(val.trim())
+      ) {
+        actionHotkeys[id] = val.trim();
+        seen.add(val.trim());
+      }
+    }
+  }
+
+  const disabledActions: HotkeyActionId[] = [];
+  if (Array.isArray(parsed.disabledActions)) {
+    for (const item of parsed.disabledActions) {
+      if (
+        typeof item === 'string' &&
+        VALID_ACTION_SET.has(item) &&
+        !disabledActions.includes(item as HotkeyActionId)
+      ) {
+        disabledActions.push(item as HotkeyActionId);
+      }
+    }
+  }
+
+  const toggleHotkey =
+    typeof parsed.toggleHotkey === 'string'
+      ? parsed.toggleHotkey.trim().slice(0, 48)
+      : DEFAULT_PET_CONFIG.toggleHotkey;
 
   return {
     ...DEFAULT_PET_CONFIG,
@@ -50,7 +122,7 @@ function normalizeConfig(parsed: Partial<PetConfig>): PetConfig {
     hideSystemCursor,
     pointerGap:
       typeof parsed.pointerGap === 'number' && Number.isFinite(parsed.pointerGap)
-        ? parsed.pointerGap
+        ? Math.min(60, Math.max(0, parsed.pointerGap))
         : DEFAULT_PET_CONFIG.pointerGap,
     dotDiameter,
     pointerFeedback:
@@ -81,11 +153,76 @@ function normalizeConfig(parsed: Partial<PetConfig>): PetConfig {
       typeof parsed.speechlessReaction === 'boolean'
         ? parsed.speechlessReaction
         : DEFAULT_PET_CONFIG.speechlessReaction,
+    hideOnScreenshot:
+      typeof parsed.hideOnScreenshot === 'boolean'
+        ? parsed.hideOnScreenshot
+        : DEFAULT_PET_CONFIG.hideOnScreenshot,
+    panelCursorComposite:
+      typeof parsed.panelCursorComposite === 'boolean'
+        ? parsed.panelCursorComposite
+        : DEFAULT_PET_CONFIG.panelCursorComposite,
+    renderLook: parsed.renderLook === 'flat' ? 'flat' : 'lit',
+    outlineWidth,
+    stripesEnabled:
+      typeof parsed.stripesEnabled === 'boolean' ? parsed.stripesEnabled : null,
+    stripeColor: cleanHex(parsed.stripeColor),
+    pointerColor: cleanHex(parsed.pointerColor),
+    pointerScale,
+    keepOnTextCursor:
+      typeof parsed.keepOnTextCursor === 'boolean'
+        ? parsed.keepOnTextCursor
+        : DEFAULT_PET_CONFIG.keepOnTextCursor,
+    pounceCatchup:
+      typeof parsed.pounceCatchup === 'boolean'
+        ? parsed.pounceCatchup
+        : DEFAULT_PET_CONFIG.pounceCatchup,
+    toggleHotkey,
+    globalShortcutsEnabled:
+      typeof parsed.globalShortcutsEnabled === 'boolean'
+        ? parsed.globalShortcutsEnabled
+        : DEFAULT_PET_CONFIG.globalShortcutsEnabled,
+    actionHotkeys,
+    disabledActions,
+    middleMenuEnabled:
+      typeof parsed.middleMenuEnabled === 'boolean'
+        ? parsed.middleMenuEnabled
+        : DEFAULT_PET_CONFIG.middleMenuEnabled,
     customColors: {
       ...DEFAULT_PET_CONFIG.customColors,
       ...(parsed.customColors ?? {}),
     },
   };
+}
+
+/** Exports the active configuration as a clean portable JSON profile (P2-3). */
+export function exportConfigProfileJson(cfg: PetConfig): string {
+  return JSON.stringify(
+    {
+      format: 'cursor-xii-profile',
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      settings: normalizeConfig(cfg),
+    },
+    null,
+    2
+  );
+}
+
+/** Validates and normalizes an imported JSON settings profile (P2-3). */
+export function parseImportedProfileJson(raw: string): { ok: true; config: PetConfig } | { ok: false; error: string } {
+  try {
+    const parsed = JSON.parse(raw) as { settings?: Partial<PetConfig> } & Partial<PetConfig>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: 'Invalid JSON profile' };
+    }
+    const settings =
+      parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)
+        ? parsed.settings
+        : parsed;
+    return { ok: true, config: normalizeConfig(settings) };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Failed to parse JSON' };
+  }
 }
 
 export function loadLocalConfig(): PetConfig {
@@ -159,6 +296,63 @@ export async function pushOverlayStatus(status: 'active' | 'sleeping' | 'paused'
   }
 }
 
+export async function pushPanelPetBitmap(rgba: Uint8Array, sizePct: number): Promise<void> {
+  if (!isTauriEnv()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('set_panel_pet_bitmap', {
+      rgba: Array.from(rgba),
+      sizePct: Math.min(180, Math.max(40, Math.round(sizePct))),
+    });
+  } catch {
+    // Ignore if unavailable
+  }
+}
+
+export interface HotkeyConflictReport {
+  failedToggle: boolean;
+  failedActions: string[];
+}
+
+export async function pushHotkeyRecording(recording: boolean): Promise<void> {
+  if (!isTauriEnv()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('set_hotkey_recording', { recording });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function fetchHotkeyConflicts(): Promise<HotkeyConflictReport> {
+  if (!isTauriEnv()) return { failedToggle: false, failedActions: [] };
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<HotkeyConflictReport>('get_hotkey_conflicts');
+  } catch {
+    return { failedToggle: false, failedActions: [] };
+  }
+}
+
+export interface QuickMenuStatePayload {
+  language: string;
+  enabled: boolean;
+  activeSpecies: string;
+  currentAction: string | null;
+  middleMenuEnabled: boolean;
+  pets: Array<{ id: string; label: string }>;
+}
+
+export async function pushQuickMenuState(menuState: QuickMenuStatePayload): Promise<void> {
+  if (!isTauriEnv()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('sync_quick_menu_state', { menuState });
+  } catch {
+    // Ignore
+  }
+}
+
 export interface NativeRuntimeStatus {
   elevated: boolean;
   elevatedForeground: boolean;
@@ -193,10 +387,9 @@ export async function subscribeNativeConfig(
   if (!isTauriEnv()) return () => {};
   try {
     const { listen } = await import('@tauri-apps/api/event');
-    const unlisten = await listen<PetConfig>('pet://config', (ev) => {
+    return await listen<PetConfig>('pet://config', (ev) => {
       onConfig(normalizeConfig(ev.payload));
     });
-    return unlisten;
   } catch {
     return () => {};
   }
@@ -208,10 +401,53 @@ export async function subscribeGlobalInput(
   if (!isTauriEnv()) return () => {};
   try {
     const { listen } = await import('@tauri-apps/api/event');
-    const unlisten = await listen<GlobalInputEvent>('pet://input', (ev) => {
+    return await listen<GlobalInputEvent>('pet://input', (ev) => {
       onInput(ev.payload);
     });
-    return unlisten;
+  } catch {
+    return () => {};
+  }
+}
+
+export async function subscribeHotkeyAction(
+  onAction: (actionId: HotkeyActionId) => void
+): Promise<() => void> {
+  if (!isTauriEnv()) return () => {};
+  try {
+    const { listen } = await import('@tauri-apps/api/event');
+    return await listen<string>('pet://hotkey-action', (ev) => {
+      if (VALID_ACTION_SET.has(ev.payload)) {
+        onAction(ev.payload as HotkeyActionId);
+      }
+    });
+  } catch {
+    return () => {};
+  }
+}
+
+export async function subscribeHotkeyConflicts(
+  onConflicts: (report: HotkeyConflictReport) => void
+): Promise<() => void> {
+  if (!isTauriEnv()) return () => {};
+  try {
+    const { listen } = await import('@tauri-apps/api/event');
+    return await listen<HotkeyConflictReport>('pet://hotkey-conflicts', (ev) => {
+      onConflicts(ev.payload);
+    });
+  } catch {
+    return () => {};
+  }
+}
+
+export async function subscribeQuickMenuCommand(
+  onCommand: (cmd: string) => void
+): Promise<() => void> {
+  if (!isTauriEnv()) return () => {};
+  try {
+    const { listen } = await import('@tauri-apps/api/event');
+    return await listen<string>('pet://quick-menu', (ev) => {
+      if (typeof ev.payload === 'string') onCommand(ev.payload);
+    });
   } catch {
     return () => {};
   }
@@ -260,10 +496,6 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-/**
- * Native Tauri bridge for persisting & syncing custom `.zip` animal packs
- * across the Control Center (`main`) and Windows 11 Overlay (`overlay`) windows.
- */
 export function createTauriAnimalBridge(): NativeAnimalBridge | null {
   if (!isTauriEnv()) return null;
   return {
