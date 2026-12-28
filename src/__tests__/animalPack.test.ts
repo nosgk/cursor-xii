@@ -118,6 +118,8 @@ describe('Open Custom 3D Animal ZIP Pack parser, 3D Maliketh, & OBJ/GLB loaders'
     expect(parsed.manifest.rig3d?.fxTheme?.style).toBe('classic');
     expect(parsed.manifest.rig3d?.weapon).toBeUndefined();
     expect(parsed.manifest.rig3d?.sdfRig?.weapon).toBeUndefined();
+    expect(parsed.manifest.rig3d?.sdfRig?.ribbons).toBeUndefined();
+    expect(parsed.manifest.rig3d?.sdfRig?.scale).toBeCloseTo(0.96, 2);
     expect(parsed.manifest.rig3d?.skeleton.tailStyle).toBe('tied-plume');
     expect(parsed.files['AI_PROMPT.md']).toBeDefined();
     expect(parsed.report.mode).toBe('manifest');

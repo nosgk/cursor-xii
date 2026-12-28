@@ -213,6 +213,16 @@ export interface CatRigApi {
   ELEVATION: number;
   coat: string;
   canine?: Record<string, unknown>;
+  setMalikethDrawHint?: (
+    hint: {
+      ctx?: CanvasRenderingContext2D;
+      x?: number;
+      y?: number;
+      scale?: number;
+      clip?: string;
+      phase?: number;
+    } | null
+  ) => void;
 }
 
 export type CatClipName =

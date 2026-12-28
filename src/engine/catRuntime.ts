@@ -7,6 +7,7 @@ import './catcursor/dog.js';
 import './catcursor/pug.js';
 import './catcursor/dachshund.js';
 import './catcursor/golden.js';
+import './catcursor/maliketh.js';
 import './catcursor/hamster.js';
 import './catcursor/rabbit.js';
 import './catcursor/controller.js';
@@ -164,8 +165,8 @@ export const BUILTIN_PET_ORDER: SpeciesId[] = [...COAT_ORDER, MALIKETH_SPECIES_I
 
 const MALIKETH_META: CoatMeta = {
   id: MALIKETH_SPECIES_ID,
-  coatKey: MALIKETH_SPECIES_ID,
-  animal: 'cat',
+  coatKey: 'maliketh',
+  animal: 'maliketh',
   label: '玛利喀斯 · 黑剑大狗狗 (Maliketh)',
   shortName: '玛利喀斯',
   voicePitch: 0.74,
@@ -173,8 +174,8 @@ const MALIKETH_META: CoatMeta = {
   source: 'bundled',
   author: 'Cursor XII 3D Rig',
   description:
-    '艾尔登法环玛利喀斯 — 真 3D 骨骼建模大狗狗，哥特黑金面甲与贴肤甲冑纹理、蓬松白鬃、可爱白肚皮与金环白尾，自然流畅无穿模。',
-  spec: CatRig.COATS.black,
+    '艾尔登法环玛利喀斯 — 沿用本机经典狼犬造型，转换至 WebGL2 双通道 MRT + 2x-SSAA 贴肤甲冑渲染，保留 V 形战盔与护颊、10 簇白鬃、露肚皮胸甲与金环白尾，融合犬科步态与 6 层呼吸/惯性次级动态。',
+  spec: CatRig.COATS.maliketh ?? CatRig.COATS.black,
 };
 
 const COAT_META_MAP: Record<BuiltInSpeciesId, CoatMeta> = {
@@ -458,10 +459,11 @@ export function getCoatMeta(id: string | undefined): CoatMeta {
   const custom = animalRegistry.get(norm);
   if (custom) {
     const m = custom.pack.manifest;
+    const isMaliketh = custom.pack.id === MALIKETH_SPECIES_ID;
     return {
       id: custom.pack.id,
-      coatKey: custom.pack.id,
-      animal: m.coat?.animal ?? 'cat',
+      coatKey: isMaliketh ? 'maliketh' : custom.pack.id,
+      animal: isMaliketh ? 'maliketh' : m.coat?.animal ?? 'cat',
       label: m.name,
       shortName: m.shortName,
       voicePitch: m.audio?.voicePitch ?? 1.0,
@@ -469,7 +471,7 @@ export function getCoatMeta(id: string | undefined): CoatMeta {
       source: custom.pack.source,
       description: m.description,
       author: m.author,
-      spec: m.coat ?? CatRig.COATS.black,
+      spec: isMaliketh ? (CatRig.COATS.maliketh ?? CatRig.COATS.black) : m.coat ?? CatRig.COATS.black,
     };
   }
   if (norm === MALIKETH_SPECIES_ID) {
@@ -478,9 +480,10 @@ export function getCoatMeta(id: string | undefined): CoatMeta {
   return COAT_META_MAP['black-cat'];
 }
 
-/** Returns the CatRig/CatClips animal key (`cat`, `dog`, `pug`, `dachshund`, `golden`, `hamster`, `rabbit`) for a species or coat key. */
+/** Returns the CatRig/CatClips animal key (`cat`, `dog`, `pug`, `dachshund`, `golden`, `maliketh`, `hamster`, `rabbit`) for a species or coat key. */
 export function getAnimalNameForCoat(speciesOrCoat: string | undefined): string {
   if (!speciesOrCoat) return 'cat';
+  if (speciesOrCoat === MALIKETH_SPECIES_ID || speciesOrCoat === 'maliketh') return 'maliketh';
   if (isRig3DAnimal(speciesOrCoat)) return 'cat';
   const directCoat = CatRig.COATS[speciesOrCoat];
   if (directCoat) return directCoat.animal || 'cat';
@@ -496,9 +499,13 @@ export function getAnimalFamily(speciesOrCoat: string | undefined): BuiltInAnima
   return 'cat';
 }
 
-/** Returns the proportional scale factor defined by upstream `CatRig.ANIMALS[animal].scale` (e.g. pug 0.95, golden 1.04, hamster 0.94). */
+/** Returns the proportional scale factor defined by upstream `CatRig.ANIMALS[animal].scale` (e.g. pug 0.95, golden 1.04, maliketh 0.96, hamster 0.94). */
 export function getAnimalScale(species: string | undefined): number {
-  if (!species || isRig3DAnimal(species)) return 1;
+  if (!species) return 1;
+  if (species === MALIKETH_SPECIES_ID || species === 'maliketh') {
+    return CatRig.ANIMALS.maliketh?.scale ?? 0.96;
+  }
+  if (isRig3DAnimal(species)) return 1;
   const animal = getAnimalNameForCoat(species);
   return CatRig.ANIMALS[animal]?.scale ?? 1;
 }
@@ -506,6 +513,13 @@ export function getAnimalScale(species: string | undefined): number {
 /** Synchronizes global `CatRig.coat` and `CatClips.animal` to the active live species. */
 export function syncActiveAnimal(species: string | undefined, customColors?: CustomColors): string {
   const coatKey = resolveCoatKey(species, customColors);
+  if (species === MALIKETH_SPECIES_ID || coatKey === 'maliketh') {
+    // Keep CatRig.coat on base 'black' so global CatRig.DIM/solve stays aligned with WebGL2 & OverlayChoreography,
+    // while CatClips.animal = 'maliketh' drives all CatClips.canine canine animations.
+    CatRig.coat = 'black';
+    CatClips.animal = 'maliketh';
+    return 'maliketh';
+  }
   if (isRig3DAnimal(species)) {
     CatRig.coat = 'black';
     CatClips.animal = 'cat';
@@ -613,12 +627,39 @@ export interface PetDrawOptions extends Rig3DDrawOptions {
  * - For built-in 3D multi-species rigs (cats, dogs, pug, dachshund, golden retriever, hamster, rabbit)
  *   and custom coat packs: renders via `CatRig.draw`.
  */
+function solveBaseCatSkeleton(pose: CatPoseData): CatSkeleton {
+  const prevCoat = CatRig.coat;
+  CatRig.coat = 'black';
+  try {
+    return CatRig.solve(pose);
+  } finally {
+    CatRig.coat = prevCoat;
+  }
+}
+
 export function drawPet(
   ctx: CanvasRenderingContext2D,
   pose: CatPoseData,
   opts: PetDrawOptions = {}
 ): CatSkeleton {
   const speciesId = opts.species ?? opts.coat;
+  const isMaliketh = speciesId === MALIKETH_SPECIES_ID || speciesId === 'maliketh';
+  if (isMaliketh) {
+    // Callers already multiply by getAnimalScale(species) = 0.96; normalize so WebGL2 sdf.scale isn't applied twice!
+    const sdfScale = MALIKETH_3D_MODEL.sdfRig?.scale ?? 0.96;
+    const normOpts: PetDrawOptions =
+      opts.scale != null ? { ...opts, scale: opts.scale / sdfScale } : opts;
+    return drawRig3DAnimal(
+      ctx,
+      MALIKETH_3D_MODEL,
+      new Map(),
+      pose,
+      normOpts,
+      solveBaseCatSkeleton,
+      (c, p, o, sk) => CatRig.drawFx(c, p, o, sk)
+    );
+  }
+
   const customPack = getCustomAnimalPack(speciesId);
   if (customPack && customPack.pack.manifest.kind === 'rig3d' && customPack.pack.manifest.rig3d) {
     return drawRig3DAnimal(
@@ -627,19 +668,7 @@ export function drawPet(
       customPack.meshes,
       pose,
       opts,
-      (p) => CatRig.solve(p),
-      (c, p, o, sk) => CatRig.drawFx(c, p, o, sk)
-    );
-  }
-
-  if (speciesId === MALIKETH_SPECIES_ID) {
-    return drawRig3DAnimal(
-      ctx,
-      MALIKETH_3D_MODEL,
-      new Map(),
-      pose,
-      opts,
-      (p) => CatRig.solve(p),
+      solveBaseCatSkeleton,
       (c, p, o, sk) => CatRig.drawFx(c, p, o, sk)
     );
   }
@@ -662,6 +691,18 @@ export function renderCoatAvatar(
   size: number,
   coatKey: string
 ): void {
+  if (coatKey === MALIKETH_SPECIES_ID || coatKey === 'maliketh') {
+    renderRig3DAvatar(
+      ctx,
+      size,
+      MALIKETH_3D_MODEL,
+      new Map(),
+      getClipPose('sit', 0.08, 0, 'maliketh'),
+      solveBaseCatSkeleton
+    );
+    return;
+  }
+
   const rigPack = getCustomAnimalPack(coatKey);
   if (rigPack && rigPack.pack.manifest.kind === 'rig3d' && rigPack.pack.manifest.rig3d) {
     renderRig3DAvatar(
@@ -670,19 +711,7 @@ export function renderCoatAvatar(
       rigPack.pack.manifest.rig3d,
       rigPack.meshes,
       getClipPose('sit', 0.08, 0, 'cat'),
-      (p) => CatRig.solve(p)
-    );
-    return;
-  }
-
-  if (coatKey === MALIKETH_SPECIES_ID) {
-    renderRig3DAvatar(
-      ctx,
-      size,
-      MALIKETH_3D_MODEL,
-      new Map(),
-      getClipPose('sit', 0.08, 0, 'cat'),
-      (p) => CatRig.solve(p)
+      solveBaseCatSkeleton
     );
     return;
   }

@@ -276,7 +276,7 @@ export const MALIKETH_3D_MODEL: Rig3DModelSpec = {
       noseRadius: 3.6,
       noseOffset: [0, -1.4, 27.6],
     },
-    earStyle: 'wolf',
+    earStyle: 'none',
     earScale: [1.05, 0.94, 1.0],
     earMaterial: 'armor',
     earInnerMaterial: 'armorInner',
@@ -538,7 +538,7 @@ export const MALIKETH_3D_MODEL: Rig3DModelSpec = {
     },
     buildCuirassMesh(),
 
-    // ---- Pelvis Waist Armor & Fluttering Black-Gold Hip Ribbons (ひらひら) ----
+    // ---- Pelvis Waist Armor (Flush Skin-Textured V-Guard, No Back Ribbon) ----
     {
       id: 'pelvis-belt',
       type: 'band',
@@ -552,27 +552,6 @@ export const MALIKETH_3D_MODEL: Rig3DModelSpec = {
       depthBias: 0.4,
     },
     buildWaistVGuardMesh(),
-    {
-      id: 'waist-flutter-ribbon',
-      type: 'ribbon',
-      bone: 'pelvis',
-      material: 'armor',
-      trim: 'gold',
-      mirrorX: true,
-      points: [
-        [14.2, 1.5, 4.0],
-        [20.5, 3.2, -5.0],
-        [22.2, 6.2, -16.5],
-        [18.8, 10.2, -25.5],
-      ],
-      widths: [4.2, 5.4, 5.8, 3.2],
-      up: [0, 1, 0],
-      scallop: 1,
-      sway: 3.4,
-      doubleSided: true,
-      depthBias: 1.1,
-      hiddenWhen: ['roll'],
-    },
 
     // ---- Four-Limb Black-Gold Bracers, Thigh Armor & Diamond Knee Plates ----
     // Front legs: bold charcoal forearm bracers with crisp gold trim
@@ -656,80 +635,80 @@ export const MALIKETH_3D_MODEL: Rig3DModelSpec = {
     style: 'classic',
   },
 
-  // ---- Crisp 2x-SSAA Skin-Textured WebGL2 MRT Maliketh (Larger Heroic Proportions, Redesigned Visor Mask, No Back Strap) ----
+  // ---- Native CatRig.addAnimal + CatClips.canine + 3D Depth-Mapped Flush Skin-Textured SDF Maliketh (Exact b008b10 Proportions) ----
   sdfRig: {
-    source: 'b008b10 canine-anatomy converted to 2x-SSAA WebGL2 MRT skin-textured Maliketh v8',
-    scale: 1.10,
-    // Bolder canine cranium + fuller elongated wolf muzzle + hinged lower jaw
-    skull: [19.4, 16.8, 18.4],
+    source: 'b008b10 canine-anatomy converted to native CatRig.addAnimal + CatClips.canine 3D depth-mapped SDF v9',
+    scale: 0.96,
+    // Exact b008b10 sleek canine cranium + elongated wolf muzzle + hinged lower jaw
+    skull: [18.4, 16.0, 17.6],
     snout: {
-      pos: [0.0, -3.5, 16.4],
-      radius: [10.0, 7.2, 14.2],
-      nosePos: [0.0, -1.5, 30.8],
-      noseRadius: 2.85,
+      pos: [0.0, -3.2, 15.2],
+      radius: [8.8, 6.4, 12.2],
+      nosePos: [0.0, -1.2, 27.6],
+      noseRadius: 2.8,
       noseColor: '#242226',
     },
     torso: {
-      // Heroic athletic wolf-hound proportions: solid croup, tucked lumbar waist, deep ribcage, diagonal neck
-      rp: [12.8, 16.0],
-      rm: [11.2, 14.8],
-      rc: [13.6, 15.4],
-      rn: [10.4, 11.4],
+      // Exact b008b10 athletic canine proportions: muscular croup, slim tucked lumbar waist, deep ribcage, diagonal neck
+      rp: [12.0, 15.4],
+      rm: [10.4, 14.2],
+      rc: [12.4, 14.4],
+      rn: [9.4, 10.6],
     },
     legs: {
-      // Upright athletic forelimbs & tall proud digitigrade wolf hindlimbs
-      front: [6.7, 5.4, 4.3],
-      back: [9.2, 6.8, 4.5],
-      backSit: [10.8, 7.8, 4.6],
-      paw: [5.2, 3.7, 5.8],
+      // Exact b008b10 4-segment forelimbs & digitigrade wolf Z-hindlimbs
+      front: [6.4, 5.2, 4.1],
+      back: [8.8, 6.5, 4.3],
+      backSit: [10.4, 7.6, 4.4],
+      paw: [5.0, 3.6, 5.6],
       pawPadColor: '#F598AC',
     },
     ears: {
-      // Sleek swept-back armored wolf ears flanking the pointed gothic mask crown (Ref image!)
-      base: [12.0, 10.8, 4.8],
-      tip: [28.6, 20.8, -3.4],
-      widthBase: 8.8,
+      // Exact b008b10 leaf-curved armored wolf ears nestled prominently on upper-temple in front of the white mane!
+      base: [11.6, 11.4, 4.2],
+      tip: [25.4, 22.8, 1.0],
+      widthBase: 8.6,
       thicknessBase: 4.5,
       material: 'armor',
       trim: 'gold',
     },
     mane: [
-      // Sweeping windswept white lion-wolf mane fused seamlessly into ONE fluffy cloud behind the mask, ears & upper spine
-      { id: 'mane_crown_top', bone: 'head', pos: [0.0, 13.6, -6.4], dir: [0.0, 0.72, -0.69], length: 29.5, radii: [12.0, 8.8, 2.0], curve: -0.22, mirrorX: false },
-      { id: 'mane_crown_back', bone: 'head', pos: [0.0, 5.4, -7.8], dir: [0.0, 0.24, -0.97], length: 26.0, radii: [13.4, 9.8, 2.2], curve: -0.22, mirrorX: false },
-      { id: 'mane_crown_diag', bone: 'head', pos: [8.4, 12.2, -7.0], dir: [0.54, 0.56, -0.63], length: 29.5, radii: [10.8, 8.0, 1.9], curve: -0.22, mirrorX: true },
-      { id: 'mane_side_high', bone: 'head', pos: [13.0, 5.0, -6.6], dir: [0.74, 0.16, -0.65], length: 27.0, radii: [9.6, 7.2, 1.8], curve: -0.18, mirrorX: true },
-      { id: 'mane_side_low', bone: 'head', pos: [12.2, 0.0, -6.4], dir: [0.68, -0.02, -0.73], length: 22.0, radii: [8.0, 6.0, 1.6], curve: -0.14, mirrorX: true },
-      { id: 'mane_cheek_ruff', bone: 'head', pos: [11.6, -7.4, -1.2], dir: [0.78, -0.18, -0.60], length: 12.0, radii: [5.2, 3.8, 1.3], curve: 0.08, mirrorX: true },
-      { id: 'mane_neck_top', bone: 'neck', pos: [0.0, 9.6, -4.2], dir: [0.0, 0.14, -0.99], length: 29.5, radii: [11.6, 8.6, 2.0], curve: -0.24, mirrorX: false },
-      { id: 'mane_neck_side', bone: 'neck', pos: [7.6, 8.8, -4.2], dir: [0.44, 0.10, -0.89], length: 24.5, radii: [9.0, 6.6, 1.7], curve: -0.20, mirrorX: true },
-      { id: 'mane_back_center', bone: 'chest', pos: [0.0, 9.2, -4.4], dir: [0.0, -0.04, -1.0], length: 24.0, radii: [9.8, 7.2, 1.8], curve: -0.20, mirrorX: false },
-      { id: 'mane_back_side', bone: 'chest', pos: [6.8, 8.6, -4.2], dir: [0.32, -0.02, -0.95], length: 20.5, radii: [7.8, 5.6, 1.6], curve: -0.16, mirrorX: true },
+      // Lush cascading spiky white lion-wolf mane halo framing the gothic V-hood visor, cheeks, neck & upper back
+      { id: 'mane_crown_top', bone: 'head', pos: [0.0, 12.4, -4.4], dir: [0.0, 0.46, -0.89], length: 25.5, radii: [11.2, 8.2, 2.0], curve: -0.26, mirrorX: false },
+      { id: 'mane_crown_back', bone: 'head', pos: [0.0, 5.2, -6.2], dir: [0.0, 0.16, -0.99], length: 26.5, radii: [12.8, 9.4, 2.2], curve: -0.25, mirrorX: false },
+      { id: 'mane_crown_diag', bone: 'head', pos: [9.0, 11.2, -3.6], dir: [0.54, 0.48, -0.69], length: 27.0, radii: [10.4, 7.6, 1.9], curve: -0.22, mirrorX: true },
+      { id: 'mane_side_high', bone: 'head', pos: [13.2, 4.8, -3.2], dir: [0.76, 0.22, -0.61], length: 25.5, radii: [9.6, 7.0, 1.8], curve: -0.22, mirrorX: true },
+      { id: 'mane_side_low', bone: 'head', pos: [12.6, -2.0, -2.6], dir: [0.76, -0.14, -0.63], length: 22.5, radii: [8.4, 6.2, 1.6], curve: -0.18, mirrorX: true },
+      { id: 'mane_cheek_ruff', bone: 'head', pos: [12.2, -7.2, 3.8], dir: [0.84, -0.22, -0.50], length: 16.5, radii: [6.8, 4.8, 1.4], curve: 0.06, mirrorX: true },
+      { id: 'mane_neck_top', bone: 'neck', pos: [0.0, 8.8, -2.8], dir: [0.0, 0.08, -1.0], length: 29.0, radii: [11.6, 8.6, 2.0], curve: -0.26, mirrorX: false },
+      { id: 'mane_neck_side', bone: 'neck', pos: [8.2, 7.2, -2.8], dir: [0.46, 0.02, -0.89], length: 26.0, radii: [9.4, 7.0, 1.7], curve: -0.22, mirrorX: true },
+      { id: 'mane_back_center', bone: 'chest', pos: [0.0, 8.0, -3.2], dir: [0.0, -0.08, -1.0], length: 25.0, radii: [10.0, 7.4, 1.8], curve: -0.22, mirrorX: false },
+      { id: 'mane_back_side', bone: 'chest', pos: [7.2, 7.0, -3.0], dir: [0.36, -0.08, -0.93], length: 22.0, radii: [8.2, 6.0, 1.6], curve: -0.18, mirrorX: true },
     ],
     tail: {
       style: 'tied-plume',
       bandAt: 0.65,
       baseR: 3.4,
-      swellR: 5.5,
-      pinch: 0.70,
+      swellR: 6.1,
+      pinch: 0.72,
       bandMaterial: 'armor',
       bandTrim: 'gold',
     },
     armorStyle: 'maliketh',
     palette: {
       fur: '#FCF9F7',
-      furShade: '#DFCDD1',
+      furShade: '#DFC9CF',
       outline: '#242226',
       sticker: '#F6F6F3',
       rim: '#3A353B',
-      armor: '#3C3B40',
-      armorShade: '#28272C',
-      gold: '#E5B742',
-      goldHighlight: '#F7DB82',
+      armor: '#4C4A52',
+      armorShade: '#323038',
+      gold: '#F0C048',
+      goldHighlight: '#FCE288',
       blade: '#343238',
       bladeShade: '#201E24',
       crimson: '#D62839',
-      blush: '#F498AA',
+      blush: '#F694A8',
       mouth: '#782232',
       tongue: '#F08A98',
     },

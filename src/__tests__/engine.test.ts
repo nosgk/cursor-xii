@@ -5,9 +5,11 @@ import {
   CatPose,
   CatRig,
   COAT_ORDER,
+  MALIKETH_SPECIES_ID,
   SHEET_CLIPS,
   controllerStateToAction,
   getAnimalFamily,
+  getAnimalNameForCoat,
   getAnimalScale,
   getClipPose,
   normalizeSpeciesId,
@@ -28,6 +30,9 @@ describe('CatPose, CatRig & CatClips runtime integration', () => {
     }
     expect(CatRig.ANIMALS.calicoCat).toBeDefined();
     expect(CatRig.ANIMALS.goldenCat).toBeDefined();
+    expect(CatRig.ANIMALS.maliketh).toBeDefined();
+    expect(CatRig.COATS.maliketh).toBeDefined();
+    expect(CatClips.own.maliketh).toBeDefined();
 
     const sampleSpecies = [
       'black-cat',
@@ -37,6 +42,7 @@ describe('CatPose, CatRig & CatClips runtime integration', () => {
       'pug',
       'dachshund',
       'golden-retriever',
+      MALIKETH_SPECIES_ID,
       'hamster',
       'rabbit',
     ] as const;
@@ -96,6 +102,9 @@ describe('CatPose, CatRig & CatClips runtime integration', () => {
     expect(getAnimalFamily('pug')).toBe('dog');
     expect(getAnimalFamily('dachshund')).toBe('dog');
     expect(getAnimalFamily('golden-retriever')).toBe('dog');
+    expect(getAnimalNameForCoat(MALIKETH_SPECIES_ID)).toBe('maliketh');
+    expect(getAnimalFamily(MALIKETH_SPECIES_ID)).toBe('dog');
+    expect(getAnimalScale(MALIKETH_SPECIES_ID)).toBeCloseTo(0.96, 2);
     expect(getAnimalFamily('hamster')).toBe('hamster');
     expect(getAnimalFamily('rabbit')).toBe('rabbit');
     expect(getAnimalFamily('black-cat')).toBe('cat');

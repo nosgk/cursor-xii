@@ -4,14 +4,13 @@
  * Built from `b008b10`'s beloved canine-anatomy silhouette with hardware 24-bit Z-buffer:
  *  - Proud, upright athletic wolf-hound stance (taller pelvis & upright digitigrade Z-hindlegs,
  *    NEVER crouched/sprawled, while still grounding naturally on sit/sleep/lieDown/roll)
- *  - Enlarged expressive wolf head & prominent snout with sculpted gothic crown peak + smooth
- *    flush world-space gothic visor mask (sweeping eye-arch, sharp nose-bridge beak, broad curved
- *    cheek shields, crisp uniform gold rim & single center crest — ZERO forehead dots, ZERO back strap)
- *  - Flush procedural GPU `fwidth()` skin-texture armor on torso, limbs, ears, and tied-plume tail
+ *  - Classic canine wolf head & prominent snout with sculpted gothic crown gable + smooth
+ *    flush world-space gothic kite V-hood visor + elongated gold-trimmed cheek guards + rosy blush
+ *    (NO protruding black ear flaps, clean ear-free spiky lion-wolf silhouette)
+ *  - Flush procedural GPU `fwidth()` skin-texture armor on torso, limbs, and tied-plume tail
  *  - Unified fluffy white lion-wolf cloud mane (`PID_MANE = 8`) with ZERO internal spiderweb lines
- *  - 6-layer living-creature secondary motion (organic chest breathing, stride spine undulation,
- *    real-time damped spring inertia on mane/tail/head, expressive ear bounce & listening micro-twitches,
- *    natural traveling tail wag wave, and dynamic canine paw wrist flexion)
+ *  - Living secondary motion (organic chest breathing, stride spine undulation, real-time damped
+ *    spring inertia on mane/tail/head, gentle head micro-motion, traveling tail wag wave, paw flex)
  */
 
 import type { CatPoseData, CatSkeleton } from './catcursor/catcursor.d.ts';
@@ -46,7 +45,7 @@ const LX = 0.34;
 const LZ = 0.13;
 const LH = 34;
 const VIEW_HEAD = 0.8;
-const HEAD_BOOST = 1.18; // Enlarged bold wolf head & snout (+18% over base CatRig head scale!)
+const HEAD_BOOST = 1.0; // Exact b008b10 chibi canine head scale (no oversized inflation!)
 const EFF_HEAD_SCALE = VIEW_HEAD * HEAD_BOOST;
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
@@ -153,9 +152,6 @@ interface LivingMotion {
   bounceDrag: number;
   /** Forward motion wind-stream factor (0..1) */
   speedDrag: number;
-  /** Expressive ear micro-pitch & splay adjustments for Left & Right ears */
-  earLOff: { pitch: number; splay: number };
-  earROff: { pitch: number; splay: number };
   /** Gentle curious micro head roll/pitch/yaw */
   headRollAdd: number;
   headPitchAdd: number;
@@ -190,7 +186,7 @@ function sampleLivingMotion(
   let breathRad: number;
   let wagRad: number;
   let maneRad: number;
-  let earRad: number;
+  let microRad: number;
   let turnDrag = 0;
   let bounceDrag = 0;
   let speedDrag = isRun ? 0.85 : isWalk ? 0.35 : 0;
@@ -201,7 +197,7 @@ function sampleLivingMotion(
     breathRad = ph * TAU * (isSleep ? 1 : 2);
     wagRad = ph * TAU * (isExcited ? 2 : 1);
     maneRad = ph * TAU * (isRun || isWalk ? 2 : 1);
-    earRad = ph * TAU;
+    microRad = ph * TAU;
     bounceDrag = isRun ? Math.sin(ph * TAU * 2 - 0.6) * 0.55 : isWalk ? Math.sin(ph * TAU * 2 - 0.5) * 0.25 : 0;
   } else {
     // Real-time interactive Play & Desktop Overlay: smooth wall-clock living micro-motions + spring physics!
@@ -258,34 +254,17 @@ function sampleLivingMotion(
     breathRad = tSec * TAU * breathHz;
     wagRad = tSec * TAU * wagHz;
     maneRad = tSec * TAU * (isRun ? 2.1 : isWalk ? 1.4 : 0.72);
-    earRad = tSec * TAU * 0.34;
+    microRad = tSec * TAU * 0.34;
   }
 
   const breath = Math.sin(breathRad);
   const breathLag = Math.sin(breathRad - 0.55);
 
-  // Expressive independent canine ear micro-twitches & stride bounce!
-  const activeEar = isRoll ? 0 : 1;
-  const twitchPulseL = Math.pow(Math.max(0, Math.sin(earRad * 1.13 + 0.4)), 14);
-  const twitchPulseR = Math.pow(Math.max(0, Math.sin(earRad * 0.87 + 2.7)), 14);
-  const runSweep = speedDrag * 0.28;
-  const sleepDroop = isSleep ? 0.24 : 0;
-  const alertPerk = isExcited ? -0.14 : 0;
-
-  const earLOff = {
-    pitch: (runSweep + bounceDrag * 0.16 + alertPerk + twitchPulseL * 0.16) * activeEar,
-    splay: (sleepDroop + bounceDrag * 0.10 + twitchPulseL * 0.26 + turnDrag * 0.08) * activeEar,
-  };
-  const earROff = {
-    pitch: (runSweep + bounceDrag * 0.16 + alertPerk + twitchPulseR * 0.16) * activeEar,
-    splay: (sleepDroop + bounceDrag * 0.10 + twitchPulseR * 0.26 - turnDrag * 0.08) * activeEar,
-  };
-
   // Gentle curious micro head-tilt, nod & living weight shift in calm poses
   const calm = isRoll || isSleep || stateTag === 'spinFall' ? 0 : isWalk || isRun ? 0.25 : 1.0;
-  const headRollAdd = calm * (0.042 * Math.sin(earRad * 0.75) + turnDrag * 0.08);
+  const headRollAdd = calm * (0.042 * Math.sin(microRad * 0.75) + turnDrag * 0.08);
   const headPitchAdd = calm * (0.028 * breathLag - bounceDrag * 0.06);
-  const headYawAdd = calm * (0.048 * Math.sin(earRad * 0.52 + 1.1) - turnDrag * 0.14);
+  const headYawAdd = calm * (0.048 * Math.sin(microRad * 0.52 + 1.1) - turnDrag * 0.14);
   const weightShift = calm * (isSit ? 0.55 : 0.95) * Math.sin(breathRad * 0.5 + 0.3);
   const jawBreath = isSleep || isRoll || (pose.mouth?.open || 0) > 0.1 ? 0 : (0.5 + 0.5 * breath) * (isSit || isExcited ? 0.065 : 0.025);
 
@@ -297,8 +276,6 @@ function sampleLivingMotion(
     turnDrag,
     bounceDrag,
     speedDrag,
-    earLOff,
-    earROff,
     headRollAdd,
     headPitchAdd,
     headYawAdd,
@@ -317,8 +294,6 @@ const PID_LEGBL = 5;
 const PID_LEGBR = 6;
 const PID_TAIL = 7;
 const PID_MANE = 8; // ONE single unified ID so all mane plumes fuse into one fluffy white cloud!
-const PID_EAR_L = 11;
-const PID_EAR_R = 12;
 
 interface SkInternal {
   F: {
@@ -429,32 +404,31 @@ function solveWolfAnatomy(
   );
   const torsoFrame = orthoFrame(torsoHoriz, rootUp);
 
-  // Standing clearance: lift BOTH pelvis and chest cleanly higher so hindlegs stand tall & athletic (ZERO crouching!)
-  // Meanwhile sit (up~1) stays solidly seated and sleep/lieDown/roll (y < 16) stay flat on floor!
-  const pelClear = smooth(skPel[1] - floor, 16, 25) * (1 - up) * activeCanine;
-  const cheClear = smooth(skChe[1] - floor, 16, 25) * (1 - up) * activeCanine;
+  // Exact b008b10 per-joint standing clearance + living breathing lift & subtle lateral weight shift!
+  const pelClear = smooth(skPel[1] - floor, 18, 26) * (1 - up) * activeCanine;
+  const cheClear = smooth(skChe[1] - floor, 18, 26) * (1 - up) * activeCanine;
 
   // Living breathing lift + subtle weight shift + playful paw-attack forward lean
-  const breathLiftPel = (isRoll ? 0 : 0.45 * motion.breath) * (1 - up * 0.7);
-  const breathLiftChe = isRoll ? 0 : 1.15 * motion.breath;
-  const breathLiftHead = isRoll ? 0 : 1.10 * motion.breathLag;
-  const attackLean = isAttack ? 2.6 * activeCanine : 0;
+  const breathLiftPel = (isRoll ? 0 : 0.38 * motion.breath) * (1 - up * 0.7);
+  const breathLiftChe = isRoll ? 0 : 0.95 * motion.breath;
+  const breathLiftHead = isRoll ? 0 : 0.90 * motion.breathLag;
+  const attackLean = isAttack ? 2.0 * activeCanine : 0;
 
   const pelvis = v3AddScaled(
     v3AddScaled(
-      v3AddScaled(skPel, [0, 1, 0], 10.6 * pelClear + breathLiftPel),
+      v3AddScaled(skPel, [0, 1, 0], 4.6 * pelClear + breathLiftPel),
       torsoFrame.z,
-      -1.4 * pelClear
+      -2.2 * pelClear
     ),
     torsoFrame.x,
-    motion.weightShift * 0.75 * activeCanine
+    motion.weightShift * 0.70 * activeCanine
   );
 
   const chest = v3AddScaled(
     v3AddScaled(
-      v3AddScaled(skChe, [0, 1, 0], 9.2 * cheClear + 2.2 * up * activeCanine + breathLiftChe),
+      v3AddScaled(skChe, [0, 1, 0], 5.0 * cheClear + 1.8 * up * activeCanine + breathLiftChe),
       torsoFrame.z,
-      1.8 * cheClear + attackLean
+      1.4 * cheClear + attackLean
     ),
     torsoFrame.x,
     motion.weightShift * activeCanine
@@ -462,9 +436,9 @@ function solveWolfAnatomy(
 
   const head = v3AddScaled(
     v3AddScaled(
-      v3AddScaled(skHead, [0, 1, 0], 10.6 * cheClear + 3.4 * up * activeCanine + breathLiftHead),
+      v3AddScaled(skHead, [0, 1, 0], 5.2 * cheClear + 2.2 * up * activeCanine + breathLiftHead),
       torsoFrame.z,
-      4.4 * cheClear + 2.2 * up * activeCanine + attackLean * 1.15
+      3.6 * cheClear + 1.4 * up * activeCanine + attackLean * 1.1
     ),
     torsoFrame.x,
     motion.weightShift * 0.85 * activeCanine
@@ -484,7 +458,7 @@ function solveWolfAnatomy(
     -2.4 * (1 - up)
   );
 
-  // Enlarged bold wolf head axes (`HEAD_BOOST = 1.18`) + lively subtle micro head-tilt/nod/turn-lead!
+  // Classic b008b10 wolf head axes (`HEAD_BOOST = 1.0`) + lively subtle micro head-tilt/nod/turn-lead!
   let hx = v3Nrm(toTup(sk.headAxes.x), [1, 0, 0]);
   let hy = v3Nrm(toTup(sk.headAxes.y), [0, 1, 0]);
   let hz = v3Nrm(toTup(sk.headAxes.z), [0, 0, 1]);
@@ -642,30 +616,28 @@ function solveWolfAnatomy(
     if (v3Len(legFwd) < 0.15) legFwd = v3AddScaled(spineFrame.z, legDown, -v3Dot(spineFrame.z, legDown));
     legFwd = v3Nrm(legFwd, torsoFrame.z);
 
-    // Tall, proud, springy digitigrade stance (gentle upright Z-angle, flexes dynamically during swing curl!)
-    const stretchRelax = 1 - smooth(legDist, 32, 52) * 0.50;
+    // Exact b008b10 digitigrade wolf Z-hindleg stance (flexes smoothly during swing curl!)
+    const stretchRelax = 1 - smooth(legDist, 28, 46) * 0.52;
     const stifleStand = v3AddScaled(
       v3AddScaled(
-        v3AddScaled(hip, legDown, legDist * (0.35 - 0.05 * legCurl)),
+        v3AddScaled(hip, legDown, legDist * (0.40 - 0.04 * legCurl)),
         legFwd,
-        4.8 * stretchRelax + 2.4 * legCurl
+        8.6 * stretchRelax + 1.8 * legCurl
       ),
       torsoFrame.x,
       side * 1.4
     );
     const hockStand: Vec3 = v3AddScaled(
       v3AddScaled(
-        v3AddScaled(hip, legDown, legDist * (0.63 - 0.06 * legCurl)),
+        v3AddScaled(hip, legDown, legDist * (0.72 - 0.05 * legCurl)),
         legFwd,
-        -4.5 * stretchRelax - 1.2 * legCurl
+        -7.8 * stretchRelax - 1.0 * legCurl
       ),
       torsoFrame.x,
-      side * 0.45
+      side * 0.5
     );
-    // Keep standing/walking hock cleanly elevated off the floor (proud upright metatarsus!)
-    const minHockY = floor + (10.8 + 3.0 * legCurl) * pelClear + 4.8 * (1 - pelClear);
-    if (hockStand[1] < minHockY && activeCanine > 0.5 && up < 0.45) {
-      hockStand[1] = mix(hockStand[1], minHockY, 0.85);
+    if (hockStand[1] < floor + 5.2 && activeCanine > 0.5 && up < 0.45) {
+      hockStand[1] = mix(hockStand[1], floor + 5.2, 0.75);
     }
 
     // Authentic sitting dog haunch fold when up -> 1
@@ -805,96 +777,7 @@ function solveWolfAnatomy(
   };
 }
 
-// ==================== 3D Leaf-Curved Armored Wolf Ear & Dynamic 3D Wolf Paw ====================
-
-function addArmoredLeafEar(
-  eng: WebGLPetEngine,
-  anat: WolfAnatomy,
-  side: number,
-  earPose: { pitch?: number; splay?: number },
-  earOff: { pitch: number; splay: number },
-  sdf: SdfRigSpec,
-  mat: MatDef,
-  partId: number
-): void {
-  const bLoc: Vec3 = [side * sdf.ears.base[0], sdf.ears.base[1], sdf.ears.base[2]];
-  let tLoc: Vec3 = [side * sdf.ears.tip[0], sdf.ears.tip[1], sdf.ears.tip[2]];
-  const dv = v3Sub(tLoc, bLoc);
-  const a = -((earPose.pitch || 0) + earOff.pitch);
-  const b = -((earPose.splay || 0) + earOff.splay) * side;
-  let dy = dv[1] * Math.cos(a) - dv[2] * Math.sin(a);
-  const dz = dv[1] * Math.sin(a) + dv[2] * Math.cos(a);
-  const dx = dv[0] * Math.cos(b) - dy * Math.sin(b);
-  dy = dv[0] * Math.sin(b) + dy * Math.cos(b);
-  tLoc = [bLoc[0] + dx, bLoc[1] + dy, bLoc[2] + dz];
-
-  // Anchor ear root seamlessly into the upper-outer corner of the gothic visor mask
-  const rootLoc = v3Lerp(bLoc, [0, 8.4, 4.2], 0.14);
-  const ebW = anat.hp(rootLoc[0], rootLoc[1], rootLoc[2]);
-  const etW = anat.hp(tLoc[0], tLoc[1], tLoc[2]);
-  const eAxis = v3Nrm(v3Sub(etW, ebW), anat.hy);
-  const rawLat = v3Nrm(v3Cross(anat.hz, eAxis), anat.hy);
-  const rawFwd = v3Nrm(v3Cross(eAxis, rawLat), anat.hz);
-  const fwdSign = v3Dot(rawFwd, anat.hz) >= 0 ? 1 : -1;
-  const fDir0 = v3Mul(rawFwd, fwdSign);
-  const cTilt = Math.cos(0.46);
-  const sTilt = Math.sin(0.46) * side;
-  const eLat = v3Nrm(v3AddScaled(v3Mul(rawLat, cTilt), fDir0, -sTilt));
-  const fDir = v3Nrm(v3AddScaled(v3Mul(fDir0, cTilt), rawLat, sTilt));
-
-  const wLeaf = 6.4 * EFF_HEAD_SCALE;
-  const tLeaf = 2.5 * EFF_HEAD_SCALE;
-  const vSteps = 7;
-  const uSeg = 12;
-
-  const grid: Vec3[][] = [];
-  const nGrid: Vec3[][] = [];
-  const uvGrid: Vec4[][] = [];
-
-  for (let i = 0; i <= vSteps; i++) {
-    const v = i / vSteps;
-    const widthProfile = Math.sin(Math.pow(v, 0.72) * PI * 0.94) * (1 - 0.14 * v) + 0.16 * (1 - v);
-    const w = wLeaf * (v >= 0.999 ? 0.04 : widthProfile);
-    const th = tLeaf * (1 - 0.76 * v);
-    const center = v3AddScaled(v3Lerp(ebW, etW, v), fDir, -0.5 * v * v);
-    const row: Vec3[] = [];
-    const nRow: Vec3[] = [];
-    const uRow: Vec4[] = [];
-    for (let k = 0; k < uSeg; k++) {
-      const ang = (TAU * k) / uSeg;
-      const ca = Math.cos(ang);
-      const sa = Math.sin(ang);
-      const cup = sa > 0 ? -0.45 * th * (1 - ca * ca) * Math.sin(v * PI) : 0;
-      const pt = v3AddScaled(v3AddScaled(center, eLat, ca * w * side), fDir, sa * th + cup);
-      const nrm = v3Nrm(v3AddScaled(v3Mul(eLat, ca * side * 0.45), fDir, sa));
-      row.push(pt);
-      nRow.push(nrm);
-      uRow.push([6, v, ca, sa]);
-    }
-    grid.push(row);
-    nGrid.push(nRow);
-    uvGrid.push(uRow);
-  }
-
-  eng.record(mat, partId, () => {
-    for (let i = 0; i < vSteps; i++) {
-      for (let k = 0; k < uSeg; k++) {
-        const k2 = (k + 1) % uSeg;
-        eng.pushQuad(
-          grid[i][k], grid[i][k2], grid[i + 1][k2], grid[i + 1][k],
-          nGrid[i][k], nGrid[i][k2], nGrid[i + 1][k2], nGrid[i + 1][k],
-          uvGrid[i][k], uvGrid[i][k2], uvGrid[i + 1][k2], uvGrid[i + 1][k]
-        );
-      }
-    }
-    const tipN = eAxis;
-    const tipUV: Vec4 = [6, 1, 0, 0];
-    for (let k = 0; k < uSeg; k++) {
-      const k2 = (k + 1) % uSeg;
-      eng.pushTri(etW, grid[vSteps][k], grid[vSteps][k2], tipN, nGrid[vSteps][k], nGrid[vSteps][k2], tipUV, uvGrid[vSteps][k], uvGrid[vSteps][k2]);
-    }
-  });
-}
+// ==================== Dynamic 3D Plush Wolf Paw ====================
 
 function addWolfPaw3D(
   eng: WebGLPetEngine,
@@ -927,18 +810,18 @@ function addWolfPaw3D(
     foot[2] + sd[2] * lp[0] + ud[2] * lp[1] + fd[2] * lp[2],
   ];
 
-  // Plush white wolf paw palm + 3 rounded toes
-  eng.addEllipsoid(toW, [0, 0.2, 0.2], [4.7, 3.3, 5.1], matFur, partId, { n: 14 });
+  // Bright fluffy white wolf paw palm + 3 plump rounded toes + subtle neat claw tips (never muddy dark!)
+  eng.addEllipsoid(toW, [0, 0.25, 0.25], [5.0, 3.5, 5.4], matFur, partId, { n: 14 });
   const toeSpecs: Array<[number, number, number]> = [
-    [-2.85, 2.85, 2.32],
-    [0.0, 3.95, 2.52],
-    [2.85, 2.85, 2.32],
+    [-2.95, 2.95, 2.46],
+    [0.0, 4.10, 2.66],
+    [2.95, 2.95, 2.46],
   ];
   for (const [ox, oz, r] of toeSpecs) {
-    eng.addEllipsoid(toW, [ox, -0.35, oz], [r * 0.96, r * 0.85, r * 1.05], matFur, partId, { n: 10 });
+    eng.addEllipsoid(toW, [ox, -0.30, oz], [r * 0.98, r * 0.88, r * 1.06], matFur, partId, { n: 10 });
     eng.addTube(
-      [toW([ox, -0.7, oz + r * 0.72]), toW([ox, -1.55, oz + r * 1.48])],
-      [0.74, 0.16],
+      [toW([ox, -0.75, oz + r * 0.86]), toW([ox, -1.25, oz + r * 1.24])],
+      [0.44, 0.12],
       matInk,
       partId,
       6,
@@ -996,12 +879,6 @@ function buildMalikethMesh(
     shade: hexToRgb01(pal.furShade),
     litMode: 1,
     matGroup: 1,
-  };
-  const matAccessory: MatDef = {
-    base: hexToRgb01(pal.armor),
-    shade: hexToRgb01(pal.armorShade),
-    litMode: 1,
-    matGroup: 2,
   };
   const matInk: MatDef = {
     base: hexToRgb01(pal.outline),
@@ -1123,15 +1000,16 @@ function buildMalikethMesh(
     const tipLagX = Math.sin(motion.wagRad - 3.6) * 2.8 + motion.turnDrag * 3.5;
     const tipLagY = Math.cos(motion.wagRad * 2.0 - 3.2) * 1.6 + motion.bounceDrag * 2.2;
 
+    // Iconic splayed 3-petal spiky tail brush
     const wispDefs = [
-      { len: 20.5, w: 5.7, spreadX: 0.04, curlX: 4.2, curlY: 2.8 },
-      { len: 16.5, w: 4.8, spreadX: 0.48, curlX: 6.2, curlY: -1.4 },
-      { len: 15.8, w: 4.6, spreadX: -0.44, curlX: -5.2, curlY: -2.2 },
+      { len: 19.6, w: 5.1, spreadX: 0.02, spreadY: 0.24, curlX: 1.6, curlY: 3.4 },
+      { len: 16.6, w: 4.5, spreadX: 0.42, spreadY: -0.06, curlX: 5.4, curlY: -1.4 },
+      { len: 16.0, w: 4.3, spreadX: -0.38, spreadY: -0.22, curlX: -5.0, curlY: -3.2 },
     ];
     for (const wd of wispDefs) {
-      const dir0 = v3Nrm(v3AddScaled(v3AddScaled(endDir, tf.x, wd.spreadX), tf.y, wd.curlY * 0.04));
+      const dir0 = v3Nrm(v3AddScaled(v3AddScaled(endDir, tf.x, wd.spreadX), tf.y, wd.spreadY));
       const samples = [0.0, 0.22, 0.46, 0.70, 0.88, 1.0];
-      const wScale = [0.24, 0.88, 1.0, 0.76, 0.42, 0.10];
+      const wScale = [0.22, 0.88, 1.0, 0.74, 0.36, 0.04];
       const pts: Vec3[] = [];
       const rads: number[] = [];
       for (let si = 0; si < samples.length; si++) {
@@ -1153,13 +1031,13 @@ function buildMalikethMesh(
   const headToW = (lp: Vec3): Vec3 => anat.hp(lp[0], lp[1], lp[2]);
   const headSkinUV = (lp: Vec3): Vec4 => [5, lp[0], lp[1], lp[2]];
 
-  // Smooth cranium sculpted with Maliketh's iconic pointed gothic crown gable (^) & subtle brow bevel!
+  // Smooth cranium sculpted with Maliketh's iconic pointed gothic crown gable (^) & subtle cheek contour!
   eng.addEllipsoid(headToW, [0, 0, 0], sdf.skull, matFur, PID_HEAD, {
     n: 30,
     shapeFn: (dx, dy, dz) => {
-      const gable = Math.exp(-Math.pow(dx / 0.30, 2)) * Math.max(0, dy - 0.25) * Math.max(0, dz + 0.18);
+      const gable = Math.exp(-Math.pow(dx / 0.28, 2)) * Math.max(0, dy - 0.20) * Math.max(0, dz + 0.22);
       const cheekPinch = Math.exp(-Math.pow((Math.abs(dx) - 0.78) / 0.28, 2)) * Math.max(0, -dy) * 0.05;
-      return [dx * (1 + cheekPinch), dy + gable * 0.28, dz + gable * 0.09];
+      return [dx * (1 + cheekPinch), dy + gable * 0.34, dz + gable * 0.12];
     },
     uvFn: headSkinUV,
   });
@@ -1185,12 +1063,12 @@ function buildMalikethMesh(
       uvFn: headSkinUV,
     });
 
-    // Hinged 3D Lower Jaw (Mandible) pivoting smoothly on meow / howl + subtle living doggy breathing!
+    // Hinged 3D Lower Jaw (Mandible) fitted cleanly to b008b10 elongated wolf snout!
     const jAng = anat.jawAngle;
     const cj = Math.cos(jAng);
     const sj = Math.sin(jAng);
-    const hY = -6.8;
-    const hZ = 6.4;
+    const hY = -6.5;
+    const hZ = 6.0;
     const jawToW = (lp: Vec3): Vec3 => {
       const ly = hY + lp[1] * cj - lp[2] * sj;
       const lz = hZ + lp[1] * sj + lp[2] * cj;
@@ -1198,7 +1076,7 @@ function buildMalikethMesh(
     };
     eng.addEllipsoid(
       jawToW,
-      [0, -2.4, 12.2],
+      [0, -2.2, 10.6],
       [sdf.snout.radius[0] * 0.74, sdf.snout.radius[1] * 0.60, sdf.snout.radius[2] * 0.74],
       matFur,
       PID_HEAD,
@@ -1218,32 +1096,32 @@ function buildMalikethMesh(
     if (mOpen > 0.14) {
       eng.addEllipsoid(
         jawToW,
-        [0, 0.3, 13.0],
-        [5.4, 3.4 + mOpen * 2.0, 5.8],
+        [0, 0.25, 11.2],
+        [4.9, 3.1 + mOpen * 1.9, 5.2],
         matMouth,
         PID_HEAD,
         { n: 14 }
       );
       eng.addEllipsoid(
         jawToW,
-        [0, -0.35, 15.8],
-        [3.7, 1.6, 4.9],
+        [0, -0.35, 13.8],
+        [3.4, 1.5, 4.4],
         matTongue,
         PID_HEAD,
         { n: 12 }
       );
       for (const s of [1, -1]) {
         eng.addTube(
-          [headToW([s * 3.5, -6.4, 25.8]), headToW([s * 3.3, -9.0, 26.2])],
-          [1.05, 0.22],
+          [headToW([s * 3.1, -6.0, 23.2]), headToW([s * 2.9, -8.4, 23.6])],
+          [0.95, 0.20],
           matFang,
           PID_HEAD,
           6,
           1
         );
         eng.addTube(
-          [jawToW([s * 2.7, 0.25, 17.8]), jawToW([s * 2.6, 2.25, 18.2])],
-          [0.90, 0.20],
+          [jawToW([s * 2.4, 0.25, 15.6]), jawToW([s * 2.3, 2.05, 16.0])],
+          [0.82, 0.18],
           matFang,
           PID_HEAD,
           6,
@@ -1251,9 +1129,10 @@ function buildMalikethMesh(
         );
       }
     } else {
+      // Crisp, adorable `ω` puppy muzzle lines
       eng.addTube(
-        [headToW([0, nPos[1] - 1.6, nPos[2] - 0.5]), headToW([0, nPos[1] - 4.4, nPos[2] - 1.5])],
-        [0.46, 0.40],
+        [headToW([0, nPos[1] - 1.4, nPos[2] - 0.3]), headToW([0, nPos[1] - 4.0, nPos[2] - 1.2])],
+        [0.60, 0.54],
         matInk,
         PID_HEAD,
         6,
@@ -1262,11 +1141,11 @@ function buildMalikethMesh(
       for (const s of [1, -1]) {
         eng.addTube(
           [
-            headToW([0, nPos[1] - 4.4, nPos[2] - 1.5]),
-            headToW([s * 2.7, nPos[1] - 5.1, nPos[2] - 2.5]),
-            headToW([s * 5.1, nPos[1] - 4.0 + mSmile * 0.8, nPos[2] - 4.2]),
+            headToW([0, nPos[1] - 4.0, nPos[2] - 1.2]),
+            headToW([s * 2.6, nPos[1] - 4.9, nPos[2] - 2.1]),
+            headToW([s * 5.0, nPos[1] - 3.6 + mSmile * 0.9, nPos[2] - 3.6]),
           ],
-          [0.40, 0.44, 0.34],
+          [0.54, 0.58, 0.44],
           matInk,
           PID_HEAD,
           6,
@@ -1274,13 +1153,14 @@ function buildMalikethMesh(
         );
       }
       if (isHappySit) {
+        // Adorable readable pink blep tongue peeking cleanly from beneath the `ω` smile when sitting/happy!
         eng.addEllipsoid(
           headToW,
-          [0, nPos[1] - 5.7, nPos[2] - 1.8],
-          [2.35, 1.5, 2.1],
+          [0, nPos[1] - 5.5, nPos[2] - 1.1],
+          [2.75, 1.95, 2.35],
           matTongue,
           PID_HEAD,
-          { n: 10 }
+          { n: 12 }
         );
       }
     }
@@ -1293,8 +1173,8 @@ function buildMalikethMesh(
   // Plump occipital/neck fur cloud core behind mask so 180° & +132° back views are lush & seamless
   eng.addEllipsoid(
     headToW,
-    [0, 4.0, -12.2],
-    [14.6 * maneSc, 13.8 * maneSc, 10.8 * maneSc],
+    [0, 3.4, -12.0],
+    [13.8 * maneSc, 12.6 * maneSc, 10.2 * maneSc],
     matFur,
     PID_MANE,
     { n: 18 }
@@ -1345,10 +1225,11 @@ function buildMalikethMesh(
         scB = maneSc * 1.04;
       }
 
-      const Ltot = pl.length * 1.10 * scB;
-      const wBase = pl.radii[0] * 0.92 * scB;
+      const Ltot = pl.length * 1.14 * scB;
+      const wBase = pl.radii[0] * 0.90 * scB;
       const uList = [0.0, 0.22, 0.46, 0.70, 0.88, 1.0];
-      const wMult = [0.96, 0.92, 0.76, 0.48, 0.24, 0.06];
+      // Crisp spiky anime mane tips
+      const wMult = [0.96, 0.90, 0.72, 0.44, 0.19, 0.03];
       const pts: Vec3[] = [];
       const rads: number[] = [];
       for (let si = 0; si < uList.length; si++) {
@@ -1365,10 +1246,6 @@ function buildMalikethMesh(
       eng.addTube(pts, rads, matFur, PID_MANE, 12, 2);
     }
   }
-
-  // ==================== 6. Expressive Swept-Back Armored Wolf Ears (Bounce + Listening Twitches!) ====================
-  addArmoredLeafEar(eng, anat, 1, pose.earL || {}, motion.earLOff, sdf, matAccessory, PID_EAR_L);
-  addArmoredLeafEar(eng, anat, -1, pose.earR || {}, motion.earROff, sdf, matAccessory, PID_EAR_R);
 }
 
 // ==================== Soft 2D Contact Shadows, Overlays & Debug Bones ====================
@@ -1523,7 +1400,7 @@ function drawCanineDebugBones(ctx: CanvasRenderingContext2D, anat: WolfAnatomy, 
   line([anat.withers, anat.frontR.scapula, anat.frontR.shoulder, anat.frontR.elbow, anat.frontR.wrist, anat.frontR.toe], '#ff5d73');
   line([anat.pelvis, anat.hindR.hip, anat.hindR.stifle, anat.hindR.hock, anat.hindR.paw, anat.hindR.toe], '#ff5d73');
   line([anat.pelvis, ...anat.tailPts], '#b07cff');
-  line([anat.pelvis, anat.lumbar, anat.chest, anat.neckMid, anat.occiput, anat.head, anat.hp(0, -1.5, 30.8)], '#EAB73C');
+  line([anat.pelvis, anat.lumbar, anat.chest, anat.neckMid, anat.occiput, anat.head, anat.hp(0, -1.2, 27.6)], '#EAB73C');
   ctx.restore();
 }
 
@@ -1571,10 +1448,10 @@ export function drawWebGLMalikethAnimal(
   sharedWebGLPetEngine.beginFrame();
   buildMalikethMesh(sharedWebGLPetEngine, anat, pose, sdf, stateTag);
 
-  // Clean orthographic frustum accommodating enlarged head, proud upright hindlegs & flowing mane
-  const camW = 242;
-  const camH = 242;
-  const upOff = 50;
+  // Clean orthographic frustum snugly framing b008b10 canine proportions & sweeping white mane
+  const camW = 224;
+  const camH = 224;
+  const upOff = 44;
 
   // 1. Soft 2D projected ground shadow & native back-layer FX
   ctx.save();

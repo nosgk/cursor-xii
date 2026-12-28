@@ -1895,14 +1895,40 @@ export function drawRig3DAnimal(
 ): CatSkeleton {
   const stateTag = inferRig3DState(pose, opts.clip);
 
-  // Route Maliketh / canine rig models to the true 3D WebGL2 MRT hardware Z-buffer renderer
-  // (gracefully falls back to drawSdfRigAnimal in headless non-WebGL test environments).
+  // Route Maliketh / canine SDF rig models to the crisp 2x-SSAA WebGL2 MRT 3D renderer
+  // (gracefully falling back to native CatRig.addAnimal('maliketh') or drawSdfRigAnimal in non-WebGL headless environments).
   if (model.sdfRig) {
     return drawWebGLMalikethAnimal(ctx, model, model.sdfRig, pose, stateTag, opts, solveSkeleton, {
       drawCatFx,
       drawSlash: drawDestinedDeathSlash,
       drawSpeech: drawHandBubble,
-      fallback: drawSdfRigAnimal,
+      fallback: (fCtx, fModel, fSdf, fPose, fState, fOpts, fSolve, fHooks) => {
+        const globalRig = (globalThis as unknown as {
+          CatRig?: {
+            COATS?: Record<string, unknown>;
+            draw?: (c: CanvasRenderingContext2D, p: CatPoseData, o: Record<string, unknown>) => CatSkeleton;
+            setMalikethDrawHint?: (h: Record<string, unknown> | null) => void;
+          };
+        }).CatRig;
+        if (fSdf.armorStyle === 'maliketh' && globalRig?.COATS?.maliketh && globalRig.draw) {
+          globalRig.setMalikethDrawHint?.({
+            ctx: fCtx,
+            x: fOpts.x,
+            y: fOpts.y,
+            scale: fOpts.scale,
+            clip: fOpts.clip,
+            phase: fOpts.phase,
+          });
+          try {
+            return globalRig.draw(fCtx, fPose, { ...fOpts, coat: 'maliketh' });
+          } finally {
+            globalRig.setMalikethDrawHint?.(null);
+            // Keep global CatRig.DIM consistent with the WebGL2 path (prevent leaking custom skull dims)
+            fSolve(fPose);
+          }
+        }
+        return drawSdfRigAnimal(fCtx, fModel, fSdf, fPose, fState, fOpts, fSolve, fHooks);
+      },
     });
   }
 
@@ -2668,9 +2694,9 @@ export function renderRig3DAvatar(
     externalMeshes,
     pose,
     {
-      x: size * 0.5,
+      x: size * (model.sdfRig ? 0.45 : 0.5),
       y: size * (model.sdfRig ? 1.24 : 1.38),
-      scale: size * (model.sdfRig ? 0.0098 : 0.0132),
+      scale: size * (model.sdfRig ? 0.0124 : 0.0132),
       clip: 'sit',
       shadow: false,
       outline: true,

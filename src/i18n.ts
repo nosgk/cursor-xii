@@ -386,9 +386,9 @@ const ZH: LocaleStrings = {
     label: '玛利喀斯 · 黑剑大狗狗',
     shortName: '玛利喀斯',
     description:
-      '艾尔登法环「黑剑」玛利喀斯 — 真 3D 骨骼建模大狗狗，黑金甲冑与蓬松白鬃、金环白尾、背负 3D 黑剑与命定之死黑红剑气。',
-    badge: '艾尔登法环 · 3D 建模',
-    subText: '真 3D 骨骼建模 · 背负黑剑 · 命定之死特效',
+      '艾尔登法环玛利喀斯 — 沿用本机经典狼犬造型，转换至 WebGL2 双通道 MRT + 2x-SSAA 贴肤甲冑渲染，保留 V 形战盔与护颊、10 簇白鬃、露肚皮胸甲与金环白尾，融合犬科步态与 6 层呼吸/惯性次级动态。',
+    badge: '艾尔登法环 · WebGL2 3D',
+    subText: '经典造型 · WebGL2 2x-SSAA 贴肤甲冑 · 增强动态',
   },
   dock: {
     move: { label: '移动', touchLabel: '行走' },
@@ -735,9 +735,9 @@ const EN: LocaleStrings = {
     label: 'Maliketh, the Black Blade',
     shortName: 'Maliketh',
     description:
-      'Elden Ring "Black Blade" Maliketh — true 3D skeletal hound with black-and-gold armor, white mane, gilded tail, back-mounted Black Blade, and Destined Death slashes.',
-    badge: 'Elden Ring · 3D Rig',
-    subText: 'True 3D skeletal model · Black Blade · Destined Death FX',
+      'Elden Ring Maliketh — classic local wolf-hound proportions converted to WebGL2 2-pass MRT 2x-SSAA flush skin-textured armor, V-hood war helm, 10-plume white mane, gilded tied-plume tail, and 6-layer living canine motion.',
+    badge: 'Elden Ring · WebGL2 3D',
+    subText: 'Classic model · WebGL2 2x-SSAA flush armor · Living motion',
   },
   dock: {
     move: { label: 'Move', touchLabel: 'Walk' },

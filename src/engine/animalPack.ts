@@ -575,7 +575,7 @@ export function createMaliketh3DZip(): Uint8Array {
     shortName: '玛利喀斯',
     author: 'Cursor XII 3D Rig',
     description:
-      '艾尔登法环玛利喀斯 — 真 3D 骨骼建模大狗狗：蓬松一体化白鬃、哥特黑金战盔面甲与贴肤盔甲纹理、可爱白肚皮、菱形腿甲、金环白毛大尾，动作流畅自然、高清无穿模。',
+      '艾尔登法环玛利喀斯 — 沿用本机经典狼犬造型，转换至 WebGL2 双通道 MRT + 2x-SSAA 贴肤甲冑渲染：V 形黑金战盔与护颊、10 簇一体化蓬松白鬃、露肚皮波浪胸甲、菱形护膝与金环白尾，融合犬科步态与 6 层呼吸/惯性次级动态。',
     kind: 'rig3d',
     rig3d: MALIKETH_3D_MODEL,
     audio: {

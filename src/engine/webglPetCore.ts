@@ -173,18 +173,33 @@ float aaStroke(float d, float hw) {
   return 1.0 - smoothstep(-fw * 0.85, fw * 0.85, ad);
 }
 
+// Reference-art Maliketh gothic V-hood visor lower rim profile (sharp V-beak over nose bridge -> sleek cheek arch -> temple flare)
+float helmRimEl(float az) {
+  float a = abs(az);
+  if (a < 0.56) {
+    return mix(0.015, 0.255, pow(a / 0.56, 0.86));
+  }
+  if (a < 0.96) {
+    float u = (a - 0.56) / (0.96 - 0.56);
+    // Subtle gothic temple brow-wing flare before sweeping upward cleanly into the white mane
+    return mix(0.255, 0.305, u) - sin(u * 3.14159) * 0.025;
+  }
+  float u = clamp((a - 0.96) / (1.58 - 0.96), 0.0, 1.0);
+  return mix(0.305, 0.78, u * u);
+}
+
 void main() {
   vec3 n = normalize(vN);
   if (!gl_FrontFacing) n = -n;
-  // Upper-left key light matching CatRig & b008b10 warm mauve cel shading
+  // Upper-left key light matching CatRig & warm mauve-pink hand-drawn cel washes
   vec3 L = normalize(vec3(-0.42, 0.76, 0.48));
   float ndl = dot(n, L);
-  float litFur = smoothstep(0.04, 0.16, ndl);
-  float litArm = smoothstep(0.02, 0.14, ndl);
+  float litFur = smoothstep(-0.02, 0.24, ndl);
+  float litArm = smoothstep(-0.04, 0.16, ndl);
 
   vec3 furCol = mix(uFurShade, uFur, litFur);
   vec3 armCol = mix(uArmorShade, uArmor, litArm);
-  vec3 goldCol = mix(uGold * 0.82, uGold, smoothstep(-0.25, 0.25, ndl));
+  vec3 goldCol = mix(uGold * 0.82, uGold * 1.06, smoothstep(-0.22, 0.26, ndl));
 
   vec3 col = uLitMode > 0.5 ? mix(uShade, uBase, litFur) : uBase;
   float skinId = floor(vUV.x + 0.5);
@@ -197,84 +212,71 @@ void main() {
     float sA = vUV.w; // +-1 = left/right flanks
     float ang = atan(sA, cA);
     float frontW = max(0.0, cA);
-    float scallop = cos(ang * 6.0) * 0.046;
+    float scallop = cos(ang * 7.0) * 0.052;
     // Sleeveless armhole curve on upper-front flanks so fluffy white shoulders emerge cleanly!
-    float shoulderZone = exp(-pow((abs(sA) - 0.94) / 0.23, 2.0)) * (0.45 + 0.55 * frontW);
+    float shoulderZone = exp(-pow((abs(sA) - 0.94) / 0.24, 2.0)) * (0.45 + 0.55 * frontW);
 
-    // 1a. Scalloped Chest Cuirass (sleeveless armholes reveal fluffy white shoulders; exposes white belly below!)
-    float tLow = 0.53 - frontW * 0.03 + scallop + shoulderZone * 0.16;
-    float tHigh = 1.04 + frontW * 0.14 - shoulderZone * 0.13;
+    // 1a. Scalloped Matte Slate Chest Cuirass (sleeveless armholes reveal white shoulders; exposes fluffy white belly below!)
+    float tLow = 0.56 + frontW * 0.04 + scallop + shoulderZone * 0.14;
+    float tHigh = 1.04 + frontW * 0.14 - shoulderZone * 0.12;
     float dCuirass = max(tLow - t, t - tHigh);
     float mCuirass = aaMask(dCuirass);
 
-    // 1b. Pelvis Waist V-Armor (front V-dip, cleanly exposing white belly between chest & waist!)
-    float vDip = pow(frontW, 1.5) * 0.10;
+    // 1b. Pelvis Waist V-Armor (clean front V-dip, exposing white belly between chest & waist!)
+    float vDip = pow(frontW, 1.45) * 0.10;
     float hipCut = exp(-pow((abs(sA) - 0.92) / 0.25, 2.0)) * 0.05;
     float tWLow = -0.04 - vDip + hipCut;
-    float tWHigh = 0.22 - vDip * 0.25;
+    float tWHigh = 0.19 - vDip * 0.22;
     float dWaist = max(tWLow - t, t - tWHigh);
     float mWaist = aaMask(dWaist);
 
     col = furCol;
 
-    // Cute subtle belly curve mark on exposed white tummy (exact b008b10 touch!)
+    // Cute subtle belly curve mark on exposed white tummy
     if (cA > 0.65) {
       float bx = sA * 4.5;
-      float by = (t - 0.36) * 8.0 + 0.14 * bx * bx;
+      float by = (t - 0.37) * 8.0 + 0.14 * bx * bx;
       float bellyArc = aaStroke(by, 0.12) * (1.0 - smoothstep(0.6, 0.9, abs(bx)));
-      col = mix(col, vec3(0.66, 0.60, 0.62), bellyArc * 0.72);
+      col = mix(col, vec3(0.68, 0.60, 0.63), bellyArc * 0.68);
     }
 
-    // Apply Chest Cuirass skin texture + clean gold bands & comic ink hem
+    // Apply clean matte-slate Chest Cuirass: ONLY 2 crisp gold lines (collar trim + sweeping lower-chest V-band) above dark scalloped hem!
     if (mCuirass > 0.001 || abs(dCuirass) < 0.05) {
       vec3 cCol = armCol;
-      // Subtle lower gold trim near scalloped hem (matching Ref #1, #3, #4, #5!)
-      float tLowGold = mix(tLow, tHigh, 0.14);
-      cCol = mix(cCol, goldCol, aaStroke(t - tLowGold, 0.017));
-      // Refined mid-chest gold V-band
-      float tMidGold = mix(tLow, tHigh, 0.54);
+      // Single clean sweeping gold chest chevron band above the scalloped dark slate hem
+      float tMidGold = mix(tLow, tHigh, 0.36) - frontW * 0.050 + cos(ang * 2.0) * 0.012;
       cCol = mix(cCol, goldCol, aaStroke(t - tMidGold, 0.020));
-      // Gold neck collar trim right inside upper border
-      cCol = mix(cCol, goldCol, aaStroke(t - (tHigh - 0.026), 0.022));
+      // Crisp gold neck collar & sleeveless shoulder rim right inside upper border
+      cCol = mix(cCol, goldCol, aaStroke(t - (tHigh - 0.030), 0.022));
       col = mix(col, cCol, mCuirass);
-      // Razor-sharp comic ink outline along outer cuirass boundary
-      col = mix(col, uInk, aaStroke(dCuirass, 0.015) * 0.95);
+      // Razor-sharp comic ink outline along outer cuirass boundary & scalloped hem
+      col = mix(col, uInk, aaStroke(dCuirass, 0.016) * 0.96);
     }
 
-    // Apply Pelvis Waist V-Armor skin texture + top & lower gold trim & comic ink border
+    // Apply Pelvis Waist V-Armor skin texture + crisp gold top & V-dip hem trim
     if (mWaist > 0.001 || abs(dWaist) < 0.05) {
       vec3 wCol = armCol;
-      wCol = mix(wCol, goldCol, aaStroke(t - (tWHigh - 0.024), 0.020));
-      wCol = mix(wCol, goldCol, aaStroke(t - (tWLow + 0.028), 0.015));
+      wCol = mix(wCol, goldCol, aaStroke(t - (tWHigh - 0.026), 0.021));
+      wCol = mix(wCol, goldCol, aaStroke(t - (tWLow + 0.028), 0.016));
       col = mix(col, wCol, mWaist);
-      col = mix(col, uInk, aaStroke(dWaist, 0.015) * 0.95);
+      col = mix(col, uInk, aaStroke(dWaist, 0.015) * 0.96);
     }
   }
 
-  // -------- SKIN 2: Forelimb (Clean White Shoulder/Elbow/Paw + Flush Striped Forearm Bracer & Subtle Upper Cuff) --------
+  // -------- SKIN 2: Forelimb (Clean White Shoulder/Upper-Arm/Paw + Sleek Banded Forearm Bracer!) --------
   else if (skinId == 2.0) {
     float t = vUV.y; // 0 = scapula, 0.25 = shoulder, 0.52 = elbow, 0.88 = wrist, 1.0 = paw
     col = furCol;
 
-    // Main forearm bracer (elbow -> wrist), clean dual thin gold cuffs matching b008b10 & Ref #1-4
-    float dBracer = max(0.56 - t, t - 0.84);
+    // Clean sleek forearm bracer (elbow -> wrist) with twin bold gold cuffs, keeping upper shoulder & wrist/paw bright fluffy white!
+    float dBracer = max(0.46 - t, t - 0.81);
     float mBracer = aaMask(dBracer);
     if (mBracer > 0.001 || abs(dBracer) < 0.05) {
       vec3 bCol = armCol;
-      bCol = mix(bCol, goldCol, aaStroke(t - 0.615, 0.016));
-      bCol = mix(bCol, goldCol, aaStroke(t - 0.785, 0.016));
+      bCol = mix(bCol, goldCol, aaStroke(t - 0.525, 0.019));
+      bCol = mix(bCol, goldCol, aaStroke(t - 0.745, 0.019));
       col = mix(col, bCol, mBracer);
-      col = mix(col, uInk, aaStroke(dBracer, 0.013) * 0.95);
-    }
-
-    // Subtle upper-arm charcoal-gold wrap (leaving white fluffy shoulder & elbow!)
-    float dUpper = max(0.32 - t, t - 0.45);
-    float mUpper = aaMask(dUpper);
-    if (mUpper > 0.001 || abs(dUpper) < 0.04) {
-      vec3 uCol = armCol;
-      uCol = mix(uCol, goldCol, aaStroke(t - 0.385, 0.015));
-      col = mix(col, uCol, mUpper);
-      col = mix(col, uInk, aaStroke(dUpper, 0.012) * 0.92);
+      col = mix(col, uInk, aaStroke(dBracer, 0.014) * 0.96);
     }
   }
 
@@ -296,123 +298,125 @@ void main() {
       col = mix(col, uInk, aaStroke(dThigh, 0.014) * 0.95);
     }
 
-    // 3b. Iconic Gold-Framed Diamond Knee Plate painted FLUSH squarely on the forward Stifle (Ref #3 & b008b10!)
-    if (cA > 0.10) {
-      float du = (t - 0.37) / 0.115;
-      float dv = sA / 0.64;
+    // 3b. Iconic Gold-Framed Diamond Knee Plate painted FLUSH squarely on the forward Stifle
+    if (cA > 0.08) {
+      float du = (t - 0.37) / 0.125;
+      float dv = sA / 0.68;
       float dDia = abs(du) + abs(dv) - 1.0;
       float mDia = aaMask(dDia);
       if (mDia > 0.001 || abs(dDia) < 0.25) {
         vec3 dCol = armCol;
-        dCol = mix(dCol, goldCol, aaStroke(dDia + 0.14, 0.13));
+        dCol = mix(dCol, goldCol, aaStroke(dDia + 0.16, 0.15));
         col = mix(col, dCol, mDia);
         col = mix(col, uInk, aaStroke(dDia, 0.11) * 0.96);
       }
     }
 
-    // 3c. Clean white furry wolf hock -> Sleek charcoal-gold Ankle Greave on vertical metatarsus (hock -> paw)!
-    float dGreave = max(0.74 - t, t - 0.90);
+    // 3c. Clean white furry wolf hock -> Sleek charcoal-gold Ankle Greave (hock -> ankle, leaving fluffy white paw bright!)
+    float dGreave = max(0.73 - t, t - 0.88);
     float mGreave = aaMask(dGreave);
     if (mGreave > 0.001 || abs(dGreave) < 0.05) {
       vec3 gCol = armCol;
-      gCol = mix(gCol, goldCol, aaStroke(t - 0.85, 0.015));
+      gCol = mix(gCol, goldCol, aaStroke(t - 0.835, 0.018));
       col = mix(col, gCol, mGreave);
-      col = mix(col, uInk, aaStroke(dGreave, 0.013) * 0.95);
+      col = mix(col, uInk, aaStroke(dGreave, 0.014) * 0.96);
     }
   }
 
   // -------- SKIN 4: Tied-Plume Tail (Flush Charcoal-and-Gold Tie Ring right at the Pinch!) --------
   else if (skinId == 4.0) {
     float u = vUV.y;
-    float bandAt = vUV.z - 0.032;
+    float bandAt = vUV.z - 0.030;
     col = furCol;
-    float dBand = abs(u - bandAt) - 0.062;
+    float dBand = abs(u - bandAt) - 0.064;
     float mBand = aaMask(dBand);
     if (mBand > 0.001 || abs(dBand) < 0.04) {
       vec3 rCol = armCol;
-      rCol = mix(rCol, goldCol, aaStroke(u - (bandAt - 0.036), 0.016));
-      rCol = mix(rCol, goldCol, aaStroke(u - (bandAt + 0.036), 0.016));
+      rCol = mix(rCol, goldCol, aaStroke(u - (bandAt - 0.038), 0.018));
+      rCol = mix(rCol, goldCol, aaStroke(u - (bandAt + 0.038), 0.018));
       col = mix(col, rCol, mBand);
-      col = mix(col, uInk, aaStroke(dBand, 0.014) * 0.95);
+      col = mix(col, uInk, aaStroke(dBand, 0.015) * 0.96);
     }
   }
 
-  // -------- SKIN 5: Redesigned Gothic Wolf Visor Mask (Ref Image: Pointed Crown, Sweeping Eye-Arch, Sharp Nose Beak, Broad Curved Cheek Shields!) --------
+  // -------- SKIN 5: Reference-Art Gothic Kite V-Hood Visor + Crisp Cheek Guards + Rosy Blush (NO Black Ear Flaps!) --------
   else if (skinId == 5.0) {
-    // vUV.yzw = continuous head-local (lx, ly, lz) across BOTH skull and enlarged elongated wolf snout!
+    // vUV.yzw = continuous head-local (lx, ly, lz) across BOTH skull and elongated b008b10 wolf snout!
     vec3 lp = vUV.yzw;
-    float ax = abs(lp.x);
+    float rXZ = max(length(lp.xz), 1e-4);
+    float az = atan(lp.x, lp.z);
+    float el = atan(lp.y, rXZ);
+    float aAz = abs(az);
 
     col = furCol;
 
-    // 1. Lower front visor edge: dips along upper snout bridge -> arches UP over eyes -> sweeps DOWN into broad curved cheek shields!
-    float eyeArch = exp(-pow((ax - 9.0) / 4.2, 2.0)) * 5.4;
-    float cheekDrop = smoothstep(10.2, 15.8, ax) * 5.2;
-    float bridgeBase = mix(-1.2, -2.2, smoothstep(14.0, 29.0, lp.z));
-    float yRim = bridgeBase + eyeArch - cheekDrop;
-    float dLower = yRim - lp.y;
+    // 1. Sleek Gothic Kite/V-Hood Visor: sharp V-beak dipping along nose bridge -> temple wing flare -> pointed gothic crown peak!
+    float rEl = helmRimEl(az);
+    // Pointed gothic crown-gable back edge: peaks cleanly at center crest (aAz=0) and sweeps forward cleanly into the white mane!
+    float dBack = (-lp.z - 4.0 + pow(aAz, 1.12) * 4.4 - max(0.0, lp.y - 6.0) * 0.24) * 0.062;
+    float dHood = max(rEl - el, dBack);
+    // Crisp pointed V-beak stopping neatly right above the glossy dark puppy nose!
+    float dNoseCut = (lp.z - 25.4) * 0.085;
+    dHood = max(dHood, dNoseCut);
+    float mHood = aaMask(dHood);
 
-    // 2. Tapered gothic nose-bridge beak on projecting snout (lz > 13.5), converging cleanly above the dark wolf nose!
-    float snoutT = smoothstep(13.0, 17.5, lp.z);
-    float wBeak = max(0.0, 29.6 - lp.z) * 0.66;
-    float dBeakSide = mix(-14.0, ax - wBeak, snoutT);
-    float dBeakTip = lp.z - 29.5;
+    // 2. Signature Reference-Art Elongated Triangular Cheek Guards (cleanly separated below V-visor rim so white cheek & rosy blush shine!)
+    float cgTop = rEl - 0.052;
+    float cgBot = -0.47;
+    float cgU = clamp((cgTop - el) / max(0.01, cgTop - cgBot), 0.0, 1.0);
+    float cgCenter = mix(0.76, 0.72, cgU);
+    float cgHalf = mix(0.185, 0.036, cgU);
+    float dCheek = max(abs(aAz - cgCenter) - cgHalf, max(cgBot - el, el - cgTop));
+    dCheek = max(dCheek, (-lp.z - 0.2) * 0.085);
+    float mCheek = aaMask(dCheek);
 
-    // 3. Top gothic crown gable (^) sloping cleanly from forehead peak down to ear corners, + smooth back cutoff!
-    float yCrownPeak = 18.6 - ax * 0.62;
-    float dCrownGable = (lp.y - yCrownPeak) * smoothstep(-3.0, 5.0, lp.z);
-    float zBack = -6.0 + ax * 0.42 - max(0.0, lp.y - 6.0) * 0.25;
-    float dBack = zBack - lp.z;
-
-    // Smooth-max union of constraints in true head-local world units -> silky smooth curves + uniform gold border width!
-    float k = 1.15;
-    float dFront = max(dLower, dBeakSide) + max(0.0, k - abs(dLower - dBeakSide)) * max(0.0, k - abs(dLower - dBeakSide)) / (4.0 * k);
-    float dFront2 = max(dFront, dBeakTip);
-    float dTop = max(dBack, dCrownGable);
-    float dMask = max(dFront2, dTop);
-    float mMask = aaMask(dMask);
-
-    // Rosy anime blush ticks ('///') cleanly on the white fur cheeks right under the golden eye-arch!
-    if (mMask < 0.5 && lp.z > 12.5) {
-      float bx = ax - 8.0;
-      float by = lp.y - (-2.8);
+    // Rosy anime blush ticks ('///') snugly on bright white cheeks right below the golden V-visor rim
+    if (mHood < 0.5 && mCheek < 0.5 && lp.z > 13.0) {
+      float bx = abs(lp.x) - 6.6;
+      float by = lp.y - (-1.4);
       if (abs(bx) < 3.6 && abs(by) < 2.2) {
         float slash = 0.0;
         for (int s = -1; s <= 1; s++) {
           float ox = bx - float(s) * 1.38;
-          float dTick = abs(ox - by * 0.42) - 0.28;
-          float dLen = abs(by) - 1.18;
+          float dTick = abs(ox - by * 0.40) - 0.34;
+          float dLen = abs(by) - 1.32;
           slash = max(slash, aaMask(max(dTick, dLen)));
         }
-        col = mix(col, uBlush, slash * mix(0.70, 0.94, uHappy));
+        col = mix(col, uBlush, slash * mix(0.84, 1.0, uHappy));
       }
     }
 
-    // Matte charcoal gothic visor mask + crisp uniform gold perimeter trim + single clean gold center ridge (NO forehead dots!)
-    if (mMask > 0.001 || abs(dMask) < 1.8) {
+    // Paint clean matte-slate Gothic V-hood visor with bold crisp gold perimeter border & sleek gold center ridge!
+    if (mHood > 0.001 || abs(dHood) < 0.09) {
       vec3 hCol = armCol;
-      // 1. Crisp uniform-width gold outer rim along crown gable, cheeks, eye-arch & nose beak!
-      float goldRim = aaStroke(dMask + 0.92, 0.68);
+      float goldRim = aaStroke(dHood + 0.037, 0.027);
       hCol = mix(hCol, goldCol, goldRim);
-      // 2. Single sleek uniform gold center ridge running straight from crown peak to nose-bridge beak tip!
-      float centerCrest = aaStroke(lp.x, 0.56) * smoothstep(-4.0, 2.0, lp.z);
+      // Single bold antique-gold center crest ridge running from crown gable straight down to V-beak tip
+      float centerCrest = aaStroke(lp.x, 0.62) * smoothstep(-3.8, 1.5, lp.z);
       hCol = mix(hCol, goldCol, centerCrest);
 
-      col = mix(col, hCol, mMask);
-      // Crisp comic ink contour cleanly separating the gothic mask from creamy white wolf fur!
-      col = mix(col, uInk, aaStroke(dMask, 0.44) * 0.96);
+      col = mix(col, hCol, mHood);
+      col = mix(col, uInk, aaStroke(dHood, 0.021) * 0.97);
+    }
+
+    // Paint distinct gold-framed elongated triangular cheek guards cleanly on both cheeks!
+    if (mCheek > 0.001 || abs(dCheek) < 0.08) {
+      vec3 cCol = armCol;
+      float cgGold = aaStroke(dCheek + 0.030, 0.023);
+      cCol = mix(cCol, goldCol, cgGold);
+      col = mix(col, cCol, mCheek);
+      col = mix(col, uInk, aaStroke(dCheek, 0.019) * 0.97);
     }
   }
 
-  // -------- SKIN 6: Sleek Armored Wolf Ears (Matte Charcoal + Refined Gold Trim + Dark Inner Ear Dish) --------
+  // -------- SKIN 6: Prominent Armored Wolf Ears (Matte Charcoal + Crisp Gold Trim + Dark Inner Ear Dish) --------
   else if (skinId == 6.0) {
     float vTip = vUV.y;    // 0 base -> 1 tip
     float uEdge = vUV.z;   // -1..+1 across leaf width
     float isFront = vUV.w; // > 0 front cupped face, <= 0 convex back
     col = armCol;
-    // Refined clean gold rim matching reference image (crisp edge accent, not chunky yellow block!)
-    float dRim = min(1.0 - abs(uEdge), 1.0 - vTip * 0.94);
-    float mGold = aaMask(dRim - 0.11);
+    float dRim = min(1.0 - abs(uEdge), 1.0 - vTip * 0.93);
+    float mGold = aaMask(dRim - 0.14);
     col = mix(col, goldCol, mGold);
     // Dark recessed inner ear bowl on front face
     if (isFront > 0.05) {
