@@ -18,6 +18,14 @@ import {
   drawEarScratchWink,
   drawSpeechlessOverlay,
 } from './idleBehaviors';
+import {
+  IdlePlayController,
+  PettingVariantController,
+  PoseTransitionSmoother,
+  SleepVariantController,
+  SwitchEntranceController,
+  drawHappyTongueBlep,
+} from './petBehaviors';
 import type { CursorHintValue, CustomColors, PointerStyle, SpeciesId } from './types';
 
 const TAU = Math.PI * 2;
@@ -360,6 +368,15 @@ export interface OverlayPaintInput {
     stripesEnabled?: boolean | null;
     stripeColor?: string | null;
   };
+  /** Optional viewport dimensions for idle wool-ball bounds & entrance trajectory. */
+  viewportWidth?: number;
+  viewportHeight?: number;
+  /** Enable multiple sleep pose variants (curled ball, belly-up, sprawl, classic). */
+  sleepVariants?: boolean;
+  /** Enable multiple petting variants (tongue wiggle, belly rub, nuzzle-knead, classic). */
+  pettingVariants?: boolean;
+  /** Enable probabilistic idle self-play / wool-ball play before sleeping. */
+  idlePlay?: boolean;
 }
 
 export interface OverlayPaintResult {
@@ -371,9 +388,13 @@ export interface OverlayPaintResult {
   pose: CatPoseData;
   sleepMarks: SleepMarksPlacement;
   sleeping: boolean;
+  deepSleeping: boolean;
   ballActive: boolean;
   groomingActive: boolean;
   speechlessActive: boolean;
+  idlePlayActive: boolean;
+  entranceActive: boolean;
+  idleBallPos?: { x: number; y: number } | null;
 }
 
 /**
@@ -547,6 +568,13 @@ export class OverlayChoreography {
   private rawShakeSoftCooldown = 0;
   private readonly groomScheduler = new IdleGroomScheduler();
   private readonly speechless = new SpeechlessTracker();
+  private readonly sleepVariants = new SleepVariantController();
+  private readonly pettingVariants = new PettingVariantController();
+  private readonly switchEntrance = new SwitchEntranceController();
+  private readonly idlePlay = new IdlePlayController();
+  private readonly poseSmoother = new PoseTransitionSmoother();
+  private wakeAnchor: { x: number; y: number } | null = null;
+  private wakeReleaseTimer = 0;
 
   constructor(private audioCallbacks: OverlayAudioCallbacks = {}) {}
 
@@ -571,6 +599,35 @@ export class OverlayChoreography {
     this.rawShakeSoftCooldown = 0;
     this.groomScheduler.reset();
     this.speechless.reset();
+    this.sleepVariants.reset();
+    this.pettingVariants.reset();
+    this.switchEntrance.cancel();
+    this.idlePlay.reset();
+    this.poseSmoother.reset();
+    this.wakeAnchor = null;
+    this.wakeReleaseTimer = 0;
+  }
+
+  /** Starts the far-to-near Z-shaped pet-switch entrance & affectionate greeting. */
+  triggerSwitchEntrance(
+    targetX: number,
+    targetY: number,
+    viewW: number,
+    viewH: number,
+    scale: number,
+    reducedMotion = false
+  ): void {
+    this.groomScheduler.cancel();
+    this.idlePlay.onUserInterrupt();
+    this.speechless.reset();
+    this.sleepVariants.reset();
+    this.pettingVariants.reset();
+    this.poseSmoother.reset();
+    this.catchBall = null;
+    this.releasePaw = null;
+    this.wakeAnchor = null;
+    this.wakeReleaseTimer = 0;
+    this.switchEntrance.start(targetX, targetY, viewW, viewH, scale, reducedMotion);
   }
 
   setLoading(busy: boolean): void {
@@ -897,7 +954,8 @@ export class OverlayChoreography {
     dt: number,
     scale: number,
     state: string,
-    direct: boolean
+    direct: boolean,
+    skipBudgetClamp = false
   ): void {
     const b = o.body;
     const oldX = b.x;
@@ -912,7 +970,11 @@ export class OverlayChoreography {
       b.y = ty;
       b.vx = 0;
       b.vy = 0;
-    } else if ((resting && distance < 118 * scale) || (distance < 2.6 && Math.hypot(b.vx, b.vy) < 1)) {
+    } else if (
+      state === 'wake' ||
+      (resting && distance < 118 * scale) ||
+      (distance < 2.6 && Math.hypot(b.vx, b.vy) < 1)
+    ) {
       b.vx = 0;
       b.vy = 0;
     } else {
@@ -934,14 +996,16 @@ export class OverlayChoreography {
       b.vy = (b.vy - rate * cy * dt) * decay;
     }
 
-    const lag = Math.hypot(tx - b.x, ty - b.y);
-    const budget = Math.max(44, Math.min(72, 90 * scale));
-    if (lag > budget) {
-      const k = budget / lag;
-      b.x = tx + (b.x - tx) * k;
-      b.y = ty + (b.y - ty) * k;
-      b.vx *= k;
-      b.vy *= k;
+    if (state !== 'wake' && !skipBudgetClamp) {
+      const lag = Math.hypot(tx - b.x, ty - b.y);
+      const budget = Math.max(44, Math.min(72, 90 * scale));
+      if (lag > budget) {
+        const k = budget / lag;
+        b.x = tx + (b.x - tx) * k;
+        b.y = ty + (b.y - ty) * k;
+        b.vx *= k;
+        b.vy *= k;
+      }
     }
     b.stepX = b.x - oldX;
     b.stepY = b.y - oldY;
@@ -1513,7 +1577,11 @@ export class OverlayChoreography {
     const fold = Boolean(b && age >= 0 && cat.state === 'sit');
     const wake = Boolean(this.orbit?.guarding && age < 0 && travel > 0);
     const rising = Boolean(this.orbit?.quickRise && cat.state === 'wake');
-    const suspendSleep = this.groomScheduler.isSuspendingSleep || this.speechless.isActive;
+    const suspendSleep =
+      this.groomScheduler.isSuspendingSleep ||
+      this.speechless.isActive ||
+      this.idlePlay.isSuspendingSleep ||
+      this.switchEntrance.isActive;
     const hasCustomSleep = typeof customSleepSec === 'number' && Number.isFinite(customSleepSec);
     if (this.orbit && !rising) this.orbit.quickRise = 0;
 
@@ -1823,6 +1891,11 @@ export class OverlayChoreography {
       pounceDirY = 0,
       disabledActions = [],
       appearance,
+      viewportWidth = 1440,
+      viewportHeight = 900,
+      sleepVariants = false,
+      pettingVariants = true,
+      idlePlay = false,
     } = input;
 
     syncActiveAnimal(species, customColors, appearance);
@@ -1852,6 +1925,12 @@ export class OverlayChoreography {
       this.gap = distance;
       this.groomScheduler.reset();
       this.speechless.reset();
+      this.sleepVariants.reset();
+      this.pettingVariants.reset();
+      this.idlePlay.reset();
+      this.poseSmoother.reset();
+      this.wakeAnchor = null;
+      this.wakeReleaseTimer = 0;
       this.rawShake.reset();
       this.lastRawShakeX = hotspotCanvasX;
       this.lastRawShakeY = hotspotCanvasY;
@@ -2264,10 +2343,46 @@ export class OverlayChoreography {
       cancel || !walking || w > 0 || rail > 0.12
     );
     if (coasting && !o.coast) o.recover = 0.12;
-    if (o.coast) {
-      this.coastBody(o, dt);
+    if (c.state === 'sleep' || c.state === 'lieDown') {
+      if (!this.wakeAnchor) {
+        this.wakeAnchor = { x: o.body.x, y: o.body.y };
+      }
+      this.wakeReleaseTimer = 0;
+    }
+
+    if (c.state === 'wake' && !drag && !reducedMotion) {
+      if (!this.wakeAnchor) {
+        this.wakeAnchor = { x: o.body.x, y: o.body.y };
+      }
+      o.body.x = this.wakeAnchor.x;
+      o.body.y = this.wakeAnchor.y;
+      o.body.vx = 0;
+      o.body.vy = 0;
+      o.body.stepX = 0;
+      o.body.stepY = 0;
+      o.body.rise = 0;
+      this.wakeReleaseTimer = 0.38;
     } else {
-      this.followBody(o, screenX + dx, screenY + dy, dt, scale, c.state, drag || w > 0 || reducedMotion);
+      if (c.state !== 'sleep' && c.state !== 'lieDown') {
+        this.wakeAnchor = null;
+      }
+      if (this.wakeReleaseTimer > 0) {
+        this.wakeReleaseTimer = Math.max(0, this.wakeReleaseTimer - dt);
+      }
+      if (o.coast) {
+        this.coastBody(o, dt);
+      } else {
+        this.followBody(
+          o,
+          screenX + dx,
+          screenY + dy,
+          dt,
+          scale,
+          c.state,
+          drag || w > 0 || reducedMotion,
+          this.wakeReleaseTimer > 0
+        );
+      }
     }
 
     dx = o.body.x - screenX;
@@ -2707,7 +2822,15 @@ export class OverlayChoreography {
       }
     }
 
-    if ((idleAge >= 0 && idleAge <= 0.08) || this.catchBall) {
+    const deferGatherForIdlePlay =
+      idlePlay &&
+      !reducedMotion &&
+      !restDisabled &&
+      !this.catchBall &&
+      !o.guarding &&
+      (this.idlePlay.isActive || this.idlePlay.pendingForcedSleep || !this.idlePlay.hasDecidedForCurrentIdle);
+
+    if (!this.switchEntrance.isActive && !deferGatherForIdlePlay && ((idleAge >= 0 && idleAge <= 0.08) || this.catchBall)) {
       const settled = walking && o.still > 0.14 && Math.hypot(o.body.vx, o.body.vy) < 15;
       const resting = c.state === 'sit' || c.state === 'idle' || Boolean(this.catchBall && c.state === 'lieDown');
       const blocked =
@@ -2740,21 +2863,90 @@ export class OverlayChoreography {
       pose = this.findBall(o, pose, c.state, now, dx, dy, scale, moving, travel, idleAge, cancel);
     }
 
-    // SpaceX-Vision PR #3: sustained speechless ('...') when outrun (paused while agile pounce is lunging)
-    const speechlessRes = this.speechless.update(
-      now,
-      hotspotCanvasX,
-      hotspotCanvasY,
-      cx,
-      cy,
-      c.state,
-      pose,
-      {
-        enabled: speechlessReaction && !reducedMotion && this.pounceAir < 0.15 && this.pounceCrouch < 0.15,
-        dragging: drag,
-        interrupted: interrupt,
+    let renderScale = scale;
+    let renderOpacity = opacity;
+    let drawClip = c.state;
+    let tongueOut = 0;
+    let sourceKey = 'ctrl';
+    let entranceActive = false;
+
+    // 1. Pet-switch Z-run entrance + affectionate greeting (overrides normal layers until finished or interrupted)
+    if (this.switchEntrance.isActive) {
+      const ent = this.switchEntrance.update(dt, species, {
+        targetX: cx,
+        targetY: cy,
+        interrupted: Boolean(interrupt || reducedMotion),
+      });
+      if (ent.justArrived) {
+        this.audioCallbacks.onMeow?.({ loud: 0.42 });
       }
-    );
+      if (ent.active && ent.pose) {
+        entranceActive = true;
+        cx = ent.x;
+        cy = ent.y;
+        renderScale = scale * ent.scaleMultiplier;
+        renderOpacity = opacity * ent.alpha;
+        pose = ent.pose;
+        tongueOut = ent.tongueOut;
+        drawClip = ent.phase === 'run' ? 'run' : 'sit';
+        sourceKey = `entrance:${ent.phase}`;
+        o.body.x = cx;
+        o.body.y = cy;
+      }
+    }
+
+    // 2. SpaceX-Vision PR #3: sustained speechless ('...') when outrun (paused while agile pounce or entrance is active)
+    const speechlessRes = entranceActive
+      ? { active: false, pose: null as CatPoseData | null, eyes: 0, dots: null as [number, number, number] | null }
+      : this.speechless.update(
+          now,
+          hotspotCanvasX,
+          hotspotCanvasY,
+          cx,
+          cy,
+          c.state,
+          pose,
+          {
+            enabled: speechlessReaction && !reducedMotion && this.pounceAir < 0.15 && this.pounceCrouch < 0.15,
+            dragging: drag,
+            interrupted: interrupt,
+          }
+        );
+
+    // 3. Probabilistic idle play before sleep (self belly-roll OR side-rolling wool ball -> MUST sleep after!)
+    const idlePlayRes = this.idlePlay.update({
+      dt,
+      state: c.state,
+      basePose: pose,
+      petX: cx,
+      petY: cy,
+      scale,
+      species,
+      idleSleepSec: typeof idleSleepSec === 'number' && Number.isFinite(idleSleepSec) ? idleSleepSec : 3.5,
+      boundsW: viewportWidth,
+      boundsH: viewportHeight,
+      enabled:
+        idlePlay &&
+        !entranceActive &&
+        !speechlessRes.active &&
+        !restDisabled &&
+        !this.catchBall &&
+        !o.guarding &&
+        !o.search &&
+        !drag,
+      interrupted: Boolean(interrupt || travel > 1.2),
+      reducedMotion,
+    });
+
+    if (idlePlayRes.batHitSide) {
+      this.audioCallbacks.onHit?.({ side: idlePlayRes.batHitSide, x: cx, y: cy });
+    }
+    if (idlePlayRes.requestImmediateSleep && !restDisabled) {
+      this.groomScheduler.cancel();
+      this.cat.trigger('lieDown');
+    }
+
+    // 4. Sitting idle grooming (when not in entrance, speechless, or idle play)
     let groomRes = {
       active: false,
       suspendsSleep: false,
@@ -2762,8 +2954,7 @@ export class OverlayChoreography {
       squintAmount: 0,
       kind: null as 'lickPaw' | 'earScratch' | null,
     };
-    if (speechlessRes.active && speechlessRes.pose) {
-      pose = speechlessRes.pose;
+    if (entranceActive || speechlessRes.active || idlePlayRes.active || this.idlePlay.pendingForcedSleep) {
       this.groomScheduler.cancel();
     } else if (
       idleGrooming &&
@@ -2782,18 +2973,61 @@ export class OverlayChoreography {
         true,
         Boolean(interrupt || travel > 0.5)
       );
-      if (groomRes.pose) {
-        pose = groomRes.pose;
-      }
     } else if (this.groomScheduler.isSuspendingSleep) {
       this.groomScheduler.cancel();
     }
 
-    // Compute composited sleep-marks placement (optional GPU-animated Zzz)
+    // 5. Petting ("抚摸") variants & Sleep variants + Deep-sleep ("ZZZ") gating
+    const petRes =
+      !entranceActive && pettingVariants
+        ? this.pettingVariants.update(c.state, pose, dt, species, reducedMotion)
+        : { active: false, variant: 'classicSpin' as const, pose, tongueOut: 0 };
+
+    const sleepDt = c.state === 'sleep' ? elapsed : dt;
+    const sleepRes = this.sleepVariants.update(
+      c.state,
+      pose,
+      sleepDt,
+      species,
+      reducedMotion || !sleepVariants
+    );
+
+    if (entranceActive) {
+      // Pose already set from switchEntrance
+    } else if (speechlessRes.active && speechlessRes.pose) {
+      pose = speechlessRes.pose;
+      sourceKey = 'speechless';
+    } else if (idlePlayRes.active && idlePlayRes.pose) {
+      pose = idlePlayRes.pose;
+      tongueOut = Math.max(tongueOut, idlePlayRes.tongueOut);
+      drawClip = idlePlayRes.kind === 'ballBatFly' ? 'pawLeft' : 'sit';
+      sourceKey = `idlePlay:${idlePlayRes.kind}`;
+    } else if (groomRes.active && groomRes.pose) {
+      pose = groomRes.pose;
+      sourceKey = 'groom';
+    } else if (petRes.active) {
+      pose = petRes.pose;
+      tongueOut = Math.max(tongueOut, petRes.tongueOut);
+      sourceKey = `petting:${petRes.variant}`;
+    } else if (c.state === 'lieDown' || c.state === 'sleep' || c.state === 'wake') {
+      pose = sleepRes.pose;
+      sourceKey = c.state === 'wake' ? 'sleep:wake' : `sleep:${sleepRes.variant}`;
+    }
+
+    // Unified C2 quintic pose transition smoother across behavioral layers when enhanced behaviors are active
+    const useEnhancedSmoothing =
+      !reducedMotion && (sleepVariants || idlePlay || entranceActive || petRes.active);
+    if (useEnhancedSmoothing) {
+      pose = this.poseSmoother.apply(pose, sourceKey, dt, reducedMotion);
+    }
+
+    // Compute composited sleep-marks placement (ONLY visible once deep sleep ramps pose.fx.zzz > 0.01!)
     const showSleepMarks =
       useExternalSleepMarks &&
       !reducedMotion &&
+      !entranceActive &&
       !speechlessRes.active &&
+      !idlePlayRes.active &&
       !groomRes.active &&
       pose.fx.zzz > 0.01 &&
       (c.state === 'lieDown' || c.state === 'sleep' || c.state === 'wake');
@@ -2801,7 +3035,7 @@ export class OverlayChoreography {
       visible: false,
       x: 0,
       y: 0,
-      scale,
+      scale: renderScale,
       side: Math.sign(pose.root.yaw) || 1,
       opacity: 0,
     };
@@ -2810,25 +3044,35 @@ export class OverlayChoreography {
       const head = CatRig.project(CatRig.solve(pose).head);
       sleepMarks = {
         visible: true,
-        x: cx + head.x * scale,
-        y: cy + head.y * scale,
-        scale,
+        x: cx + head.x * renderScale,
+        y: cy + head.y * renderScale,
+        scale: renderScale,
         side: Math.sign(pose.root.yaw) || 1,
-        opacity: pose.fx.zzz * opacity,
+        opacity: pose.fx.zzz * renderOpacity,
       };
       renderPose = { ...pose, fx: { ...pose.fx, zzz: 0 } };
     }
 
+    const idleBall = idlePlayRes.ball;
+    const idleBallAlpha = idlePlayRes.ballAlpha;
+    const idleBallInFront =
+      idleBall !== null &&
+      idleBallAlpha > 0.01 &&
+      (idlePlayRes.kind === 'ballHugRoll' || idleBall.floorY >= cy - 2);
+
     const isLaserDot = pointerStyle === 'laser';
     if (ctx) {
       ctx.save();
-      if (opacity < 0.999) ctx.globalAlpha = limit(opacity, 0, 1);
+      if (renderOpacity < 0.999) ctx.globalAlpha = limit(renderOpacity, 0, 1);
 
       // Back ball layer (as ball rolls under paw/belly)
       if (this.catchBall) this.drawBall(ctx, this.catchBall, this.catchBall.behind, isLaserDot);
+      if (idleBall && idleBallAlpha > 0.01 && !idleBallInFront) {
+        idleBall.render(ctx, idleBallAlpha);
+      }
 
       // Subtle aerodynamic wind-streaks trailing behind the pet during a fast pounce leap!
-      if (this.pounceAir > 0.34 && !reducedMotion) {
+      if (!entranceActive && this.pounceAir > 0.34 && !reducedMotion) {
         const streakAlpha = limit((this.pounceAir - 0.34) * 0.72, 0, 0.42);
         const dirLen = Math.hypot(pounceDirX, pounceDirY) || 1;
         const ux = pounceDirX / dirLen;
@@ -2843,12 +3087,12 @@ export class OverlayChoreography {
           [0, 34, 42],
           [16, 24, 28],
         ]) {
-          const sx = cx - ux * back * scale + pxPerp * lat * scale;
-          const sy = cy - 18 * scale - uy * back * scale + pyPerp * lat * scale;
-          ctx.lineWidth = Math.max(1.2, 2.1 * scale);
+          const sx = cx - ux * back * renderScale + pxPerp * lat * renderScale;
+          const sy = cy - 18 * renderScale - uy * back * renderScale + pyPerp * lat * renderScale;
+          ctx.lineWidth = Math.max(1.2, 2.1 * renderScale);
           ctx.beginPath();
           ctx.moveTo(sx, sy);
-          ctx.lineTo(sx - ux * len * scale * this.pounceAir, sy - uy * len * scale * this.pounceAir);
+          ctx.lineTo(sx - ux * len * renderScale * this.pounceAir, sy - uy * len * renderScale * this.pounceAir);
           ctx.stroke();
         }
         ctx.restore();
@@ -2857,17 +3101,20 @@ export class OverlayChoreography {
       drawPetWithProfileFix(ctx, renderPose, {
         x: cx,
         y: cy,
-        scale,
+        scale: renderScale,
         species,
         coatKey,
         customColors,
-        clip: c.state,
+        clip: drawClip,
         fx: true,
         view: viewBounds,
       });
 
+      if (tongueOut > 0.05 && !isRig3DAnimal(species)) {
+        drawHappyTongueBlep(ctx, renderPose, cx, cy, renderScale, tongueOut, coatKey);
+      }
       if (groomRes.squintAmount > 0.05 && !isRig3DAnimal(species)) {
-        drawEarScratchWink(ctx, renderPose, cx, cy, scale, groomRes.squintAmount, coatKey);
+        drawEarScratchWink(ctx, renderPose, cx, cy, renderScale, groomRes.squintAmount, coatKey);
       }
       if (speechlessRes.active) {
         drawSpeechlessOverlay(
@@ -2875,7 +3122,7 @@ export class OverlayChoreography {
           renderPose,
           cx,
           cy,
-          scale,
+          renderScale,
           isRig3DAnimal(species) ? 0 : speechlessRes.eyes,
           speechlessRes.dots,
           now,
@@ -2883,8 +3130,11 @@ export class OverlayChoreography {
         );
       }
 
-      // Front ball layer (visible before paw covers it)
+      // Front ball layers
       if (this.catchBall) this.drawBall(ctx, this.catchBall, this.catchBall.opacity, isLaserDot);
+      if (idleBall && idleBallAlpha > 0.01 && idleBallInFront) {
+        idleBall.render(ctx, idleBallAlpha);
+      }
 
       // Native system pointer cutout halo (only when system pointer is shown, never for text line or dot mode)
       if (clear && !dotVisible && hint !== 8 && Number.isFinite(hotspotCanvasX) && Number.isFinite(hotspotCanvasY)) {
@@ -2906,17 +3156,32 @@ export class OverlayChoreography {
     }
 
     return {
-      state: drag ? 'stretch' : speechlessRes.active ? 'sit' : c.state,
+      state: drag ? 'stretch' : entranceActive ? drawClip : speechlessRes.active ? 'sit' : c.state,
       rawState: c.state,
       x: cx,
       y: cy,
-      scale,
+      scale: renderScale,
       pose,
       sleepMarks,
-      sleeping: c.state === 'sleep' && !speechlessRes.active && !groomRes.active,
-      ballActive: Boolean(this.catchBall),
+      sleeping:
+        c.state === 'sleep' &&
+        !entranceActive &&
+        !speechlessRes.active &&
+        !idlePlayRes.active &&
+        !groomRes.active,
+      deepSleeping:
+        c.state === 'sleep' &&
+        sleepRes.isDeepSleeping &&
+        !entranceActive &&
+        !speechlessRes.active &&
+        !idlePlayRes.active &&
+        !groomRes.active,
+      ballActive: Boolean(this.catchBall) || Boolean(idleBall && idleBallAlpha > 0.01),
       groomingActive: groomRes.active,
       speechlessActive: speechlessRes.active,
+      idlePlayActive: idlePlayRes.active,
+      entranceActive,
+      idleBallPos: idleBall && idleBallAlpha > 0.01 ? { x: idleBall.screenX, y: idleBall.floorY } : null,
     };
   }
 }

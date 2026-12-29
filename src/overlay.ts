@@ -727,10 +727,22 @@ function applyConfigUpdate(nextCfg: PetConfig): void {
     // Wake the newly switched pet immediately and force clean canvas box sizing for its scale
     catBoxDpr = 0;
     lastCatPaintMs = 0;
+    deepSleeping = false;
+    sleepEnteredSec = null;
     lastInputSec = performance.now() / 1000;
     if (idleHidden) {
       idleHidden = false;
       syncIdleCursorNative(false);
+    }
+    if (nextCfg.overlayEnabled && !nextCfg.paused && !surfaceGate.suspended && !inAppStage) {
+      choreography.triggerSwitchEntrance(
+        lastResult?.x ?? targetX,
+        lastResult?.y ?? targetY,
+        window.innerWidth,
+        window.innerHeight,
+        getOverlayScale(),
+        isReducedMotion()
+      );
     }
   }
   syncAudio();
@@ -1143,6 +1155,8 @@ function tick(nowMs: number): void {
       !lastResult?.ballActive &&
       !lastResult?.groomingActive &&
       !lastResult?.speechlessActive &&
+      !lastResult?.idlePlayActive &&
+      !lastResult?.entranceActive &&
       !dragYarnActive &&
       !hasInput &&
       buttonsMask === 0 &&
@@ -1150,9 +1164,14 @@ function tick(nowMs: number): void {
       !entrancePending &&
       entranceStartSec === null;
 
-    if (isSleepingQuiet) {
+    const isDeepSleepReadyForSuspend =
+      isSleepingQuiet &&
+      Boolean(lastResult?.deepSleeping) &&
+      (reduced || (lastResult?.sleepMarks.opacity ?? 0) >= 0.95);
+
+    if (isDeepSleepReadyForSuspend) {
       if (sleepEnteredSec === null) sleepEnteredSec = timeSec;
-      if (timeSec - sleepEnteredSec >= DEEP_SLEEP_SETTLE_SEC) {
+      if (timeSec - sleepEnteredSec >= Math.min(2.0, DEEP_SLEEP_SETTLE_SEC)) {
         deepSleeping = true;
         reportOverlayStatus('sleeping');
         return;
@@ -1253,6 +1272,21 @@ function tick(nowMs: number): void {
     let minY = Math.min(centerY, chased.y, targetY) - topPetH;
     let maxY = Math.max(centerY, chased.y, targetY) + botPetH;
 
+    if (lastResult?.entranceActive) {
+      const spanX = Math.ceil(320 * Math.max(0.85, scale));
+      const spanY = Math.ceil(340 * Math.max(0.85, scale));
+      minX = Math.min(minX, chased.x - spanX);
+      maxX = Math.max(maxX, chased.x + spanX);
+      minY = Math.min(minY, chased.y - spanY);
+    }
+
+    if (lastResult?.idleBallPos) {
+      minX = Math.min(minX, lastResult.idleBallPos.x - 110 * scale);
+      maxX = Math.max(maxX, lastResult.idleBallPos.x + 110 * scale);
+      minY = Math.min(minY, lastResult.idleBallPos.y - 110 * scale);
+      maxY = Math.max(maxY, lastResult.idleBallPos.y + 110 * scale);
+    }
+
     if (hasYarn && dragYarnBall) {
       minX = Math.min(minX, dragYarnBall.x - 80 * scale);
       maxX = Math.max(maxX, dragYarnBall.x + 80 * scale);
@@ -1316,6 +1350,11 @@ function tick(nowMs: number): void {
         pounceDirX: followed.pounceDirX,
         pounceDirY: followed.pounceDirY,
         disabledActions: config.disabledActions,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        sleepVariants: true,
+        pettingVariants: true,
+        idlePlay: !config.disabledActions.includes('rest'),
         appearance: {
           renderLook: config.renderLook,
           outlineWidth: config.outlineWidth,

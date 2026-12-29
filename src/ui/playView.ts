@@ -33,8 +33,8 @@ export const DOCK_ACTIONS: DockActionDef[] = [
   { id: 'load', label: 'Load', clip: 'loading', yaw: -0.22, iconPhase: 0.14, scaleRatio: 0.0062, yRatio: 0.81, shortcut: 'L' },
   { id: 'scroll', label: 'Scroll', touchLabel: 'Two fingers', clip: 'roll', yaw: -0.42, iconPhase: 0.90, scaleRatio: 0.0065, yRatio: 0.80 },
   { id: 'volume', label: 'Volume', clip: 'meow', yaw: -0.58, iconPhase: 0.42, scaleRatio: 0.0058, yRatio: 0.87 },
-  { id: 'gentle', label: 'Shake gently', clip: 'purr360', yaw: -0.32, iconPhase: 0.30, scaleRatio: 0.0062, yRatio: 0.80 },
-  { id: 'hard', label: 'Shake hard', clip: 'spinFall', yaw: -0.62, iconPhase: 0.72, scaleRatio: 0.0060, yRatio: 0.81 },
+  { id: 'gentle', label: 'Pet', clip: 'purr360', yaw: -0.32, iconPhase: 0.30, scaleRatio: 0.0062, yRatio: 0.80 },
+  { id: 'hard', label: 'Dizzy', clip: 'spinFall', yaw: -0.62, iconPhase: 0.72, scaleRatio: 0.0060, yRatio: 0.81 },
   { id: 'rest', label: 'Rest', clip: 'sleep', yaw: -0.58, iconPhase: 0.32, scaleRatio: 0.0064, yRatio: 0.80 },
 ];
 
