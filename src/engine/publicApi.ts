@@ -3,12 +3,14 @@ import {
   ANIMAL_PACK_SCHEMA_INFO,
   buildAnimalZip,
   createStarterTemplateZip,
+  parseAnimalJson,
   parseAnimalZip,
   type AnimalPackKind,
+  type AnimalPackManifest,
   type AnimalPackParseReport,
   type ParsedAnimalPack,
 } from './animalPack';
-import { getAiPetCreatorPrompt } from './aiPetPrompt';
+import { getAiPetCreatorPrompt, type AiPetPromptMode } from './aiPetPrompt';
 import { getLocale } from '../i18n';
 import { animalRegistry, type AnimalRegistrySummary } from './animalStore';
 import { getAllSpeciesOrder, listAllAnimalSummaries } from './catRuntime';
@@ -28,17 +30,29 @@ export interface CursorXIIPublicApi {
     input: File | Blob | ArrayBuffer | Uint8Array | string,
     options?: { filename?: string; select?: boolean }
   ): Promise<ImportAnimalResult>;
+  /** Import directly from raw AI JSON text (supports markdown ```json fences) or a manifest object. */
+  importAnimalJson(
+    input: string | AnimalPackManifest | Record<string, unknown>,
+    options?: { filename?: string; select?: boolean }
+  ): Promise<ImportAnimalResult>;
+  /** Import directly from dropped/selected `.zip`, `.json`, `.glb`, `.obj` (+ `.mtl`) files without pre-zipping. */
+  importAnimalFiles(
+    files: File[] | FileList,
+    options?: { select?: boolean }
+  ): Promise<ImportAnimalResult>;
   /** Parse & validate a `.zip` 3D animal archive without registering it. */
   parseAnimalZip(data: ArrayBuffer | Uint8Array, filename?: string): ParsedAnimalPack;
+  /** Parse & validate raw AI JSON / manifest object without registering it. */
+  parseAnimalJson(input: string | Record<string, unknown>, filename?: string): ParsedAnimalPack;
   /** Build a `.zip` archive from a manifest and optional `.obj`/`.mtl`/`.glb`/audio file map. */
   buildAnimalZip: typeof buildAnimalZip;
   /** Export a bundled or imported custom 3D animal pack back to `.zip` bytes. */
   exportAnimalZip(id: string): Uint8Array | null;
   /** Trigger browser download of a custom 3D animal `.zip` pack. */
   downloadAnimalZip(id: string): boolean;
-  /** Trigger browser download of the 3D starter `.zip` template (includes AI_PROMPT.md & .obj example). */
+  /** Trigger browser download of the 3D starter `.zip` template (includes AI prompts, Blender script & .obj example). */
   downloadTemplateZip(): void;
-  /** List all 14 built-in 3D pets plus any user-imported 3D `.zip` pets. */
+  /** List all 25 built-in 3D pets plus any user-imported 3D packs. */
   listAnimals(): AnimalRegistrySummary[];
   /** Get metadata summary for a single animal by ID. */
   getAnimal(id: string): AnimalRegistrySummary | null;
@@ -50,8 +64,8 @@ export interface CursorXIIPublicApi {
   onAnimalsChanged(listener: (animals: AnimalRegistrySummary[]) => void): () => void;
   /** Inspect the open `.zip` 3D Animal Pack v2 specification. */
   getSchemaInfo(): typeof ANIMAL_PACK_SCHEMA_INFO;
-  /** Return the ready-to-copy AI prompt for generating custom 3D skeletal pets. */
-  getAiPrompt(locale?: 'zh' | 'en'): string;
+  /** Return a ready-to-copy AI creator prompt (`rig3d-json` | `blender-mesh` | `coat-quick`). */
+  getAiPrompt(locale?: 'zh' | 'en', mode?: AiPetPromptMode): string;
 }
 
 function triggerBytesDownload(bytes: Uint8Array, filename: string): void {
@@ -74,7 +88,7 @@ export function createCursorXIIPublicApi(hooks: {
   onAfterRemove?: (removedId: string) => void;
 }): CursorXIIPublicApi {
   const api: CursorXIIPublicApi = {
-    version: '2.0.0',
+    version: '2.1.0',
 
     async importAnimalZip(input, options = {}) {
       const loaded = await animalRegistry.importZip(input, options.filename);
@@ -90,8 +104,43 @@ export function createCursorXIIPublicApi(hooks: {
       };
     },
 
+    async importAnimalJson(input, options = {}) {
+      const loaded = await animalRegistry.importJson(
+        input as string | Record<string, unknown>,
+        options.filename
+      );
+      if (options.select !== false) {
+        hooks.onSelectSpecies(loaded.pack.id);
+      }
+      return {
+        id: loaded.pack.id,
+        name: loaded.pack.manifest.name,
+        shortName: loaded.pack.manifest.shortName,
+        kind: loaded.pack.manifest.kind,
+        report: loaded.pack.report,
+      };
+    },
+
+    async importAnimalFiles(files, options = {}) {
+      const loaded = await animalRegistry.importFiles(files);
+      if (options.select !== false) {
+        hooks.onSelectSpecies(loaded.pack.id);
+      }
+      return {
+        id: loaded.pack.id,
+        name: loaded.pack.manifest.name,
+        shortName: loaded.pack.manifest.shortName,
+        kind: loaded.pack.manifest.kind,
+        report: loaded.pack.report,
+      };
+    },
+
     parseAnimalZip(data, filename) {
       return parseAnimalZip(data, { filename });
+    },
+
+    parseAnimalJson(input, filename) {
+      return parseAnimalJson(input, { filename });
     },
 
     buildAnimalZip,
@@ -145,8 +194,8 @@ export function createCursorXIIPublicApi(hooks: {
       return ANIMAL_PACK_SCHEMA_INFO;
     },
 
-    getAiPrompt(locale?: 'zh' | 'en') {
-      return getAiPetCreatorPrompt(locale ?? getLocale());
+    getAiPrompt(locale?: 'zh' | 'en', mode: AiPetPromptMode = 'rig3d-json') {
+      return getAiPetCreatorPrompt(locale ?? getLocale(), mode);
     },
   };
 

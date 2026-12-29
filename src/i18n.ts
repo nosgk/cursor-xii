@@ -1,6 +1,6 @@
 import type { ActionId, BuiltInSpeciesId, HotkeyActionId } from './engine/types';
 import type { CatClipName } from './engine/catcursor/catcursor.d.ts';
-import type { BuiltInAnimalFamily } from './engine/catRuntime';
+import type { BuiltInAnimalFamily, SpeciesCategory } from './engine/catRuntime';
 
 export type Locale = 'zh' | 'en';
 
@@ -88,9 +88,14 @@ export interface LocaleStrings {
     soundToggleAria: string;
     catsTriggerAria: string;
     catsTriggerTitle: string;
+    catsTriggerCurrent: (petName: string) => string;
     catsGroupAria: string;
+    petMenuTitle: string;
+    petMenuCount: (count: number) => string;
+    importZipShort: string;
     importZipTitle: string;
     importZipAria: string;
+    petCategories: Record<SpeciesCategory, string>;
   };
   species: Record<BuiltInSpeciesId, { label: string; shortName: string }>;
   maliketh: {
@@ -173,17 +178,30 @@ export interface LocaleStrings {
     eyebrow: string;
     title: string;
     subtitle: string;
+    ecoPills: [string, string, string, string];
     importTitle: string;
     importSub: string;
     downloadTemplate: string;
+    pasteJsonOpen: string;
+    pasteJsonClose: string;
     chooseZip: string;
     dropzoneAria: string;
     dropzoneStrong: string;
     dropzoneSpan: string;
+    pasteJsonTitle: string;
+    pasteJsonHint: string;
+    pasteJsonPlaceholder: string;
+    pasteJsonSubmit: string;
+    pasteJsonClear: string;
     emptyImported: string;
     apiHintLabel: string;
+    copySchemaBtn: string;
+    copiedSchemaBtn: string;
     aiTitle: string;
     aiSub: string;
+    aiModeRig3d: string;
+    aiModeBlender: string;
+    aiModeCoat: string;
     expandPrompt: string;
     collapsePrompt: string;
     copyPrompt: string;
@@ -191,8 +209,10 @@ export interface LocaleStrings {
     aiStep1: string;
     aiStep2: string;
     aiStep3: string;
+    aiModeSteps: Record<'rig3d-json' | 'blender-mesh' | 'coat-quick', [string, string, string]>;
     builtinTitle: (importedCount: number) => string;
     builtinSub: string;
+    categoryAll: string;
     backToPlay: string;
     builtinBadge: string;
     builtinSubText: (index: number) => string;
@@ -203,8 +223,10 @@ export interface LocaleStrings {
     exportZip: string;
     deleteBtn: string;
     badgeRigZip: string;
+    badgeCoatZip: string;
     badgeAutoMesh: string;
     badgeBundled: string;
+    warningsBadge: (n: number) => string;
     statParts: (n: number) => string;
     statCoat: string;
     statTriangles: (n: number) => string;
@@ -401,11 +423,23 @@ const ZH: LocaleStrings = {
     soundOn: '声音已开启（点击静音）',
     soundOff: '声音已静音（点击开启）',
     soundToggleAria: '切换声音开关',
-    catsTriggerAria: '选择内置 25 只宠物或导入自定义宠物',
-    catsTriggerTitle: '内置 25 只宠物 / 导入自定义宠物',
-    catsGroupAria: '选择内置 25 只宠物或自定义宠物',
+    catsTriggerAria: '当前宠物头像，点击切换宠物',
+    catsTriggerTitle: '点击切换宠物',
+    catsTriggerCurrent: (petName) => `当前宠物：${petName}（点击切换宠物）`,
+    catsGroupAria: '宠物选择列表',
+    petMenuTitle: '选择宠物',
+    petMenuCount: (count) => `共 ${count} 只`,
+    importZipShort: '导入 .zip',
     importZipTitle: '导入自定义 3D 宠物 (.zip)',
     importZipAria: '导入自定义 3D 宠物压缩包 (.zip)',
+    petCategories: {
+      cats: '猫咪',
+      dogs: '狗狗',
+      small: '小宠',
+      wild: '野生',
+      spiders: '蜘蛛',
+      custom: '自定义',
+    },
   },
   species: {
     'black-cat': { label: '黑猫', shortName: '黑猫' },
@@ -437,9 +471,9 @@ const ZH: LocaleStrings = {
     label: '玛利喀斯 · 黑剑大狗狗',
     shortName: '玛利喀斯',
     description:
-      '艾尔登法环玛利喀斯 — 全新迭代 WebGL2 骨骼防穿模与连续相位稳态动态，彻底告别贴纸白边，升级「命定之死」暗金绯焰 Fresnel 边缘光与柔和幽影轮廓。',
-    badge: '艾尔登法环 · 暗金绯焰 3D',
-    subText: '防穿模稳态 IK · 命定之死暗金绯焰边缘光 · 流畅 WebGL2',
+      '艾尔登法环玛利喀斯 — WebGL2 片元内 2×2 SSAA 高清立体建模：黑金尖狼耳战盔与眉际眼缝、蓬松白鬃与三瓣白毛大尾巴、多道金边臂甲与弧形臀甲短甲条、手绘黑边轮廓与专属单个 Q 版死根。',
+    badge: '艾尔登法环 · 黑剑 3D',
+    subText: 'WebGL2 2×2 SSAA · 手绘黑边 · 专属 Q 版死根',
   },
   dock: {
     move: { label: '移动', touchLabel: '行走' },
@@ -561,46 +595,85 @@ const ZH: LocaleStrings = {
     },
   },
   pets: {
-    eyebrow: '宠物工坊与自定义模型',
-    title: '内置宠物与 3D 模型导入',
-    subtitle: '自由切换内置 16 只 3D 骨骼宠物（含三花猫、金渐层等完整专属动画与真实音效），或通过开放的 .zip 接口与 AI 提示词打造专属 3D 桌面伙伴。',
-    importTitle: '导入自定义 3D 宠物（.zip 压缩包）',
+    eyebrow: '开放 3D 宠物生态 · Open Pet Spec v2',
+    title: '宠物工坊与开放生态',
+    subtitle:
+      '不仅内置 25 只 3D 骨骼宠物，更全面开放创作与分享标准：复制提示词让 AI 直出 JSON 粘贴秒运行，或直接拖入 Blender / Tripo / Meshy 导出的 .glb / .obj 3D 模型，也可一键导出 .zip 分享给社区二创。',
+    ecoPills: [
+      'Open Pet Spec v2 开放标准',
+      '22 根 3D 骨骼 · 自动驱动 16 组动画',
+      '免打包直拖 .zip / .json / .glb / .obj',
+      '支持作者署名 · 开源协议 · 一键导出分享',
+    ],
+    importTitle: '多格式开放导入工作台',
     importSub:
-      '与内置 3D 宠物同源的<strong>真 3D 骨骼建模</strong>导入接口：支持程序化 3D 骨骼模型（<code>manifest.json</code> <code>kind: "rig3d"</code>）与外部 3D 网格（<code>.obj + .mtl</code> / <code>.glb</code> 自动绑骨），导入后自动支持 360° 实时旋转与全部 16 组骨骼动画。',
-    downloadTemplate: '下载 3D 模板 .zip',
-    chooseZip: '选择 .zip 导入 3D 宠物',
-    dropzoneAria: '拖拽或点击导入 .zip 自定义 3D 宠物压缩包',
-    dropzoneStrong: '拖拽 3D 宠物 .zip 压缩包到此处，或点击选择文件',
-    dropzoneSpan: '自动解析 <code>manifest.json (rig3d)</code> / 外部 <code>.obj + .mtl</code> 与 <code>.glb</code> 3D 网格 / <code>sounds/*</code> 音效',
+      '与内置 3D 宠物同源的<strong>真 3D 骨骼引擎</strong>：无需手动压缩，支持直接拖入 <code>.zip</code> 宠物包、<code>manifest.json</code>（<code>rig3d</code> / <code>coat</code>）、外部 <code>.glb</code> 或 <code>.obj + .mtl</code> 3D 模型，也支持把 AI 回复的 JSON 代码直接粘贴进来一键校验并生效。',
+    downloadTemplate: '下载创作模板包 .zip',
+    pasteJsonOpen: '粘贴 AI JSON 导入',
+    pasteJsonClose: '收起 JSON 粘贴区',
+    chooseZip: '选择文件导入',
+    dropzoneAria: '拖拽或点击导入 .zip / .json / .glb / .obj 3D 宠物文件',
+    dropzoneStrong: '直接拖入 .zip / .json / .glb / .obj（可多选附带 .mtl 与音效），或点击选择',
+    dropzoneSpan: '自动容错识别骨骼别名与材质，并自动封装为标准 <code>.zip</code> 持久化与随时导出分享',
+    pasteJsonTitle: '直接粘贴 AI 生成的整段回复或 manifest.json',
+    pasteJsonHint: '无需删掉多余文字或 ```json 代码块，也不必手动打 zip — 点击导入即可自动提取、校验并激活新宠物。',
+    pasteJsonPlaceholder: '将 AI 输出的整段回复或 { "format": "cursor-xii-animal", ... } 粘贴到这里...',
+    pasteJsonSubmit: '校验并一键导入',
+    pasteJsonClear: '清空',
     emptyImported:
-      '尚未导入自定义 3D 宠物。可拖入任意 <code>rig3d</code> JSON 3D 骨骼模型包或 <code>.obj / .glb</code> 3D 网格压缩包，也可点击「下载 3D 模板 .zip」立刻试玩，或使用下方 AI 提示词让 AI 帮你生成。',
-    apiHintLabel: '开放接口：',
-    aiTitle: 'AI 生成自建 3D 宠物提示词',
+      '尚未导入自定义宠物。点击上方「粘贴 AI JSON 导入」或直接拖入 <code>.zip / .json / .glb / .obj</code> 即可体验；也可以下载「创作模板包 .zip」（内含 <code>.obj</code> 示例、Blender 一键导出脚本与三套 AI 提示词）。',
+    apiHintLabel: '开放 SDK：',
+    copySchemaBtn: '复制开放规范 JSON',
+    copiedSchemaBtn: '已复制规范 ✓',
+    aiTitle: 'AI 宠物创作提示词工坊（3 种创作路径）',
     aiSub:
-      '一键复制下方提示词发给任意 AI 助手，在末尾写下你想要的宠物描述，即可生成可直接打包为 <code>.zip</code> 导入的 <code>rig3d</code> 3D 骨骼模型或 Blender <code>.obj / .glb</code> 导出脚本。',
-    expandPrompt: '展开查看提示词',
+      '按你的工具偏好切换提示词，复制给任意 AI（ChatGPT / Claude / Gemini / DeepSeek 等），末尾填上想要的宠物设定即可产出符合 <code>Open Pet Spec v2</code> 的标准宠物。',
+    aiModeRig3d: '⚡ 零工具直出 3D JSON（推荐）',
+    aiModeBlender: '🧊 Blender · GLB 建模脚本',
+    aiModeCoat: '🎨 极速品种换色涂装',
+    expandPrompt: '展开预览提示词',
     collapsePrompt: '收起提示词',
-    copyPrompt: '一键复制 AI 提示词',
+    copyPrompt: '一键复制当前提示词',
     copiedPrompt: '已复制提示词 ✓',
-    aiStep1: '点击「一键复制 AI 提示词」',
-    aiStep2: '粘贴给 AI 并把末尾【】改成你想做的 3D 宠物',
-    aiStep3: '将 AI 输出的 <code>manifest.json</code>（或 <code>.obj/.glb</code>）压缩成 <code>.zip</code> 拖入上方即可互动',
+    aiStep1: '点击「一键复制当前提示词」并粘贴给任意 AI',
+    aiStep2: '把末尾【】改成你想做的宠物（如：戴巫师帽的小狐狸）',
+    aiStep3: '复制 AI 回复，直接贴进上方「粘贴 AI JSON 导入」即可秒变桌面宠物',
+    aiModeSteps: {
+      'rig3d-json': [
+        '点击「一键复制当前提示词」发给任意 AI 助手',
+        '把末尾【】替换成你想创作的 3D 宠物形象与配饰',
+        '把 AI 输出整段粘贴进上方「粘贴 AI JSON 导入」即可秒运行（免打包）',
+      ],
+      'blender-mesh': [
+        '复制 Blender 建模提示词，让 AI 生成可运行的 Blender <code>.py</code> 脚本',
+        '在 Blender 中运行脚本自动建模并导出带骨骼命名的 <code>.glb</code> 或 <code>.zip</code>',
+        '把导出的 <code>.glb</code>（或 <code>.obj + .mtl</code> / <code>.zip</code>）直接拖入上方自动绑骨',
+      ],
+      'coat-quick': [
+        '复制极速涂装提示词发给 AI，只需 25 行 JSON 即可定制全新毛色品种',
+        '自定义主毛色、条纹、肚皮、瞳色、耳朵粉度与 12 套内置宠物音色',
+        '把 AI 生成的 JSON 粘贴进上方「粘贴 AI JSON 导入」立刻生效并可导出分享',
+      ],
+    },
     builtinTitle: (importedCount) =>
-      `内置 25 只宠物${importedCount > 0 ? ` · 已额外导入 ${importedCount} 只` : ''}`,
+      `内置 25 只 3D 宠物图鉴${importedCount > 0 ? ` · 已导入 ${importedCount} 只社区/自建宠物` : ''}`,
     builtinSub:
-      '包含 11 只经典与品种猫咪（含三花、金渐层、缅因、暹罗）、4 只狗狗、3 只八足蜘蛛（跳蛛/捕鸟蛛/黑寡妇）、仓鼠/小鼠/灰兔、狐狸/小熊猫/螃蟹，以及迭代升级的「玛利喀斯 · 黑剑大狗狗」。',
+      '包含 11 只经典与品种猫咪（含三花、金渐层、缅因、暹罗）、4 只狗狗、3 只八足蜘蛛（跳蛛/捕鸟蛛/黑寡妇）、仓鼠/小鼠/灰兔、狐狸/小熊猫/螃蟹，以及可导出参考的「玛利喀斯 · 黑剑大狗狗」。',
+    categoryAll: '全部',
     backToPlay: '前往游乐场互动',
     builtinBadge: '3D 骨骼',
     builtinSubText: (index) => `内置 #${index + 1} · 3D 投影骨骼模型`,
     activeGoPlay: '使用中 · 去互动',
     switchPet: '切换宠物',
     switchShort: '切换',
-    export3dZip: '导出 3D .zip',
-    exportZip: '导出 .zip',
+    export3dZip: '导出参考 .zip',
+    exportZip: '导出分享 .zip',
     deleteBtn: '删除',
     badgeRigZip: '3D 骨骼包',
+    badgeCoatZip: '3D 涂装包',
     badgeAutoMesh: '自动绑骨 3D 网格',
     badgeBundled: '内置 3D 建模',
+    warningsBadge: (n) => `已自动修正 ${n} 项`,
     statParts: (n) => `${n} 个 3D 部件`,
     statCoat: '3D 涂装',
     statTriangles: (n) => `${n} 个三角面`,
@@ -728,7 +801,7 @@ const ZH: LocaleStrings = {
     demoCatch: '演示抓点',
     packsTitle: '内置 3D 宠物与自定义模型包（.zip）',
     packsSub:
-      '已内置 16 只 3D 骨骼宠物（9 只猫咪含三花猫与金渐层、4 只狗狗、黄金仓鼠、灰毛兔与黑剑大狗狗玛利喀斯），并支持导入任意 <code>.zip</code> 3D 宠物包（<code>rig3d</code> 骨骼建模或外部 <code>.obj</code> / <code>.glb</code> 自动绑骨）。',
+      '已内置 25 只 3D 骨骼宠物（11 只猫咪、4 只狗狗、3 只八足蜘蛛、仓鼠/小鼠/灰兔、狐狸/小熊猫/螃蟹与黑剑大狗狗玛利喀斯），并支持导入任意 <code>.zip</code> 3D 宠物包（<code>rig3d</code> 骨骼建模或外部 <code>.obj</code> / <code>.glb</code> 自动绑骨）。',
     packsEmpty: '暂未导入自定义宠物包。拖入任意 <code>.zip</code> 宠物压缩包即可自动解析。',
     importZipBtn: '导入 3D .zip 宠物',
     dropzoneStrong: '拖拽 3D 宠物 .zip 压缩包到此处，或点击选择文件',
@@ -781,12 +854,12 @@ const ZH: LocaleStrings = {
     detailRig: (parts, tris, meshes) =>
       `${parts} 个部件 / ${tris} 个三角面${meshes > 0 ? ` / ${meshes} 个网格文件` : ''}`,
     detailCoat: '3D 涂装',
-    importFailed: '导入 3D .zip 宠物包失败',
+    importFailed: '导入自定义宠物失败',
     removedCustom: '已移除自定义宠物包',
   },
   globalDrop: {
-    title: '松开即可导入自定义 3D 宠物 .zip 压缩包',
-    subtitle: '自动解析 rig3d 3D 骨骼模型、.obj / .glb 3D 网格与自定义音效',
+    title: '松开即可导入 3D 宠物（.zip / .json / .glb / .obj）',
+    subtitle: '自动解析 rig3d / coat 清单、.glb / .obj + .mtl 3D 网格与自定义音效并封装保存',
   },
 };
 
@@ -812,11 +885,23 @@ const EN: LocaleStrings = {
     soundOn: 'Sound on (click to mute)',
     soundOff: 'Sound muted (click to unmute)',
     soundToggleAria: 'Toggle sound',
-    catsTriggerAria: 'Choose from 25 built-in pets or import a custom pet',
-    catsTriggerTitle: '25 built-in pets / Import custom pet',
+    catsTriggerAria: 'Current pet avatar, click to switch pets',
+    catsTriggerTitle: 'Click to switch pets',
+    catsTriggerCurrent: (petName) => `Current pet: ${petName} (click to switch)`,
     catsGroupAria: 'Choose a built-in or custom 3D pet',
+    petMenuTitle: 'Choose Pet',
+    petMenuCount: (count) => `${count} pets`,
+    importZipShort: 'Import .zip',
     importZipTitle: 'Import custom 3D pet (.zip)',
     importZipAria: 'Import custom 3D pet archive (.zip)',
+    petCategories: {
+      cats: 'Cats',
+      dogs: 'Dogs',
+      small: 'Small Pets',
+      wild: 'Wild',
+      spiders: 'Spiders',
+      custom: 'Custom',
+    },
   },
   species: {
     'black-cat': { label: 'Black Cat', shortName: 'Black Cat' },
@@ -848,9 +933,9 @@ const EN: LocaleStrings = {
     label: 'Maliketh, the Black Blade',
     shortName: 'Maliketh',
     description:
-      'Elden Ring Maliketh — upgraded WebGL2 skeletal anti-clipping IK & C1-continuous motion, replacing the white paper sticker border with a Destined Death antique-gold & crimson ember Fresnel rim and obsidian shadow aura.',
-    badge: 'Elden Ring · Destined Death 3D',
-    subText: 'Anti-clip IK · Destined Death Gold/Crimson Rim · Fast WebGL2',
+      'Elden Ring Maliketh — WebGL2 in-shader 2×2 SSAA 3D model with black-gold pointed wolf ears, gothic visor slit, lush white mane & fluffy tail plume, multi-band arm/leg armor, comic ink outline, and a single chibi Deathroot toy.',
+    badge: 'Elden Ring · 3D Rig',
+    subText: 'WebGL2 2×2 SSAA · Comic Black Ink · Chibi Deathroot',
   },
   dock: {
     move: { label: 'Move', touchLabel: 'Walk' },
@@ -973,47 +1058,85 @@ To do
     },
   },
   pets: {
-    eyebrow: 'Pet Workshop & Custom Models',
-    title: 'Built-in Pets & 3D Model Import',
+    eyebrow: 'Open 3D Pet Ecosystem · Spec v2',
+    title: 'Pet Workshop & Open Ecosystem',
     subtitle:
-      'Switch between 16 built-in 3D skeletal pets (including Calico & Golden Shaded cats) with authentic animations and real sounds, or build your own companion using the open .zip format and AI creator prompt.',
-    importTitle: 'Import Custom 3D Pet (.zip Archive)',
+      'Switch among 25 built-in 3D skeletal pets or build & share your own: paste AI-generated JSON straight into the app, drop .glb / .obj meshes from Blender/Tripo/Meshy, or export .zip packs for the community.',
+    ecoPills: [
+      'Open Pet Spec v2 Standard',
+      '22 3D Bones · 16 Auto Animations',
+      'Direct .zip / .json / .glb / .obj Drop',
+      'Author Attribution · License · Shareable .zip',
+    ],
+    importTitle: 'Open Multi-Format Import Studio',
     importSub:
-      'True <strong>3D skeletal rigging</strong> powered by the same engine as the built-in pets: supports procedural 3D rigs (<code>manifest.json</code> <code>kind: "rig3d"</code>) and external 3D meshes (<code>.obj + .mtl</code> / <code>.glb</code> auto-rigging) with full 360° rotation and all 16 animation clips.',
-    downloadTemplate: 'Download 3D Template .zip',
-    chooseZip: 'Choose .zip to Import',
-    dropzoneAria: 'Drag and drop or click to import a custom 3D pet .zip archive',
-    dropzoneStrong: 'Drop a 3D pet .zip archive here, or click to browse',
-    dropzoneSpan: 'Auto-parses <code>manifest.json (rig3d)</code>, external <code>.obj + .mtl</code> / <code>.glb</code> meshes, and <code>sounds/*</code> audio',
+      'Powered by the same <strong>true 3D skeletal engine</strong> as the built-in pets: drop <code>.zip</code> packs, raw <code>manifest.json</code> (<code>rig3d</code> / <code>coat</code>), external <code>.glb</code> or <code>.obj + .mtl</code> meshes directly without zipping — or paste raw AI replies for instant validation & playback.',
+    downloadTemplate: 'Download Starter Kit .zip',
+    pasteJsonOpen: 'Paste AI JSON',
+    pasteJsonClose: 'Hide JSON Paste',
+    chooseZip: 'Choose Files',
+    dropzoneAria: 'Drag and drop or click to import .zip / .json / .glb / .obj 3D pet files',
+    dropzoneStrong: 'Drop .zip, .json, .glb, or .obj (+ .mtl & audio) here, or click to browse',
+    dropzoneSpan: 'Auto-repairs common bone/material aliases and packs cleanly into a shareable <code>.zip</code>',
+    pasteJsonTitle: 'Paste a full AI reply or manifest.json directly',
+    pasteJsonHint: 'No need to strip prose, remove ```json fences, or create a zip manually — click Import to validate & activate immediately.',
+    pasteJsonPlaceholder: 'Paste raw AI output or { "format": "cursor-xii-animal", ... } here...',
+    pasteJsonSubmit: 'Validate & Import',
+    pasteJsonClear: 'Clear',
     emptyImported:
-      'No custom 3D pets imported yet. Drop any <code>rig3d</code> JSON skeletal pack or <code>.obj / .glb</code> mesh archive here, click "Download 3D Template .zip" to try one immediately, or generate a new pet with the AI prompt below.',
-    apiHintLabel: 'Open JS / Tauri API:',
-    aiTitle: 'AI Prompt for Custom 3D Pets',
+      'No custom pets imported yet. Click "Paste AI JSON" above, drop any <code>.zip / .json / .glb / .obj</code> file here, or download the Starter Kit .zip (includes <code>.obj</code> demo, Blender export script, and 3 AI prompt modes).',
+    apiHintLabel: 'Open SDK:',
+    copySchemaBtn: 'Copy Open Spec JSON',
+    copiedSchemaBtn: 'Spec Copied ✓',
+    aiTitle: 'AI Pet Creator Prompt Studio (3 Paths)',
     aiSub:
-      'Copy the prompt below into any AI assistant, fill in your pet idea at the end, and receive a ready-to-zip <code>rig3d</code> 3D skeletal model or a Blender <code>.obj / .glb</code> export script.',
-    expandPrompt: 'Expand prompt',
+      'Choose a creation path and paste the prompt into any AI assistant (ChatGPT, Claude, Gemini, DeepSeek, etc.) with your pet concept at the end to generate an <code>Open Pet Spec v2</code> companion.',
+    aiModeRig3d: '⚡ Zero-Tool 3D JSON (Recommended)',
+    aiModeBlender: '🧊 Blender · GLB Script',
+    aiModeCoat: '🎨 Quick Breed Coat',
+    expandPrompt: 'Preview prompt',
     collapsePrompt: 'Hide prompt',
-    copyPrompt: 'Copy AI Prompt',
+    copyPrompt: 'Copy Active Prompt',
     copiedPrompt: 'Prompt Copied ✓',
-    aiStep1: 'Click "Copy AI Prompt"',
-    aiStep2: 'Paste into your AI assistant and replace the bracketed idea at the end',
-    aiStep3: 'Zip the generated <code>manifest.json</code> (or <code>.obj/.glb</code>) and drop it above to play',
+    aiStep1: 'Click "Copy Active Prompt" and paste into any AI assistant',
+    aiStep2: 'Replace the bracketed idea at the end with your dream 3D pet',
+    aiStep3: 'Paste the AI reply straight into "Paste AI JSON" above — no zipping needed',
+    aiModeSteps: {
+      'rig3d-json': [
+        'Click "Copy Active Prompt" and send it to any AI assistant',
+        'Replace the bracketed concept at the end with your 3D pet & gear',
+        'Paste the raw AI reply into "Paste AI JSON" above to play instantly (no zip required)',
+      ],
+      'blender-mesh': [
+        'Copy the Blender prompt to generate a runnable Blender <code>.py</code> modeling script',
+        'Run it in Blender to export a bone-named <code>.glb</code> or shareable <code>.zip</code>',
+        'Drop the exported <code>.glb</code> (or <code>.obj + .mtl</code> / <code>.zip</code>) above for auto-rigging',
+      ],
+      'coat-quick': [
+        'Copy the Quick Coat prompt — just 25 lines of JSON define a brand-new breed',
+        'Customize fur, stripes, belly, eyes, ears, and pick from 12 built-in voice banks',
+        'Paste the JSON into "Paste AI JSON" above to activate and export for sharing',
+      ],
+    },
     builtinTitle: (importedCount) =>
       `25 Built-in 3D Pets${importedCount > 0 ? ` · ${importedCount} Custom Imported` : ''}`,
     builtinSub:
-      'Includes 11 classic & breed cats (Calico, Golden Shaded, Maine Coon, Siamese), 4 dogs, 3 arachnids (Jumping Spider, Tarantula, Black Widow), Hamster, Mouse, Grey Rabbit, Fox, Red Panda, Crab, plus upgraded Maliketh, the Black Blade.',
+      'Includes 11 classic & breed cats (Calico, Golden Shaded, Maine Coon, Siamese), 4 dogs, 3 arachnids (Jumping Spider, Tarantula, Black Widow), Hamster, Mouse, Grey Rabbit, Fox, Red Panda, Crab, plus exportable Maliketh, the Black Blade.',
+    categoryAll: 'All',
     backToPlay: 'Go to Playground',
     builtinBadge: '3D Rig',
     builtinSubText: (index) => `Built-in #${index + 1} · 3D projected skeletal rig`,
     activeGoPlay: 'Active · Play',
     switchPet: 'Switch Pet',
     switchShort: 'Use',
-    export3dZip: 'Export 3D .zip',
-    exportZip: 'Export .zip',
+    export3dZip: 'Export Ref .zip',
+    exportZip: 'Export Share .zip',
     deleteBtn: 'Delete',
-    badgeRigZip: '3D Rig ZIP',
+    badgeRigZip: '3D Rig Pack',
+    badgeCoatZip: '3D Coat Pack',
     badgeAutoMesh: 'Auto-rigged 3D Mesh',
     badgeBundled: 'Bundled 3D Rig',
+    warningsBadge: (n) => `${n} auto-fixed`,
     statParts: (n) => `${n} 3D parts`,
     statCoat: '3D coat',
     statTriangles: (n) => `${n} triangles`,
@@ -1142,7 +1265,7 @@ To do
     demoCatch: 'Catch demo',
     packsTitle: 'Built-in 3D Pets & Custom Packs (.zip)',
     packsSub:
-      'Comes with 16 built-in 3D skeletal pets (9 cats including Calico & Golden Shaded, 4 dogs, Golden Hamster, Grey Rabbit, plus Maliketh, the Black Blade) and supports importing any <code>.zip</code> 3D pet pack (<code>rig3d</code> JSON rigs or external <code>.obj</code> / <code>.glb</code> meshes).',
+      'Comes with 25 built-in 3D skeletal pets (11 cats, 4 dogs, 3 arachnids, Hamster, Mouse, Grey Rabbit, Fox, Red Panda, Crab, plus Maliketh, the Black Blade) and supports importing any <code>.zip</code> 3D pet pack (<code>rig3d</code> JSON rigs or external <code>.obj</code> / <code>.glb</code> meshes).',
     packsEmpty: 'No custom pet packs imported yet. Drop any <code>.zip</code> pet archive to parse automatically.',
     importZipBtn: 'Import 3D .zip Pet',
     dropzoneStrong: 'Drop a 3D pet .zip archive here, or click to browse',
@@ -1195,12 +1318,12 @@ To do
     detailRig: (parts, tris, meshes) =>
       `${parts} parts / ${tris} triangles${meshes > 0 ? ` / ${meshes} meshes` : ''}`,
     detailCoat: '3D coat',
-    importFailed: 'Failed to import 3D .zip pet pack',
+    importFailed: 'Failed to import custom pet pack',
     removedCustom: 'Removed custom pet pack',
   },
   globalDrop: {
-    title: 'Release to import custom 3D pet .zip archive',
-    subtitle: 'Auto-parses rig3d 3D skeletal models, .obj / .glb meshes, and custom sounds',
+    title: 'Release to import 3D pet (.zip / .json / .glb / .obj)',
+    subtitle: 'Auto-parses rig3d / coat manifests, .glb / .obj + .mtl meshes, and custom sounds',
   },
 };
 

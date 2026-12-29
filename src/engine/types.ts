@@ -139,6 +139,8 @@ export interface GlobalInputEvent {
     | 'volume'
     | 'cursor_hint'
     | 'surface'
+    | 'app_stage'
+    | 'drag_payload'
     | 'metrics'
     | 'elevated_window'
     | 'bounds';
@@ -151,6 +153,8 @@ export interface GlobalInputEvent {
   muted?: boolean;
   cursorHint?: CursorHintValue;
   surfaceCovered?: boolean;
+  inAppStage?: boolean;
+  dragPayload?: boolean;
   monitorRect?: [number, number, number, number];
   taskbarInsets?: [number, number, number, number];
   elevated?: boolean;

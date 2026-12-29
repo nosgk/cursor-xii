@@ -10,6 +10,7 @@ import {
   getAllSpeciesOrder,
   getAnimalScale,
   getCoatMeta,
+  getPetToyBallVariant,
   isBuiltInSpecies,
   syncActiveAnimal,
   type CatFrame,
@@ -37,8 +38,11 @@ import {
   fetchHotkeyConflicts,
   fetchNativeConfig,
   fetchRuntimeStatus,
+  isTauriEnv,
   loadLocalConfig,
+  pushMainStageState,
   pushNativeConfig,
+  pushUiLanguage,
   subscribeGlobalInput,
   subscribeHotkeyConflicts,
   subscribeNativeConfig,
@@ -49,9 +53,11 @@ import { applyDocumentMeta, getLocale, onLocaleChange, t } from './i18n';
 
 applyDocumentMeta();
 installLocalizedDrawCall(() => getLocale());
+void pushUiLanguage(getLocale() === 'en' ? 'en' : 'zh-CN');
 
 let localeFadeTimer = 0;
-onLocaleChange(() => {
+onLocaleChange((nextLocale) => {
+  void pushUiLanguage(nextLocale === 'en' ? 'en' : 'zh-CN');
   const appEl = document.getElementById('app');
   if (appEl) {
     appEl.classList.remove('locale-switching');
@@ -153,6 +159,24 @@ const yarn = new YarnBall(
   Math.max(180, window.innerHeight * 0.56),
   getYarnScale()
 );
+yarn.setVariant(getPetToyBallVariant(config.species));
+
+// Single-pet coordination with desktop overlay: when overlay is active in Tauri, only render
+// the Playground's local pet while the cursor is inside this window (overlay yields simultaneously).
+let mainStagePointerInside = !isTauriEnv();
+function isLiveStageView(view: AppView): boolean {
+  return view === 'play' || view === 'sheet' || view === 'square';
+}
+function isLocalPetYieldedToOverlay(): boolean {
+  return (
+    isTauriEnv() &&
+    config.overlayEnabled &&
+    !config.paused &&
+    !mainStagePointerInside &&
+    !dragDemoLocked &&
+    !loadLocked
+  );
+}
 
 // Interactive & Locking State
 let loadLocked = false;
@@ -192,7 +216,7 @@ const playSpeechless = new SpeechlessTracker();
 
 // Wire CatController events to PetAudio, Click Ripples, and Yarn Ball Batting!
 catCtrl.on('hit', ({ side, x, y }) => {
-  if (config.paused) return;
+  if (config.paused || isLocalPetYieldedToOverlay()) return;
   audio.paw(side, getActiveCoatKey(config));
 
   if (currentView === 'play') {
@@ -208,12 +232,12 @@ catCtrl.on('hit', ({ side, x, y }) => {
 });
 
 catCtrl.on('meow', ({ loud }) => {
-  if (config.paused) return;
+  if (config.paused || isLocalPetYieldedToOverlay()) return;
   audio.meow(loud, getActiveCoatKey(config));
 });
 
 catCtrl.on('state', ({ state, prev }) => {
-  if (config.paused) return;
+  if (config.paused || isLocalPetYieldedToOverlay()) return;
   audio.onStateChange(state, prev, getActiveCoatKey(config));
 });
 
@@ -338,21 +362,30 @@ const publicApi = createCursorXIIPublicApi({
   },
 });
 
-async function handleImportZipFile(file: File) {
+function formatImportSuccess(res: {
+  name: string;
+  kind: 'rig3d' | 'coat';
+  report: { mode: 'manifest' | 'auto-discovered'; partCount: number; triangleCount: number; meshFileCount: number; warnings: string[] };
+}) {
+  const tr = t().toast;
+  const r = res.report;
+  const modeLabel = r.mode === 'manifest' ? tr.modeManifest : tr.modeAutoMesh;
+  const detail =
+    res.kind === 'rig3d'
+      ? tr.detailRig(r.partCount, r.triangleCount, r.meshFileCount)
+      : tr.detailCoat;
+  return tr.imported(res.name, modeLabel, detail);
+}
+
+async function handleImportFiles(files: File[] | FileList) {
   const tr = t().toast;
   try {
-    const res = await publicApi.importAnimalZip(file, { select: true });
-    const r = res.report;
-    const modeLabel = r.mode === 'manifest' ? tr.modeManifest : tr.modeAutoMesh;
-    const detail =
-      res.kind === 'rig3d'
-        ? tr.detailRig(r.partCount, r.triangleCount, r.meshFileCount)
-        : tr.detailCoat;
-    const msg = tr.imported(res.name, modeLabel, detail);
+    const res = await publicApi.importAnimalFiles(files, { select: true });
+    const msg = formatImportSuccess(res);
     showToast(msg, false);
     desktopView.setImportStatus(true, msg);
-    petsView.setImportStatus(true, msg);
-    return { ok: true, message: msg, report: r };
+    petsView.setImportStatus(true, msg, res.report.warnings);
+    return { ok: true, message: msg, report: res.report };
   } catch (err) {
     const msg = err instanceof Error ? err.message : tr.importFailed;
     showToast(msg, true);
@@ -360,6 +393,28 @@ async function handleImportZipFile(file: File) {
     petsView.setImportStatus(false, msg);
     return { ok: false, message: msg };
   }
+}
+
+async function handleImportJsonText(rawText: string) {
+  const tr = t().toast;
+  try {
+    const res = await publicApi.importAnimalJson(rawText, { select: true });
+    const msg = formatImportSuccess(res);
+    showToast(msg, false);
+    desktopView.setImportStatus(true, msg);
+    petsView.setImportStatus(true, msg, res.report.warnings);
+    return { ok: true, message: msg, report: res.report };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : tr.importFailed;
+    showToast(msg, true);
+    desktopView.setImportStatus(false, msg);
+    petsView.setImportStatus(false, msg);
+    return { ok: false, message: msg };
+  }
+}
+
+async function handleImportZipFile(file: File) {
+  return handleImportFiles([file]);
 }
 
 const header = new HeaderController({
@@ -446,7 +501,8 @@ const petsView = new PetsView({
   onGoPlay: () => {
     window.location.hash = '#play';
   },
-  onImportZipFile: (file) => handleImportZipFile(file),
+  onImportFiles: (files) => handleImportFiles(files),
+  onImportJsonText: (rawText) => handleImportJsonText(rawText),
   onExportAnimalZip: (id) => {
     publicApi.downloadAnimalZip(id);
   },
@@ -519,6 +575,7 @@ function onConfigUpdated(syncNative: boolean): void {
   syncActiveAnimal(config.species, config.customColors, config);
   syncAudioSettings();
   yarn.setVisualScale(getYarnScale());
+  yarn.setVariant(getPetToyBallVariant(config.species));
   catCtrl.setScale(getBaseLiveScale() * (1 - 0.42 * menuShrinkBlend));
   header.sync(config);
   playView.syncVolume(config);
@@ -555,11 +612,12 @@ function syncRoute(): void {
     pill.classList.toggle('active', pill.dataset.view === currentView);
   });
 
-  const isLiveCursor = currentView === 'play' || currentView === 'sheet' || currentView === 'square';
+  const isLiveCursor = isLiveStageView(currentView);
   document.documentElement.classList.toggle('live', isLiveCursor && !config.paused);
   document.documentElement.classList.toggle('play', currentView === 'play');
   document.documentElement.classList.toggle('post', currentView === 'square');
   catCtrl.setScale(getBaseLiveScale());
+  void pushMainStageState(isLiveCursor, isLiveCursor ? mainStagePointerInside : false);
 
   if (currentView !== 'play') {
     stopDragDemo(true);
@@ -583,7 +641,7 @@ function syncRoute(): void {
 window.addEventListener('hashchange', syncRoute);
 
 function resizeCanvases(): void {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
   const w = Math.round(window.innerWidth * dpr);
   const h = Math.round(window.innerHeight * dpr);
   for (const cv of [catCanvas, overCanvas]) {
@@ -764,6 +822,10 @@ window.addEventListener(
 
     // 3. Mouse / Pen pointer tracking
     lastPointerClient = { x: e.clientX, y: e.clientY };
+    if (!mainStagePointerInside && isLiveStageView(currentView)) {
+      mainStagePointerInside = true;
+      void pushMainStageState(true);
+    }
 
     if (dragDemoLocked) return;
 
@@ -1004,19 +1066,50 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
+document.documentElement.addEventListener('pointerenter', (e) => {
+  if (e.pointerType !== 'touch') {
+    const live = isLiveStageView(currentView);
+    if (live) {
+      mainStagePointerInside = true;
+      void pushMainStageState(true);
+      if (!dragDemoLocked) {
+        lastPointerClient = { x: e.clientX, y: e.clientY };
+        catCtrl.pointerMove(e.clientX, e.clientY, eventTime(e));
+      }
+    }
+  }
+});
+
 document.documentElement.addEventListener('pointerleave', (e) => {
-  if (e.pointerType !== 'touch') catCtrl.pointerLeave();
+  if (e.pointerType !== 'touch') {
+    mainStagePointerInside = false;
+    void pushMainStageState(isLiveStageView(currentView), false);
+    catCtrl.pointerLeave();
+  }
 });
 
 window.addEventListener('blur', () => {
+  mainStagePointerInside = false;
+  void pushMainStageState(isLiveStageView(currentView), false);
   clearTouchState();
   catCtrl.pointerLeave();
 });
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    mainStagePointerInside = false;
+    void pushMainStageState(false, false);
     clearTouchState();
     catCtrl.pointerLeave();
+    audio.frame('', getActiveCoatKey(config));
+    if (mainRafId !== null) {
+      cancelAnimationFrame(mainRafId);
+      mainRafId = null;
+    }
+  } else {
+    void pushMainStageState(isLiveStageView(currentView), mainStagePointerInside);
+    lastFrameTime = performance.now();
+    scheduleMainTick();
   }
 });
 
@@ -1064,10 +1157,11 @@ window.addEventListener('drop', (e) => {
   setGlobalDropBanner(false);
   const files = e.dataTransfer?.files;
   if (!files || files.length === 0) return;
-  const zipFile = [...files].find((f) => /\.zip$/i.test(f.name) || f.type.includes('zip')) ?? files[0];
-  if (zipFile) {
+  const list = Array.from(files);
+  const hasSupported = list.some((f) => /\.(zip|json|glb|obj|mtl)$/i.test(f.name) || f.type.includes('zip') || f.type.includes('json'));
+  if (hasSupported || list.length > 0) {
     e.preventDefault();
-    void handleImportZipFile(zipFile);
+    void handleImportFiles(list);
   }
 });
 
@@ -1119,9 +1213,12 @@ void (async () => {
   await subscribeNativeConfig((nextCfg) => {
     config = nextCfg;
     onConfigUpdated(false);
-    syncRoute();
   });
   await subscribeGlobalInput((ev) => {
+    if (ev.kind === 'app_stage' && typeof ev.inAppStage === 'boolean') {
+      mainStagePointerInside = ev.inAppStage;
+      return;
+    }
     if (ev.kind === 'elevated_window' && typeof ev.elevated === 'boolean') {
       latestRuntimeStatus = {
         elevated: latestRuntimeStatus?.elevated ?? false,
@@ -1139,6 +1236,13 @@ syncRoute();
 
 // ==================== MAIN 60FPS ANIMATION LOOP ====================
 let lastFrameTime = performance.now();
+let mainRafId: number | null = null;
+
+function scheduleMainTick(): void {
+  if (mainRafId === null && !document.hidden) {
+    mainRafId = requestAnimationFrame(tick);
+  }
+}
 
 function updateDragYarnDemo(dt: number, now: number, prevFrame: CatFrame | null): void {
   if (!dragDemoLocked || currentView !== 'play') return;
@@ -1200,283 +1304,291 @@ function updateDragYarnDemo(dt: number, now: number, prevFrame: CatFrame | null)
 }
 
 function tick(now: number): void {
-  const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000));
-  lastFrameTime = now;
+  mainRafId = null;
+  if (document.hidden) return;
+  try {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000));
+    lastFrameTime = now;
 
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const catCtx = catCanvas.getContext('2d');
-  const overCtx = overCanvas.getContext('2d');
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const catCtx = catCanvas.getContext('2d');
+    const overCtx = overCanvas.getContext('2d');
 
-  // Smoothly shrink cat to 0.58x when mouse hovers an open Finder menu (.mm)
-  const overMenu =
-    currentView === 'play' &&
-    !isTouchPointer &&
-    desktopFiles.isOverMenu(lastPointerClient.x, lastPointerClient.y);
-  menuShrinkBlend += ((overMenu ? 1 : 0) - menuShrinkBlend) * (1 - Math.exp(-dt / 0.07));
-  if (menuShrinkBlend < 0.002) menuShrinkBlend = 0;
+    // Smoothly shrink cat to 0.58x when mouse hovers an open Finder menu (.mm)
+    const overMenu =
+      currentView === 'play' &&
+      !isTouchPointer &&
+      desktopFiles.isOverMenu(lastPointerClient.x, lastPointerClient.y);
+    menuShrinkBlend += ((overMenu ? 1 : 0) - menuShrinkBlend) * (1 - Math.exp(-dt / 0.07));
+    if (menuShrinkBlend < 0.002) menuShrinkBlend = 0;
 
-  let groomPose: CatFrame['pose'] | null = null;
-  let groomSquint = 0;
-  let speechlessPose: CatFrame['pose'] | null = null;
-  let speechlessEyes = 0;
-  let speechlessDots: [number, number, number] | null = null;
+    let groomPose: CatFrame['pose'] | null = null;
+    let groomSquint = 0;
+    let speechlessPose: CatFrame['pose'] | null = null;
+    let speechlessEyes = 0;
+    let speechlessDots: [number, number, number] | null = null;
 
-  if (!config.paused) {
-    syncActiveAnimal(config.species, config.customColors, config);
-    catCtrl.setScale(getBaseLiveScale() * (1 - 0.42 * menuShrinkBlend));
-    updateDragYarnDemo(dt, now, lastCatFrame);
+    if (!config.paused) {
+      syncActiveAnimal(config.species, config.customColors, config);
+      catCtrl.setScale(getBaseLiveScale() * (1 - 0.42 * menuShrinkBlend));
+      updateDragYarnDemo(dt, now, lastCatFrame);
 
-    // Respect user-configured sleep delay & suspend sleep during sitting grooming without mutating global TUNE permanently
-    const tune = catCtrl._.TUNE as { sleepAfter?: number };
-    const savedSleepAfter = tune.sleepAfter;
-    const desiredSleep = clamp(config.idleSleepSec ?? 5, 1.5, 60);
-    tune.sleepAfter = playGroom.isSuspendingSleep || playSpeechless.isActive ? 1e9 : desiredSleep;
-    try {
-      lastCatFrame = catCtrl.update(dt, now);
-    } finally {
-      tune.sleepAfter = savedSleepAfter;
-    }
-
-    ripples.update(dt);
-
-    const activeAudioState =
-      currentView === 'play' || currentView === 'sheet' || currentView === 'square'
-        ? lastCatFrame.state
-        : '';
-    audio.frame(activeAudioState, getActiveCoatKey(config));
-
-    if (currentView === 'play' && lastCatFrame) {
-      const curCatZ = lastCatFrame.y / SE;
-      const catVx = (lastCatFrame.x - prevCatFloor.x) / dt;
-      const catVz = (curCatZ - prevCatFloor.z) / dt;
-      prevCatFloor = { x: lastCatFrame.x, z: curCatZ };
-
-      const carryingYarn =
-        yarn.dragging || (dragDemoLocked && dragDemoPhase === 'drag');
-      const busyInteracting = carryingYarn || fileDragging || loadLocked || playView.isVolumeDragging;
-
-      const spFrame = playSpeechless.update(
-        now,
-        lastPointerClient.x,
-        lastPointerClient.y,
-        lastCatFrame.x,
-        lastCatFrame.y,
-        lastCatFrame.state,
-        lastCatFrame.pose,
-        {
-          enabled: config.speechlessReaction !== false,
-          dragging: carryingYarn || fileDragging,
-          interrupted: loadLocked || playView.isVolumeDragging,
-        }
-      );
-      if (spFrame.active && spFrame.pose) {
-        speechlessPose = spFrame.pose;
-        speechlessEyes = spFrame.eyes;
-        speechlessDots = spFrame.dots;
-        playGroom.cancel();
-      } else {
-        const grFrame = playGroom.update(
-          now,
-          lastCatFrame.state,
-          lastCatFrame.pose,
-          desiredSleep,
-          config.idleGrooming !== false,
-          busyInteracting
-        );
-        if (grFrame.active && grFrame.pose) {
-          groomPose = grFrame.pose;
-          groomSquint = grFrame.squintAmount;
-        }
+      // Respect user-configured sleep delay & suspend sleep during sitting grooming without mutating global TUNE permanently
+      const tune = catCtrl._.TUNE as { sleepAfter?: number };
+      const savedSleepAfter = tune.sleepAfter;
+      const desiredSleep = clamp(config.idleSleepSec ?? 5, 1.5, 60);
+      tune.sleepAfter = playGroom.isSuspendingSleep || playSpeechless.isActive ? 1e9 : desiredSleep;
+      try {
+        lastCatFrame = catCtrl.update(dt, now);
+      } finally {
+        tune.sleepAfter = savedSleepAfter;
       }
 
-      if (carryingYarn) {
-        yarnCarryTime += dt;
-        const r = yarn.radius;
-        const yaw = lastCatFrame.pose.root.yaw;
-        const hsX = lastCatFrame.hotspot.x;
-        const hsFloorY = lastCatFrame.hotspot.y + r * CE;
+      ripples.update(dt);
 
-        let targetFloorX = hsX;
-        let targetFloorY = hsFloorY;
-        if (lastCatFrame.grip && lastCatFrame.grip.g > 0.01) {
-          const g = lastCatFrame.grip.g;
-          const gripFloorX = lastCatFrame.grip.x + Math.sin(yaw) * r * 0.85;
-          const gripFloorY = lastCatFrame.grip.y + Math.cos(yaw) * r * 0.85 * SE;
-          targetFloorX = hsX + (gripFloorX - hsX) * g;
-          targetFloorY = hsFloorY + (gripFloorY - hsFloorY) * g;
-        }
-        const blendAlpha = Math.max(1 - Math.exp(-dt / 0.035), Math.min(1, yarnCarryTime / 0.3));
-        yarn.carry(targetFloorX, targetFloorY, dt, blendAlpha, window.innerWidth, window.innerHeight);
-        yarnUnderCatLock = true;
-      } else {
-        yarn.update(dt, window.innerWidth, window.innerHeight, false);
+      const localYielded = isLocalPetYieldedToOverlay();
+      const activeAudioState =
+        !localYielded && isLiveStageView(currentView)
+          ? lastCatFrame.state
+          : '';
+      audio.frame(activeAudioState, getActiveCoatKey(config));
 
-        // Cat chest collision nudges/pushes the yarn ball when walking or running into it!
-        const aimingAtYarn = yarn.hitTest(
-          lastCatFrame.hotspot.x,
-          lastCatFrame.hotspot.y,
-          'aim'
+      if (currentView === 'play' && lastCatFrame) {
+        const curCatZ = lastCatFrame.y / SE;
+        const catVx = (lastCatFrame.x - prevCatFloor.x) / dt;
+        const catVz = (curCatZ - prevCatFloor.z) / dt;
+        prevCatFloor = { x: lastCatFrame.x, z: curCatZ };
+
+        const carryingYarn =
+          yarn.dragging || (dragDemoLocked && dragDemoPhase === 'drag');
+        const busyInteracting = carryingYarn || fileDragging || loadLocked || playView.isVolumeDragging;
+
+        const spFrame = playSpeechless.update(
+          now,
+          lastPointerClient.x,
+          lastPointerClient.y,
+          lastCatFrame.x,
+          lastCatFrame.y,
+          lastCatFrame.state,
+          lastCatFrame.pose,
+          {
+            enabled: config.speechlessReaction !== false,
+            dragging: carryingYarn || fileDragging,
+            interrupted: loadLocked || playView.isVolumeDragging,
+          }
         );
-        if (!aimingAtYarn && !fileDragging && !playView.isVolumeDragging) {
-          yarn.collideWithCat(
-            lastCatFrame.x,
-            lastCatFrame.y,
-            lastCatFrame.pose.root.yaw,
-            catVx,
-            catVz,
-            lastCatFrame.scale,
-            window.innerWidth,
-            window.innerHeight
+        if (spFrame.active && spFrame.pose) {
+          speechlessPose = spFrame.pose;
+          speechlessEyes = spFrame.eyes;
+          speechlessDots = spFrame.dots;
+          playGroom.cancel();
+        } else {
+          const grFrame = playGroom.update(
+            now,
+            lastCatFrame.state,
+            lastCatFrame.pose,
+            desiredSleep,
+            config.idleGrooming !== false,
+            busyInteracting
           );
+          if (grFrame.active && grFrame.pose) {
+            groomPose = grFrame.pose;
+            groomSquint = grFrame.squintAmount;
+          }
         }
 
-        // Release under-cat lock once yarn separates cleanly past cat's front reach
-        if (yarnUnderCatLock) {
-          const sep = Math.hypot(yarn.x - lastCatFrame.x, yarn.floorY - lastCatFrame.y);
-          if (sep > 30 * lastCatFrame.scale + yarn.radius) {
-            yarnUnderCatLock = false;
+        if (carryingYarn) {
+          yarnCarryTime += dt;
+          const r = yarn.radius;
+          const yaw = lastCatFrame.pose.root.yaw;
+          const hsX = lastCatFrame.hotspot.x;
+          const hsFloorY = lastCatFrame.hotspot.y + r * CE;
+
+          let targetFloorX = hsX;
+          let targetFloorY = hsFloorY;
+          if (lastCatFrame.grip && lastCatFrame.grip.g > 0.01) {
+            const g = lastCatFrame.grip.g;
+            const gripFloorX = lastCatFrame.grip.x + Math.sin(yaw) * r * 0.85;
+            const gripFloorY = lastCatFrame.grip.y + Math.cos(yaw) * r * 0.85 * SE;
+            targetFloorX = hsX + (gripFloorX - hsX) * g;
+            targetFloorY = hsFloorY + (gripFloorY - hsFloorY) * g;
+          }
+          const blendAlpha = Math.max(1 - Math.exp(-dt / 0.035), Math.min(1, yarnCarryTime / 0.3));
+          yarn.carry(targetFloorX, targetFloorY, dt, blendAlpha, window.innerWidth, window.innerHeight);
+          yarnUnderCatLock = true;
+        } else {
+          yarn.update(dt, window.innerWidth, window.innerHeight, false);
+
+          // Cat chest collision nudges/pushes the yarn ball when walking or running into it!
+          const aimingAtYarn = yarn.hitTest(
+            lastCatFrame.hotspot.x,
+            lastCatFrame.hotspot.y,
+            'aim'
+          );
+          if (!aimingAtYarn && !fileDragging && !playView.isVolumeDragging) {
+            yarn.collideWithCat(
+              lastCatFrame.x,
+              lastCatFrame.y,
+              lastCatFrame.pose.root.yaw,
+              catVx,
+              catVz,
+              lastCatFrame.scale,
+              window.innerWidth,
+              window.innerHeight
+            );
+          }
+
+          // Release under-cat lock once yarn separates cleanly past cat's front reach
+          if (yarnUnderCatLock) {
+            const sep = Math.hypot(yarn.x - lastCatFrame.x, yarn.floorY - lastCatFrame.y);
+            if (sep > 30 * lastCatFrame.scale + yarn.radius) {
+              yarnUnderCatLock = false;
+            }
           }
         }
       }
-    }
-  } else {
-    audio.frame('', getActiveCoatKey(config));
-  }
-
-  if (catCtx && overCtx) {
-    catCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    overCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    catCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-    overCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-
-    const isPlay = currentView === 'play';
-    const showLivePet =
-      !config.paused &&
-      lastCatFrame !== null &&
-      (currentView === 'play' || currentView === 'sheet' || currentView === 'square');
-    const yarnAlpha = yarn.dragging || (dragDemoLocked && dragDemoPhase === 'drag') ? 0.7 : 1;
-
-    // Floor click ripples render on #cat underneath cat & yarn
-    if (isPlay) {
-      ripples.render(catCtx);
+    } else {
+      audio.frame('', getActiveCoatKey(config));
     }
 
-    if (showLivePet && lastCatFrame) {
-      const coatKey = getActiveCoatKey(config);
-      const isRig3D = getCoatMeta(config.species).kind === 'rig3d';
-      const petOpacity = clamp(config.opacity ?? 1, 0.25, 1);
-      const renderPose = speechlessPose ?? groomPose ?? lastCatFrame.pose;
-      const viewBox: [number, number, number, number] = [
-        10,
-        66,
-        window.innerWidth - 10,
-        window.innerHeight - 10,
-      ];
+    if (catCtx && overCtx) {
+      catCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      overCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      catCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+      overCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
 
-      // Subtle feathered hotspot dot only when pointer leads ahead of the cat
-      if (
-        config.showHotspotDot &&
-        lastCatFrame.away > 18 &&
-        !dragDemoLocked &&
-        !yarn.dragging &&
-        !fileDragging
-      ) {
-        const dotAlpha = Math.min(0.56, (lastCatFrame.away - 18) / 72);
-        const r = 6.5;
-        const hx = lastCatFrame.hotspot.x;
-        const hy = lastCatFrame.hotspot.y;
-        const grad = overCtx.createRadialGradient(hx, hy, 0.5, hx, hy, r);
-        grad.addColorStop(0, `rgba(110, 110, 108, ${dotAlpha})`);
-        grad.addColorStop(0.65, `rgba(110, 110, 108, ${dotAlpha * 0.45})`);
-        grad.addColorStop(1, 'rgba(110, 110, 108, 0)');
-        overCtx.save();
-        overCtx.fillStyle = grad;
-        overCtx.beginPath();
-        overCtx.arc(hx, hy, r, 0, TAU);
-        overCtx.fill();
-        overCtx.restore();
-      }
+      const isPlay = currentView === 'play';
+      const showLivePet =
+        !config.paused &&
+        !isLocalPetYieldedToOverlay() &&
+        lastCatFrame !== null &&
+        isLiveStageView(currentView);
+      const yarnAlpha = yarn.dragging || (dragDemoLocked && dragDemoPhase === 'drag') ? 0.7 : 1;
 
-      const drawCat = (ctx: CanvasRenderingContext2D) => {
-        ctx.save();
-        ctx.globalAlpha = petOpacity;
-        drawPet(ctx, renderPose, {
-          x: lastCatFrame!.x,
-          y: lastCatFrame!.y,
-          scale: lastCatFrame!.scale,
-          species: config.species,
-          customColors: config.customColors,
-          coat: coatKey,
-          clip: lastCatFrame!.state,
-          shadow: true,
-          outline: true,
-          rim: true,
-          fx: true,
-          view: viewBox,
-        });
-        if (!isRig3D && groomSquint > 0.01) {
-          drawEarScratchWink(
-            ctx,
-            renderPose,
-            lastCatFrame!.x,
-            lastCatFrame!.y,
-            lastCatFrame!.scale,
-            groomSquint,
-            coatKey
-          );
-        }
-        if (speechlessPose) {
-          drawSpeechlessOverlay(
-            ctx,
-            renderPose,
-            lastCatFrame!.x,
-            lastCatFrame!.y,
-            lastCatFrame!.scale,
-            isRig3D ? 0 : speechlessEyes,
-            speechlessDots,
-            now,
-            coatKey
-          );
-        }
-        ctx.restore();
-      };
-
+      // Floor click ripples render on #cat underneath cat & yarn
       if (isPlay) {
-        const yarnInFront = !yarnUnderCatLock && yarn.floorY > lastCatFrame.y;
-        if (yarnInFront) {
-          drawCat(overCtx);
-          yarn.render(overCtx, yarnAlpha);
+        ripples.render(catCtx);
+      }
+
+      if (showLivePet && lastCatFrame) {
+        const coatKey = getActiveCoatKey(config);
+        const isRig3D = getCoatMeta(config.species).kind === 'rig3d';
+        const petOpacity = clamp(config.opacity ?? 1, 0.25, 1);
+        const renderPose = speechlessPose ?? groomPose ?? lastCatFrame.pose;
+        const viewBox: [number, number, number, number] = [
+          10,
+          66,
+          window.innerWidth - 10,
+          window.innerHeight - 10,
+        ];
+
+        // Subtle feathered hotspot dot only when pointer leads ahead of the cat
+        if (
+          config.showHotspotDot &&
+          lastCatFrame.away > 18 &&
+          !dragDemoLocked &&
+          !yarn.dragging &&
+          !fileDragging
+        ) {
+          const dotAlpha = Math.min(0.56, (lastCatFrame.away - 18) / 72);
+          const r = 6.5;
+          const hx = lastCatFrame.hotspot.x;
+          const hy = lastCatFrame.hotspot.y;
+          const grad = overCtx.createRadialGradient(hx, hy, 0.5, hx, hy, r);
+          grad.addColorStop(0, `rgba(110, 110, 108, ${dotAlpha})`);
+          grad.addColorStop(0.65, `rgba(110, 110, 108, ${dotAlpha * 0.45})`);
+          grad.addColorStop(1, 'rgba(110, 110, 108, 0)');
+          overCtx.save();
+          overCtx.fillStyle = grad;
+          overCtx.beginPath();
+          overCtx.arc(hx, hy, r, 0, TAU);
+          overCtx.fill();
+          overCtx.restore();
+        }
+
+        const drawCat = (ctx: CanvasRenderingContext2D) => {
+          ctx.save();
+          ctx.globalAlpha = petOpacity;
+          drawPet(ctx, renderPose, {
+            x: lastCatFrame!.x,
+            y: lastCatFrame!.y,
+            scale: lastCatFrame!.scale,
+            species: config.species,
+            customColors: config.customColors,
+            coat: coatKey,
+            clip: lastCatFrame!.state,
+            shadow: true,
+            outline: true,
+            rim: true,
+            fx: true,
+            view: viewBox,
+          });
+          if (!isRig3D && groomSquint > 0.01) {
+            drawEarScratchWink(
+              ctx,
+              renderPose,
+              lastCatFrame!.x,
+              lastCatFrame!.y,
+              lastCatFrame!.scale,
+              groomSquint,
+              coatKey
+            );
+          }
+          if (speechlessPose) {
+            drawSpeechlessOverlay(
+              ctx,
+              renderPose,
+              lastCatFrame!.x,
+              lastCatFrame!.y,
+              lastCatFrame!.scale,
+              isRig3D ? 0 : speechlessEyes,
+              speechlessDots,
+              now,
+              coatKey
+            );
+          }
+          ctx.restore();
+        };
+
+        if (isPlay) {
+          const yarnInFront = !yarnUnderCatLock && yarn.floorY > lastCatFrame.y;
+          if (yarnInFront) {
+            drawCat(overCtx);
+            yarn.render(overCtx, yarnAlpha);
+          } else {
+            yarn.render(catCtx, yarnAlpha);
+            drawCat(overCtx);
+          }
         } else {
-          yarn.render(catCtx, yarnAlpha);
           drawCat(overCtx);
         }
-      } else {
-        drawCat(overCtx);
+      } else if (isPlay) {
+        yarn.render(catCtx, yarnAlpha);
       }
-    } else if (isPlay) {
-      yarn.render(catCtx, yarnAlpha);
     }
-  }
 
-  if (currentView === 'play') {
-    const activeAction = controllerStateToAction(lastCatFrame?.state ?? 'idle', {
-      dragLocked: dragDemoLocked || yarn.dragging || fileDragging,
-      volumeOpen: playView.isVolumeOpen,
-    });
-    playView.update(dt, config, {
-      activeAction,
-      loadLocked,
-      dragLocked: dragDemoLocked,
-    });
-  } else if (currentView === 'sheet') {
-    sheetView.update(dt, config);
-  } else if (currentView === 'desktop') {
-    desktopView.update(dt, config);
-  } else if (currentView === 'square') {
-    squareView.update(dt, config);
+    if (currentView === 'play') {
+      const activeAction = controllerStateToAction(lastCatFrame?.state ?? 'idle', {
+        dragLocked: dragDemoLocked || yarn.dragging || fileDragging,
+        volumeOpen: playView.isVolumeOpen,
+      });
+      playView.update(dt, config, {
+        activeAction,
+        loadLocked,
+        dragLocked: dragDemoLocked,
+      });
+    } else if (currentView === 'sheet') {
+      sheetView.update(dt, config);
+    } else if (currentView === 'desktop') {
+      desktopView.update(dt, config);
+    } else if (currentView === 'square') {
+      squareView.update(dt, config);
+    }
+  } catch (err) {
+    console.error('[main] tick error (recovering):', err);
+  } finally {
+    scheduleMainTick();
   }
-
-  requestAnimationFrame(tick);
 }
 
-requestAnimationFrame(tick);
+scheduleMainTick();

@@ -286,6 +286,22 @@ export async function pushIdleCursorHidden(hidden: boolean): Promise<void> {
   }
 }
 
+export async function pushMainStageState(
+  stageActive: boolean,
+  pointerInside?: boolean
+): Promise<void> {
+  if (!isTauriEnv()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('set_main_stage_state', {
+      stageActive,
+      pointerInside: pointerInside ?? null,
+    });
+  } catch {
+    // Ignore if command unavailable
+  }
+}
+
 export async function pushOverlayStatus(status: 'active' | 'sleeping' | 'paused'): Promise<void> {
   if (!isTauriEnv()) return;
   try {
@@ -348,6 +364,16 @@ export async function pushQuickMenuState(menuState: QuickMenuStatePayload): Prom
   try {
     const { invoke } = await import('@tauri-apps/api/core');
     await invoke('sync_quick_menu_state', { menuState });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function pushUiLanguage(language: 'zh-CN' | 'en'): Promise<void> {
+  if (!isTauriEnv()) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('set_ui_language', { language });
   } catch {
     // Ignore
   }

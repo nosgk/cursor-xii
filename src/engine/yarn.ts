@@ -35,6 +35,8 @@ const STRAND_RINGS: StrandRing[] = (() => {
   return out;
 })();
 
+export type ToyBallVariant = 'yarn' | 'deathroot';
+
 export interface YarnBounds {
   left: number;
   right: number;
@@ -65,6 +67,8 @@ export class YarnBall {
   /** Visual radius in CSS px (`17 * yarnScale`, ~20px at 1280x720). */
   radius = 20;
   dragging = false;
+  /** Visual skin: classic golden yarn ball or Elden Ring pitch-black Deathroot (死根) for Maliketh. */
+  variant: ToyBallVariant = 'yarn';
 
   /** 3x3 column/row orthonormal rotation matrix for 3D ball rolling. */
   private mat = [1, 0, 0, 0, 1, 0, 0, 0, 1];
@@ -100,6 +104,10 @@ export class YarnBall {
 
   setVisualScale(scale: number): void {
     this.radius = clamp(17 * scale, 13, 28);
+  }
+
+  setVariant(variant: ToyBallVariant): void {
+    this.variant = variant;
   }
 
   private getBounds(width: number, height: number): YarnBounds {
@@ -466,6 +474,11 @@ export class YarnBall {
     const safeAlpha = clamp(alpha, 0, 1);
     if (safeAlpha <= 0.005) return;
 
+    if (this.variant === 'deathroot') {
+      this.renderDeathroot(ctx, safeAlpha);
+      return;
+    }
+
     const r = this.radius;
     const cx = this.screenX;
     const cy = this.screenY;
@@ -586,6 +599,191 @@ export class YarnBall {
       }
       if (drawing) ctx.stroke();
     }
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  /**
+   * Renders a single chibi charcoal-black Elden Ring **Deathroot (死根)** bulb matching the
+   * reference illustration:
+   * - Plump matte charcoal-black teardrop/onion bulb with crisp hand-drawn black ink outline
+   * - Cute curling top root sprout that sways naturally with motion & rolling momentum
+   * - 5 short stubby black root hairs along the bottom base
+   * - Subtle upper-left matte highlight crescent & two tiny cute dark dot eyes on the front
+   */
+  private renderDeathroot(ctx: CanvasRenderingContext2D, safeAlpha: number): void {
+    const r = this.radius;
+    const cx = this.screenX;
+    const cy = this.screenY;
+    const m = this.mat;
+
+    ctx.save();
+    if (safeAlpha < 0.999) {
+      ctx.globalAlpha *= safeAlpha;
+    }
+
+    // 1. Soft isometric contact shadow on the floor underneath the single Deathroot bulb
+    ctx.save();
+    const sx = this.x + r * 0.36 + this.y * 0.32;
+    const sy = this.z * SE + r * 0.14 + this.y * 0.08;
+    const airScale = Math.max(0.55, 1 - this.y * 0.004);
+    ctx.fillStyle = 'rgba(20, 18, 24, 0.045)';
+    for (let k = 0; k < 6; k++) {
+      const rx = r * (1.22 - 0.11 * k) * airScale;
+      const ry = rx * SE;
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, rx, ry, 0, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Gentle lively tilt from rolling/velocity (keeps the iconic upright teardrop silhouette readable!)
+    const rollAngle = clamp(Math.atan2(m[1], m[4]) * 0.22 + this.vx * 0.00055, -0.42, 0.42);
+    const sway = clamp(-this.vx * 0.0014 + Math.sin(m[0] * 3.1 + m[8] * 2.3) * 0.24, -0.65, 0.65);
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rollAngle);
+
+    // Helper: trace the cute plump onion/garlic teardrop bulb silhouette
+    const traceBulb = (pad = 0) => {
+      const rx = r * 1.0 + pad;
+      const botY = r * 0.9 + pad;
+      const topY = -r * 1.18 - pad;
+      ctx.beginPath();
+      ctx.moveTo(0, topY);
+      ctx.bezierCurveTo(rx * 0.34, -r * 0.62, rx * 1.16, -r * 0.12, rx * 0.98, r * 0.42);
+      ctx.bezierCurveTo(rx * 0.84, botY * 1.02, rx * 0.38, botY, 0, botY);
+      ctx.bezierCurveTo(-rx * 0.38, botY, -rx * 0.84, botY * 1.02, -rx * 0.98, r * 0.42);
+      ctx.bezierCurveTo(-rx * 1.16, -r * 0.12, -rx * 0.34, -r * 0.62, 0, topY);
+      ctx.closePath();
+    };
+
+    const inkW = Math.max(1.9, r * 0.115);
+
+    // 2. Short stubby black root hairs poking cleanly out of the bottom base (5 tiny bristles)
+    ctx.save();
+    ctx.strokeStyle = '#19171E';
+    ctx.lineWidth = Math.max(1.5, r * 0.09);
+    ctx.lineCap = 'round';
+    const rootlets: Array<[number, number, number, number]> = [
+      [-0.56, 0.72, -0.74, 1.08],
+      [-0.28, 0.84, -0.34, 1.22],
+      [0.0, 0.88, -0.02, 1.24],
+      [0.28, 0.84, 0.36, 1.21],
+      [0.55, 0.72, 0.74, 1.06],
+    ];
+    for (const [x0, y0, x1, y1] of rootlets) {
+      ctx.beginPath();
+      ctx.moveTo(x0 * r, y0 * r);
+      ctx.quadraticCurveTo(
+        ((x0 + x1) * 0.5 + sway * 0.08) * r,
+        ((y0 + y1) * 0.5) * r,
+        (x1 + sway * 0.12) * r,
+        y1 * r
+      );
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 3. Cute curling whip-like top sprout curving gently out of the pointed crown!
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const tipCurlX = (0.34 + sway * 0.55) * r;
+    const tipCurlY = -r * 1.72;
+    const ctrl1X = (-0.18 + sway * 0.25) * r;
+    const ctrl1Y = -r * 1.48;
+    const ctrl2X = (-0.52 + sway * 0.52) * r;
+    const ctrl2Y = -r * 1.88;
+
+    // Subtle crisp paper-edge contrast halo behind thin sprout for dark wallpapers
+    ctx.strokeStyle = 'rgba(246, 246, 243, 0.35)';
+    ctx.lineWidth = inkW + 2.0;
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 1.06);
+    ctx.bezierCurveTo(ctrl1X, ctrl1Y, ctrl2X, ctrl2Y, tipCurlX, tipCurlY);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#19171E';
+    ctx.lineWidth = Math.max(1.8, r * 0.11);
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 1.06);
+    ctx.bezierCurveTo(ctrl1X, ctrl1Y, ctrl2X, ctrl2Y, tipCurlX, tipCurlY);
+    ctx.stroke();
+    ctx.restore();
+
+    // 4. Subtle dark-wallpaper separation rim + matte charcoal-black bulb fill
+    ctx.save();
+    traceBulb(1.4);
+    ctx.fillStyle = 'rgba(246, 246, 243, 0.28)';
+    ctx.fill();
+
+    traceBulb(0);
+    const bodyGrad = ctx.createRadialGradient(
+      -r * 0.28,
+      -r * 0.2,
+      r * 0.12,
+      r * 0.06,
+      r * 0.12,
+      r * 1.25
+    );
+    bodyGrad.addColorStop(0, '#55525C');
+    bodyGrad.addColorStop(0.45, '#3E3C43');
+    bodyGrad.addColorStop(1, '#28262D');
+    ctx.fillStyle = bodyGrad;
+    ctx.fill();
+
+    // Soft hand-drawn cel shadow crescent along lower-right curve & subtle vertical onion crease
+    ctx.save();
+    traceBulb(0);
+    ctx.clip();
+
+    ctx.fillStyle = 'rgba(22, 20, 27, 0.34)';
+    ctx.beginPath();
+    ctx.arc(r * 0.28, r * 0.32, r * 1.02, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = bodyGrad;
+    ctx.beginPath();
+    ctx.arc(-r * 0.18, -r * 0.14, r * 0.94, 0, TAU);
+    ctx.fill();
+
+    // Subtle organic matte vertical bulb sheen matching hand-drawn graphite texture
+    ctx.strokeStyle = 'rgba(130, 126, 138, 0.28)';
+    ctx.lineWidth = Math.max(1.2, r * 0.08);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.34, -r * 0.38);
+    ctx.quadraticCurveTo(-r * 0.56, r * 0.12, -r * 0.32, r * 0.58);
+    ctx.stroke();
+
+    // Two tiny cute chibi dot eyes (`. .`) in the lower-mid front (straight from the reference art!)
+    const eyeShiftX = clamp(m[2] * r * 0.18, -r * 0.18, r * 0.18);
+    const eyeY = r * 0.24;
+    const eyeGap = r * 0.16;
+    const eyeR = Math.max(0.85, r * 0.055);
+    ctx.fillStyle = '#121016';
+    ctx.beginPath();
+    ctx.arc(eyeShiftX - eyeGap, eyeY, eyeR, 0, TAU);
+    ctx.arc(eyeShiftX + eyeGap, eyeY, eyeR, 0, TAU);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(232, 228, 222, 0.55)';
+    ctx.beginPath();
+    ctx.arc(eyeShiftX - eyeGap - eyeR * 0.22, eyeY - eyeR * 0.25, eyeR * 0.36, 0, TAU);
+    ctx.arc(eyeShiftX + eyeGap - eyeR * 0.22, eyeY - eyeR * 0.25, eyeR * 0.36, 0, TAU);
+    ctx.fill();
+
+    ctx.restore();
+
+    // Crisp hand-drawn black ink outer contour around the entire Deathroot bulb
+    traceBulb(0);
+    ctx.strokeStyle = '#19171E';
+    ctx.lineWidth = inkW;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.restore();
 
     ctx.restore();
     ctx.restore();

@@ -4,9 +4,12 @@ import type { CompiledMesh3D } from './meshLoaders';
 import {
   AnimalPackError,
   createMaliketh3DZip,
+  packageLooseFilesAsAnimalZip,
+  parseAnimalJson,
   parseAnimalZip,
   type AnimalPackKind,
   type AnimalPackParseReport,
+  type AnimalToyBallVariant,
   type ParsedAnimalPack,
 } from './animalPack';
 
@@ -29,7 +32,12 @@ export interface AnimalRegistrySummary {
   name: string;
   shortName: string;
   author?: string;
+  packVersion?: string;
+  license?: string;
+  homepage?: string;
+  tags?: string[];
   description?: string;
+  toyBall?: AnimalToyBallVariant;
   kind: 'builtin-coat' | AnimalPackKind;
   source: 'builtin' | 'bundled' | 'imported';
   report?: AnimalPackParseReport;
@@ -152,8 +160,7 @@ class CustomAnimalRegistry {
   private hydrated = false;
 
   constructor() {
-    // Synchronously register the 8th built-in 3D pet (Maliketh the Black Blade) at t=0!
-    // Zero network wait, zero image flash — instant 3D rendering on every page & avatar!
+    // Synchronously register the bundled 3D Maliketh pet at t=0 (zero network wait, instant render!)
     this.ensureBundledMalikethSync();
 
     if (typeof BroadcastChannel !== 'undefined') {
@@ -316,6 +323,36 @@ class CustomAnimalRegistry {
 
     const parsed = parseAnimalZip(bytes, {
       filename: resolvedName || 'custom-3d-pet.zip',
+      source: 'imported',
+    });
+    return this.registerParsedPack(parsed, { persist: true, notify: true });
+  }
+
+  async importJson(
+    input: string | Record<string, unknown>,
+    filename?: string
+  ): Promise<LoadedAnimalPack> {
+    const parsed = parseAnimalJson(input, {
+      filename: filename || 'ai-custom-pet.zip',
+      source: 'imported',
+    });
+    return this.registerParsedPack(parsed, { persist: true, notify: true });
+  }
+
+  async importFiles(files: File[] | FileList): Promise<LoadedAnimalPack> {
+    const list = Array.from(files);
+    if (list.length === 0) {
+      throw new AnimalPackError('未选择任何可导入文件。');
+    }
+    const items = await Promise.all(
+      list.map(async (f) => ({
+        name: f.name,
+        bytes: new Uint8Array(await f.arrayBuffer()),
+      }))
+    );
+    const { zipBytes, filename } = packageLooseFilesAsAnimalZip(items);
+    const parsed = parseAnimalZip(zipBytes, {
+      filename,
       source: 'imported',
     });
     return this.registerParsedPack(parsed, { persist: true, notify: true });

@@ -7,8 +7,8 @@ mod imp {
     use std::thread;
     use std::time::Duration;
     use tauri::{AppHandle, Emitter, Manager};
-    use windows::core::PWSTR;
-    use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, POINT};
+    use windows::core::{w, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
@@ -17,16 +17,21 @@ mod imp {
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetAncestor, GetClassNameW, GetCursorInfo, GetForegroundWindow, GetSystemMetrics,
-        GetWindowThreadProcessId, LoadCursorW, WindowFromPoint, CURSORINFO, CURSOR_SHOWING,
-        GA_ROOT, HCURSOR, IDC_APPSTARTING, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL,
-        IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, SM_REMOTESESSION,
+        FindWindowW, GetAncestor, GetClassNameW, GetCursorInfo, GetCursorPos, GetForegroundWindow,
+        GetGUIThreadInfo, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadCursorW, WindowFromPoint,
+        CURSORINFO, CURSOR_SHOWING, GA_ROOT, GUITHREADINFO, GUI_INMENUMODE, GUI_INMOVESIZE,
+        GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE, GWL_EXSTYLE, GW_HWNDPREV, HCURSOR, IDC_APPSTARTING,
+        IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
+        IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, SM_REMOTESESSION, WS_EX_TRANSPARENT,
     };
 
     static RUNNING: AtomicBool = AtomicBool::new(false);
 
     struct StandardCursors {
+        arrow: Option<HCURSOR>,
         wait: Option<HCURSOR>,
         appstart: Option<HCURSOR>,
         hand: Option<HCURSOR>,
@@ -42,6 +47,7 @@ mod imp {
 
     unsafe fn load_standard_cursors() -> StandardCursors {
         StandardCursors {
+            arrow: LoadCursorW(None, IDC_ARROW).ok(),
             wait: LoadCursorW(None, IDC_WAIT).ok(),
             appstart: LoadCursorW(None, IDC_APPSTARTING).ok(),
             hand: LoadCursorW(None, IDC_HAND).ok(),
@@ -271,6 +277,212 @@ mod imp {
         REMOTE_PREFIXES.iter().any(|p| exe.starts_with(p))
     }
 
+    /// Detects whether the user is currently dragging a real Windows payload (Explorer/Desktop
+    /// file or folder via `SysDragImage` / OLE drag cursors, window titlebar move/resize via
+    /// `GUI_INMOVESIZE` or foreground rect movement, text selection I-beam, or UI/tool drags)
+    /// so the desktop overlay hides the yarn ball / Deathroot and stays out of productivity flows.
+    unsafe fn detect_drag_payload(
+        pt: POINT,
+        fg: HWND,
+        cur_cursor: Option<HCURSOR>,
+        hint: u8,
+        std_cur: &StandardCursors,
+        fg_drag_anchor: &mut Option<(isize, RECT)>,
+    ) -> bool {
+        // 1. Any non-plain contextual cursor (I-beam text select, resize, move, hand, cross, no)
+        if hint != 0 {
+            return true;
+        }
+
+        // 2. Active OLE/app custom drag cursor (e.g. Explorer move/copy/link/no-drop cursor)
+        if let (Some(hcur), Some(arrow)) = (cur_cursor, std_cur.arrow) {
+            if !hcur.0.is_null() && hcur != arrow {
+                return true;
+            }
+        }
+
+        // 3. Windows Shell file/folder drag thumbnail window (`SysDragImage`)
+        if let Ok(drag_img) = FindWindowW(w!("SysDragImage"), PCWSTR::null()) {
+            if !drag_img.0.is_null() && IsWindowVisible(drag_img).as_bool() {
+                return true;
+            }
+        }
+
+        // 4. Drag ghost window directly under cursor (e.g. Chromium/Electron/WinUI drag ghost)
+        let raw_under = WindowFromPoint(pt);
+        if !raw_under.0.is_null() {
+            if let Some(cls) = window_class_name(raw_under) {
+                if cls.contains("Drag") || cls.contains("DropTarget") {
+                    return true;
+                }
+            }
+            let root = GetAncestor(raw_under, GA_ROOT);
+            if !root.0.is_null() && root != raw_under {
+                if let Some(cls) = window_class_name(root) {
+                    if cls.contains("Drag") || cls.contains("DropTarget") {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // 5. Window move/resize or active menu mode (`GetGUIThreadInfo`)
+        if !fg.0.is_null() {
+            let fg_tid = GetWindowThreadProcessId(fg, None);
+            if fg_tid != 0 {
+                let mut gti = GUITHREADINFO {
+                    cbSize: size_of::<GUITHREADINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetGUIThreadInfo(fg_tid, &mut gti).is_ok() {
+                    let busy_flags = GUI_INMOVESIZE.0
+                        | GUI_INMENUMODE.0
+                        | GUI_POPUPMENUMODE.0
+                        | GUI_SYSTEMMENUMODE.0;
+                    if (gti.flags.0 & busy_flags) != 0 {
+                        return true;
+                    }
+                }
+            }
+
+            // 6. Custom-titlebar window movement/resizing (Chrome, VS Code, Electron, Tauri)
+            let is_desktop = window_class_name(fg)
+                .map(|c| matches!(c.as_str(), "Progman" | "WorkerW"))
+                .unwrap_or(false);
+            if !is_desktop {
+                let mut rect = RECT::default();
+                if GetWindowRect(fg, &mut rect).is_ok() {
+                    let fg_key = fg.0 as isize;
+                    match *fg_drag_anchor {
+                        Some((prev_key, prev_rect)) if prev_key == fg_key => {
+                            let moved = (rect.left - prev_rect.left).abs() >= 2
+                                || (rect.top - prev_rect.top).abs() >= 2
+                                || (rect.right - prev_rect.right).abs() >= 2
+                                || (rect.bottom - prev_rect.bottom).abs() >= 2;
+                            if moved {
+                                return true;
+                            }
+                        }
+                        _ => {
+                            *fg_drag_anchor = Some((fg_key, rect));
+                        }
+                    }
+                }
+            }
+        }
+
+        false
+    }
+
+    /// Queries `dwmapi.dll!DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED=14)` to skip invisible
+    /// cloaked UWP/WinUI shell windows sitting in the Z-order above `main`.
+    unsafe fn is_window_cloaked(hwnd: HWND) -> bool {
+        type DwmGetWindowAttributeFn =
+            unsafe extern "system" fn(HWND, u32, *mut core::ffi::c_void, u32) -> i32;
+        if let Ok(dwm) = GetModuleHandleA(windows::core::s!("dwmapi.dll")) {
+            if let Some(proc_addr) = GetProcAddress(dwm, windows::core::s!("DwmGetWindowAttribute"))
+            {
+                let func: DwmGetWindowAttributeFn = std::mem::transmute(proc_addr);
+                let mut cloaked: u32 = 0;
+                if func(
+                    hwnd,
+                    14, // DWMWA_CLOAKED
+                    (&mut cloaked as *mut u32).cast(),
+                    size_of::<u32>() as u32,
+                ) == 0
+                {
+                    return cloaked != 0;
+                }
+            }
+        }
+        false
+    }
+
+    /// Authoritative Z-order check (ignoring our own `overlay` window and click-through/cloaked
+    /// helpers!) to determine whether `pt` is over the visible `main` (`Cat cursor`) window while
+    /// `main` is displaying a live-pet stage (`#play`, `#sheet`, `#square`).
+    /// Using Z-order + `GetWindowRect` instead of `WindowFromPoint` completely avoids the Win32
+    /// quirk where `WindowFromPoint` hits our topmost WebView2 overlay child HWND and caused
+    /// rapid 30Hz Playground pet flickering!
+    unsafe fn is_cursor_on_main_stage(app: &AppHandle, pt: POINT) -> bool {
+        let stage_active = app
+            .state::<crate::AppState>()
+            .main_stage_active
+            .load(Ordering::Acquire);
+        if !stage_active {
+            return false;
+        }
+        let Some(main_win) = app.get_webview_window("main") else {
+            return false;
+        };
+        let Ok(raw_hwnd) = main_win.hwnd() else {
+            return false;
+        };
+        let main_hwnd = HWND(raw_hwnd.0);
+        if main_hwnd.0.is_null()
+            || !IsWindowVisible(main_hwnd).as_bool()
+            || IsIconic(main_hwnd).as_bool()
+        {
+            return false;
+        }
+        let mut main_rect = RECT::default();
+        if GetWindowRect(main_hwnd, &mut main_rect).is_err() {
+            return false;
+        }
+        if pt.x < main_rect.left
+            || pt.x >= main_rect.right
+            || pt.y < main_rect.top
+            || pt.y >= main_rect.bottom
+        {
+            return false;
+        }
+
+        let overlay_hwnd = app
+            .get_webview_window("overlay")
+            .and_then(|w| w.hwnd().ok())
+            .map(|h| HWND(h.0));
+
+        // Walk top-level windows above `main_hwnd` to see if any real opaque window occludes `pt`
+        let mut cur = GetWindow(main_hwnd, GW_HWNDPREV).unwrap_or_default();
+        let mut steps = 0usize;
+        while !cur.0.is_null() && steps < 256 {
+            steps += 1;
+            if Some(cur) != overlay_hwnd
+                && IsWindowVisible(cur).as_bool()
+                && !IsIconic(cur).as_bool()
+            {
+                let ex = GetWindowLongPtrW(cur, GWL_EXSTYLE) as u32;
+                let click_through = (ex & WS_EX_TRANSPARENT.0) != 0;
+                if !click_through {
+                    let mut r = RECT::default();
+                    if GetWindowRect(cur, &mut r).is_ok()
+                        && r.right > r.left
+                        && r.bottom > r.top
+                        && pt.x >= r.left
+                        && pt.x < r.right
+                        && pt.y >= r.top
+                        && pt.y < r.bottom
+                        && !is_window_cloaked(cur)
+                    {
+                        return false;
+                    }
+                }
+            }
+            cur = GetWindow(cur, GW_HWNDPREV).unwrap_or_default();
+        }
+        true
+    }
+
+    pub fn refresh_in_app_stage(app: &AppHandle) {
+        unsafe {
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_ok() {
+                let on_stage = is_cursor_on_main_stage(app, pt);
+                crate::set_in_app_stage(app, on_stage);
+            }
+        }
+    }
+
     pub fn start(app: AppHandle) {
         if RUNNING.swap(true, Ordering::SeqCst) {
             return;
@@ -284,6 +496,9 @@ mod imp {
                 let mut was_busy = false;
                 let mut last_hint: u8 = 0;
                 let mut last_surface_covered = false;
+                let mut last_drag_payload = false;
+                let mut drag_payload_latched = false;
+                let mut fg_drag_anchor: Option<(isize, RECT)> = None;
                 let mut last_remote = false;
                 let mut last_elevated_fg = false;
                 let mut last_metrics: Option<([i32; 4], [i32; 4])> = None;
@@ -301,12 +516,16 @@ mod imp {
                         std_cur = load_standard_cursors();
                     }
 
+                    let mut cur_cursor: Option<HCURSOR> = None;
+                    let mut cur_hint: u8 = last_hint;
+
                     let mut info = CURSORINFO {
                         cbSize: size_of::<CURSORINFO>() as u32,
                         ..Default::default()
                     };
                     if GetCursorInfo(&mut info).is_ok() && (info.flags.0 & CURSOR_SHOWING.0) != 0 {
                         cur_pt = info.ptScreenPos;
+                        cur_cursor = Some(info.hCursor);
                         let px = info.ptScreenPos.x as f64;
                         let py = info.ptScreenPos.y as f64;
 
@@ -322,6 +541,7 @@ mod imp {
 
                         // 2. Contextual pointer hint (link, text caret, resize, move, crosshair, forbidden)
                         let hint = classify_hint(info.hCursor, &std_cur);
+                        cur_hint = hint;
                         if hint != last_hint {
                             last_hint = hint;
                             let mut ev = GlobalInputEvent::simple("cursor_hint", px, py);
@@ -368,6 +588,47 @@ mod imp {
                             }
                         }
                     }
+
+                    // 3b. Real-time drag payload check (file/OLE/window/text drag -> hide yarn ball)
+                    let lbutton_down =
+                        (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0;
+                    let drag_payload = if lbutton_down {
+                        if drag_payload_latched {
+                            true
+                        } else {
+                            let fg_now = GetForegroundWindow();
+                            let detected = detect_drag_payload(
+                                cur_pt,
+                                fg_now,
+                                cur_cursor,
+                                cur_hint,
+                                &std_cur,
+                                &mut fg_drag_anchor,
+                            );
+                            if detected {
+                                drag_payload_latched = true;
+                            }
+                            detected
+                        }
+                    } else {
+                        fg_drag_anchor = None;
+                        drag_payload_latched = false;
+                        false
+                    };
+                    if drag_payload != last_drag_payload {
+                        last_drag_payload = drag_payload;
+                        let mut ev = GlobalInputEvent::simple(
+                            "drag_payload",
+                            cur_pt.x as f64,
+                            cur_pt.y as f64,
+                        );
+                        ev.drag_payload = Some(drag_payload);
+                        let _ = app.emit_to("overlay", "pet://input", ev);
+                    }
+
+                    // 3c. Authoritative single-pet check: yield overlay when cursor is over main app's Playground
+                    let on_main_stage = is_cursor_on_main_stage(&app, cur_pt);
+                    crate::set_in_app_stage(&app, on_main_stage);
 
                     // 4. Check Windows system panels / shell surfaces, Remote Desktop safety, & UIPI (~100ms)
                     surface_tick = surface_tick.wrapping_add(1);
@@ -423,7 +684,7 @@ mod imp {
                         }
                     }
 
-                    thread::sleep(Duration::from_millis(50));
+                    thread::sleep(Duration::from_millis(if lbutton_down { 30 } else { 50 }));
                 }
 
                 cursor_composite::leave();
@@ -438,10 +699,13 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{start, stop};
+pub use imp::{refresh_in_app_stage, start, stop};
 
 #[cfg(not(windows))]
 pub fn start(_app: tauri::AppHandle) {}
 
 #[cfg(not(windows))]
 pub fn stop() {}
+
+#[cfg(not(windows))]
+pub fn refresh_in_app_stage(_app: &tauri::AppHandle) {}

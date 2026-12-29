@@ -156,9 +156,9 @@
     },
     tail: {
       bandAt: 0.65,
-      baseR: 3.4,
-      swellR: 6.1,
-      pinch: 0.72,
+      baseR: 3.5,
+      swellR: 6.2,
+      pinch: 0.70,
     },
     // Cascading spiky white lion-wolf mane matching WebGL2 Maliketh (ear-free silhouette!)
     mane: [
@@ -523,9 +523,9 @@
       const foot = L.foot;
       const toe = L.toe;
 
-      const pawLift = smooth(paw.y - floor, 3, 14);
-      const wristOffset = lerpV(V(0, 3.6, 0), nrm(sub(shoulder, paw), V(0, 1, 0)), pawLift * 0.85);
-      const wrist = add(paw, wristOffset, pawLift > 0.2 ? 3.2 : 1.0);
+      const pawLift = smooth(paw.y - floor, 2.0, 12.5);
+      const wristDir = nrm(lerpV(V(0, 1, 0), nrm(sub(shoulder, paw), V(0, 1, 0)), pawLift * 0.5), V(0, 1, 0));
+      const wrist = add(paw, wristDir, mix(3.2, 4.3, pawLift));
 
       const lHum = mix(12.8, 11.5, up);
       const lFore = mix(14.5, 13.0, up);
@@ -1995,17 +1995,15 @@
     CatClips.canine.moves('maliketh', {
       trait(pose, clip, phase) {
         if (clip === 'idle') {
-          pose.pelvis.x += 0.7 * csin(9 * phase);
-          pose.chest.y += 0.35 * csin(6 * phase);
-        } else if (clip === 'walk') {
-          pose.pelvis.x += 0.65 * csin(2 * phase);
+          pose.pelvis.x += 0.4 * csin(9 * phase);
+          pose.chest.y += 0.25 * csin(6 * phase);
         } else if (clip === 'sit' && win) {
           const w = win(phase, 0.05, 0.93, 0.05);
           // Happy gentle canine smile & proud upright posture (without wide panting jaw unless meow!)
           pose.mouth.open = max(pose.mouth.open * 0.25, 0);
           pose.head.pitch -= 3.5 * DEG * w;
           pose.eyes.happy = max(pose.eyes.happy || 0, win(phase, 0.25, 0.85, 0.08));
-          pose.pelvis.x += 0.65 * csin(9 * phase);
+          pose.pelvis.x += 0.4 * csin(9 * phase);
         } else if (clip === 'purr360') {
           pose.mouth.open = max(pose.mouth.open * 0.35, 0);
         }

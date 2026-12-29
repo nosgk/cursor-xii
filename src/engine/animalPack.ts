@@ -15,9 +15,16 @@ import {
   type CompiledMesh3D,
 } from './meshLoaders';
 import { MALIKETH_3D_MODEL } from './maliketh3dModel';
-import { AI_PET_CREATOR_PROMPT } from './aiPetPrompt';
+import {
+  AI_PET_CREATOR_PROMPT,
+  AI_PET_CREATOR_PROMPT_BLENDER_ZH,
+  AI_PET_CREATOR_PROMPT_COAT_ZH,
+  BLENDER_EXPORT_HELPER_PY,
+} from './aiPetPrompt';
+import { RIG3D_BONE_NAMES } from './rig3dSchema';
 
 export type AnimalPackKind = 'rig3d' | 'coat';
+export type AnimalToyBallVariant = 'yarn' | 'deathroot';
 export type AnimalAudioPreset =
   | 'cat'
   | 'dog'
@@ -45,7 +52,13 @@ export interface AnimalPackManifest {
   name: string;
   shortName: string;
   author?: string;
+  packVersion?: string;
+  license?: string;
+  homepage?: string;
+  tags?: string[];
   description?: string;
+  /** Optional desktop/playground toy preference ('yarn' | 'deathroot'). */
+  toyBall?: AnimalToyBallVariant;
   kind: AnimalPackKind;
   /** True 3D skeletal pet definition (for `kind: "rig3d"`). */
   rig3d?: Rig3DModelSpec;
@@ -96,14 +109,16 @@ const MESH_EXT_RE = /\.(obj|glb)$/i;
 const MTL_EXT_RE = /\.mtl$/i;
 
 export const ANIMAL_PACK_SCHEMA_INFO = {
+  specName: 'Cursor XII Open 3D Pet Spec v2',
   format: 'cursor-xii-animal',
   version: 2,
   supportedKinds: ['rig3d', 'coat'] as const,
+  directImportExtensions: ['.zip', '.json', '.glb', '.obj', '.mtl'] as const,
   supportedFormats: [
-    'manifest.json (kind: "rig3d" 3D skeletal model JSON)',
-    'External 3D meshes (.obj + .mtl / binary glTF 2.0 .glb) auto-bound to 3D skeleton bones',
-    'manifest.json (kind: "coat" 3D SDF cat coat palette)',
-    'Optional sounds/*.wav|.mp3|.ogg custom sound clips',
+    'manifest.json (kind: "rig3d" procedural 3D skeletal model JSON — paste raw AI output or drop .json/.zip)',
+    'External 3D meshes (.glb binary glTF 2.0 / .obj + .mtl — drop directly or pack in .zip for auto-rigging)',
+    'manifest.json (kind: "coat" 3D soft-lit breed & coat palette JSON)',
+    'Optional sounds/*.wav|.mp3|.ogg|.m4a custom sound clips',
   ],
   bones: [
     'root', 'pelvis', 'spine', 'chest', 'neck', 'head', 'earL', 'earR',
@@ -113,7 +128,135 @@ export const ANIMAL_PACK_SCHEMA_INFO = {
     'legBR_upper', 'legBR_lower', 'legBR_paw',
     'tail', 'weapon',
   ] as const,
+  audioPresets: [
+    'cat', 'dog', 'pug', 'dachshund', 'golden',
+    'wolf', 'fox', 'redpanda', 'hamster', 'rabbit', 'crab', 'dragon',
+  ] as const,
+  toyBalls: ['yarn', 'deathroot'] as const,
+  ecosystemFields: ['author', 'packVersion', 'license', 'homepage', 'tags', 'toyBall'] as const,
 };
+
+const VALID_BONE_SET: ReadonlySet<string> = new Set(RIG3D_BONE_NAMES);
+
+const BONE_ALIASES: Record<string, Rig3DBoneName> = {
+  body: 'chest',
+  torso: 'chest',
+  upperbody: 'chest',
+  upper_body: 'chest',
+  back: 'chest',
+  hip: 'pelvis',
+  hips: 'pelvis',
+  waist: 'pelvis',
+  rump: 'pelvis',
+  mid: 'spine',
+  skull: 'head',
+  face: 'head',
+  helm: 'head',
+  helmet: 'head',
+  hat: 'head',
+  ear_l: 'earL',
+  left_ear: 'earL',
+  earleft: 'earL',
+  ear_r: 'earR',
+  right_ear: 'earR',
+  earright: 'earR',
+  legfl: 'legFL_upper',
+  leg_fl: 'legFL_upper',
+  front_left: 'legFL_upper',
+  arm_l: 'legFL_upper',
+  forearm_l: 'legFL_lower',
+  paw_fl: 'legFL_paw',
+  pawfl: 'legFL_paw',
+  hand_l: 'legFL_paw',
+  legfr: 'legFR_upper',
+  leg_fr: 'legFR_upper',
+  front_right: 'legFR_upper',
+  arm_r: 'legFR_upper',
+  forearm_r: 'legFR_lower',
+  paw_fr: 'legFR_paw',
+  pawfr: 'legFR_paw',
+  hand_r: 'legFR_paw',
+  legbl: 'legBL_upper',
+  leg_bl: 'legBL_upper',
+  back_left: 'legBL_upper',
+  hind_left: 'legBL_upper',
+  paw_bl: 'legBL_paw',
+  pawbl: 'legBL_paw',
+  legbr: 'legBR_upper',
+  leg_br: 'legBR_upper',
+  back_right: 'legBR_upper',
+  hind_right: 'legBR_upper',
+  paw_br: 'legBR_paw',
+  pawbr: 'legBR_paw',
+  plume: 'tail',
+  sword: 'weapon',
+  blade: 'weapon',
+  staff: 'weapon',
+  wand: 'weapon',
+  prop: 'weapon',
+};
+
+/**
+ * Normalizes official 3D bone names and tolerates common AI / Blender aliases so creator packs
+ * import cleanly with helpful diagnostics instead of failing silently.
+ */
+export function normalizeBoneName(raw: unknown): { bone: Rig3DBoneName; remappedFrom?: string } {
+  if (typeof raw !== 'string') return { bone: 'chest', remappedFrom: String(raw ?? '') };
+  const trimmed = raw.trim();
+  if (VALID_BONE_SET.has(trimmed)) {
+    return { bone: trimmed as Rig3DBoneName };
+  }
+  const lowered = trimmed.toLowerCase().replace(/[\s-]+/g, '_');
+  const exactCi = RIG3D_BONE_NAMES.find((b) => b.toLowerCase() === lowered.replace(/_/g, ''));
+  if (exactCi) {
+    return { bone: exactCi, remappedFrom: trimmed };
+  }
+  const aliased = BONE_ALIASES[lowered] ?? BONE_ALIASES[lowered.replace(/_/g, '')];
+  if (aliased) {
+    return { bone: aliased, remappedFrom: trimmed };
+  }
+  return { bone: 'chest', remappedFrom: trimmed };
+}
+
+/**
+ * Extracts a clean JSON object string from raw pasted AI output (handles BOM, markdown ```json
+ * code fences, and conversational prose before/after the JSON payload).
+ */
+export function extractManifestJsonText(raw: string): string {
+  const cleaned = raw.replace(/^\uFEFF/, '').trim();
+  if (!cleaned) {
+    throw new AnimalPackError('粘贴内容为空，请粘贴完整的 manifest.json 或 AI 回复中的 JSON 代码块。');
+  }
+  const fenceMatch = /```(?:json|jsonc)?\s*([\s\S]*?)```/i.exec(cleaned);
+  const candidate = (fenceMatch ? fenceMatch[1] : cleaned).trim();
+  if (candidate.startsWith('{') && candidate.endsWith('}')) {
+    return candidate;
+  }
+  const firstBrace = candidate.indexOf('{');
+  const lastBrace = candidate.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return candidate.slice(firstBrace, lastBrace + 1);
+  }
+  return candidate;
+}
+
+function sanitizeTags(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const t = item.trim().slice(0, 24);
+    if (t && !out.includes(t)) out.push(t);
+    if (out.length >= 8) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function sanitizeOptionalText(raw: unknown, maxLen: number): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const t = raw.trim().slice(0, maxLen);
+  return t || undefined;
+}
 
 function isZipSignature(bytes: Uint8Array): boolean {
   return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && (bytes[2] === 0x03 || bytes[2] === 0x05 || bytes[2] === 0x07);
@@ -374,10 +517,46 @@ function validateRig3DManifest(
   if (!Array.isArray(manifest.rig3d.parts)) {
     manifest.rig3d.parts = [];
   }
+  const matKeys = Object.keys(manifest.rig3d.materials);
+  const fallbackMat = matKeys.includes('fur') ? 'fur' : matKeys[0] || 'fur';
+  if (matKeys.length === 0) {
+    manifest.rig3d.materials.fur = { fill: '#FCF9F7', shade: '#DFCDD1', outline: '#1C1A20' };
+  }
 
-  // Verify any meshFile references resolve inside the ZIP
-  const checkParts = (parts: Rig3DPrimitive[]) => {
+  // Normalize bone aliases, validate material references, and guard mesh indices & meshFile paths
+  const checkParts = (parts: Rig3DPrimitive[], isWeapon = false) => {
     for (const p of parts) {
+      if (!isWeapon) {
+        const norm = normalizeBoneName(p.bone);
+        if (norm.remappedFrom) {
+          warnings.push(`已自动修正骨骼名称：${norm.remappedFrom} → ${norm.bone}`);
+        }
+        p.bone = norm.bone;
+      } else {
+        p.bone = 'weapon';
+      }
+      if (p.material !== 'auto' && !manifest.rig3d!.materials[p.material]) {
+        warnings.push(`未定义材质 "${p.material}"，已自动回退为 "${fallbackMat}"`);
+        p.material = fallbackMat;
+      }
+      if (p.trim && !manifest.rig3d!.materials[p.trim]) {
+        p.trim = undefined;
+      }
+      if (p.type === 'mesh') {
+        const vLen = Array.isArray(p.vertices) ? p.vertices.length : 0;
+        if (Array.isArray(p.faces)) {
+          const before = p.faces.length;
+          p.faces = p.faces.filter(
+            (face) =>
+              Array.isArray(face) &&
+              face.length >= 3 &&
+              face.every((idx) => Number.isInteger(idx) && idx >= 0 && idx < vLen)
+          );
+          if (p.faces.length < before) {
+            warnings.push(`部件 "${p.id || p.bone}" 包含 ${before - p.faces.length} 个越界多边形面，已自动跳过`);
+          }
+        }
+      }
       if (p.type === 'meshFile') {
         const clean = p.file.replace(/^\.\//, '');
         p.file = clean;
@@ -387,9 +566,9 @@ function validateRig3DManifest(
       }
     }
   };
-  checkParts(manifest.rig3d.parts);
+  checkParts(manifest.rig3d.parts, false);
   if (manifest.rig3d.weapon?.parts) {
-    checkParts(manifest.rig3d.weapon.parts);
+    checkParts(manifest.rig3d.weapon.parts, true);
   }
 
   // Validate audio clips if declared
@@ -488,17 +667,23 @@ export function parseAnimalZip(
     const kind: AnimalPackKind = obj.kind === 'coat' ? 'coat' : 'rig3d';
     const fallbackName = rootFolder || options.filename || 'custom-3d-pet';
     const id = sanitizeId(obj.id || obj.name || fallbackName);
-    const name = (obj.name || fallbackName.replace(/\.zip$/i, '')).trim();
+    const name = (obj.name || fallbackName.replace(/\.(zip|json)$/i, '')).trim();
     const shortName = (obj.shortName || name).trim().slice(0, 16);
+    const toyBall = obj.toyBall === 'deathroot' || obj.toyBall === 'yarn' ? obj.toyBall : undefined;
 
     manifest = {
       format: 'cursor-xii-animal',
-      version: obj.version === 1 ? 1 : 2,
+      version: Number(obj.version) === 1 ? 1 : 2,
       id,
       name,
       shortName,
-      author: obj.author,
-      description: obj.description,
+      author: sanitizeOptionalText(obj.author, 48),
+      packVersion: sanitizeOptionalText(obj.packVersion, 24),
+      license: sanitizeOptionalText(obj.license, 32),
+      homepage: sanitizeOptionalText(obj.homepage, 200),
+      tags: sanitizeTags(obj.tags),
+      description: sanitizeOptionalText(obj.description, 240),
+      toyBall,
       kind,
       rig3d: obj.rig3d,
       coat: obj.coat,
@@ -564,6 +749,105 @@ export function buildAnimalZip(
 }
 
 /**
+ * Parse raw AI-generated JSON text (including markdown ```json code blocks) or a plain JS
+ * manifest object, auto-wrap it as a canonical `.zip` archive, and return a validated `ParsedAnimalPack`.
+ */
+export function parseAnimalJson(
+  input: string | Record<string, unknown>,
+  options: { filename?: string; source?: 'bundled' | 'imported' } = {}
+): ParsedAnimalPack {
+  let obj: Record<string, unknown>;
+  if (typeof input === 'string') {
+    const jsonText = extractManifestJsonText(input);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch (err) {
+      throw new AnimalPackError(
+        `JSON 解析失败（请检查括号、引号或去掉多余注释）：${err instanceof Error ? err.message : '语法错误'}`
+      );
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new AnimalPackError('顶层必须是 JSON 对象（{ ... }）。');
+    }
+    obj = parsed as Record<string, unknown>;
+  } else {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new AnimalPackError('manifest 必须是有效 JSON 对象。');
+    }
+    obj = input;
+  }
+
+  const rawId = typeof obj.id === 'string' && obj.id.trim() ? obj.id : typeof obj.name === 'string' ? obj.name : options.filename || 'ai-custom-pet';
+  const safeId = sanitizeId(rawId);
+  const zipBytes = zipSync(
+    { 'manifest.json': strToU8(`${JSON.stringify(obj, null, 2)}\n`) },
+    { level: 6 }
+  );
+  return parseAnimalZip(zipBytes, {
+    filename: options.filename?.replace(/\.json$/i, '.zip') || `${safeId}.zip`,
+    source: options.source ?? 'imported',
+  });
+}
+
+/**
+ * Package one or more directly dropped/selected files (`.zip`, `.json`, `.glb`, `.obj`, `.mtl`,
+ * and optional audio files) into a canonical Cursor XII `.zip` archive so creators don't have
+ * to manually zip files before testing!
+ */
+export function packageLooseFilesAsAnimalZip(
+  items: Array<{ name: string; bytes: Uint8Array }>,
+  fallbackName?: string
+): { zipBytes: Uint8Array; filename: string } {
+  if (!items || items.length === 0) {
+    throw new AnimalPackError('未选择任何可导入文件。');
+  }
+
+  // Single .zip file passes straight through untouched
+  if (items.length === 1 && (/\.zip$/i.test(items[0].name) || isZipSignature(items[0].bytes))) {
+    return { zipBytes: items[0].bytes, filename: items[0].name || 'custom-3d-pet.zip' };
+  }
+
+  // Single .json file -> tolerate AI markdown code fences cleanly
+  if (items.length === 1 && /\.json$/i.test(items[0].name)) {
+    const parsed = parseAnimalJson(strFromU8(items[0].bytes), { filename: items[0].name });
+    return { zipBytes: parsed.rawZip, filename: parsed.filename || `${parsed.id}.zip` };
+  }
+
+  const archive: Record<string, Uint8Array> = {};
+  let primaryBase = fallbackName || '';
+
+  for (const item of items) {
+    const baseName = item.name.replace(/\\/g, '/').split('/').pop()?.trim() || '';
+    if (!baseName) continue;
+    if (/\.json$/i.test(baseName)) {
+      const jsonText = extractManifestJsonText(strFromU8(item.bytes));
+      archive['manifest.json'] = strToU8(jsonText);
+      if (!primaryBase) primaryBase = baseName.replace(/\.json$/i, '');
+    } else if (MESH_EXT_RE.test(baseName) || MTL_EXT_RE.test(baseName)) {
+      archive[baseName] = item.bytes;
+      if (!primaryBase && MESH_EXT_RE.test(baseName)) {
+        primaryBase = baseName.replace(MESH_EXT_RE, '');
+      }
+    } else if (AUDIO_EXT_RE.test(baseName)) {
+      archive[`sounds/${baseName}`] = item.bytes;
+    }
+  }
+
+  if (Object.keys(archive).length === 0) {
+    throw new AnimalPackError(
+      '不支持的文件格式。支持直接拖入 .zip 宠物包、manifest.json、.glb 或 .obj（可附带 .mtl 与音效文件）。'
+    );
+  }
+
+  const safeBase = sanitizeId(primaryBase || 'custom-3d-pet');
+  return {
+    zipBytes: zipSync(archive, { level: 6 }),
+    filename: `${safeBase}.zip`,
+  };
+}
+
+/**
  * Build the official bundled 3D Maliketh the Black Blade `.zip` pack (`maliketh-black-blade.zip`).
  */
 export function createMaliketh3DZip(): Uint8Array {
@@ -574,8 +858,12 @@ export function createMaliketh3DZip(): Uint8Array {
     name: '玛利喀斯 · 黑剑大狗狗 (Maliketh)',
     shortName: '玛利喀斯',
     author: 'Cursor XII 3D Rig',
+    packVersion: '2.1.0',
+    license: 'MIT',
+    tags: ['elden-ring', 'wolf', 'knight', '3d'],
     description:
-      '艾尔登法环玛利喀斯 — 沿用本机经典狼犬造型，转换至 WebGL2 双通道 MRT + 2x-SSAA 贴肤甲冑渲染：V 形黑金战盔与护颊、10 簇一体化蓬松白鬃、露肚皮波浪胸甲、菱形护膝与金环白尾，融合犬科步态与 6 层呼吸/惯性次级动态。',
+      '艾尔登法环玛利喀斯 — WebGL2 片元内 2×2 SSAA 立体建模：黑金尖狼耳战盔与眉际眼缝、蓬松白鬃与三瓣白毛大尾巴、多道金边臂甲与弧形臀甲短甲条、手绘黑边轮廓与专属 Q 版死根玩具。',
+    toyBall: 'deathroot',
     kind: 'rig3d',
     rig3d: MALIKETH_3D_MODEL,
     audio: {
@@ -587,13 +875,14 @@ export function createMaliketh3DZip(): Uint8Array {
   const readme = [
     'Cursor XII — 玛利喀斯 · 黑剑大狗狗 (Maliketh 3D Rig Pack)',
     '==========================================================',
-    '这是一个标准的 Cursor XII 真 3D 骨骼模型压缩包（非 2D 贴图）。',
-    '你可以直接编辑 manifest.json 中的 3D 骨骼、材质、盔甲网格与武器参数，',
-    '或者将 AI_PROMPT.md 中的提示词发给任意 AI，让 AI 照着本规范生成全新 3D 宠物并打包为 .zip 导入！',
+    '这是一个标准的 Cursor XII Open Pet Spec v2 真 3D 骨骼宠物包。',
+    '你可以直接参考或修改 manifest.json 进行二创，',
+    '或者将 AI_PROMPT.md 发给任意 AI，复制生成的 JSON 粘贴进「导入宠物」页即可秒创建新 3D 宠物！',
   ].join('\n');
 
   return buildAnimalZip(manifest, {
     'AI_PROMPT.md': AI_PET_CREATOR_PROMPT,
+    'OPEN_SPEC.json': `${JSON.stringify(ANIMAL_PACK_SCHEMA_INFO, null, 2)}\n`,
     'README.txt': readme,
   });
 }
@@ -637,9 +926,13 @@ export function createStarterTemplateZip(): Uint8Array {
     id: 'starter-shiba-knight',
     name: '柴犬小骑士模板 · Shiba Knight (3D)',
     shortName: '柴犬模板',
-    author: 'Cursor XII 3D Template',
+    author: 'Cursor XII Open Ecosystem',
+    packVersion: '2.0.0',
+    license: 'CC-BY-4.0',
+    tags: ['starter', 'shiba', 'knight', 'obj', '3d'],
     description:
-      '可直接导入测试的 3D 骨骼宠物示范包：包含程序化 3D 柴犬身体、红披风飘带、背负小木剑，以及外部 .obj 3D 金冠挂件与 AI 生成提示词。',
+      '可直接导入与二创的 3D 骨骼宠物示范包：包含程序化 3D 柴犬身体、红披风飘带、背负小木剑、外部 .obj 3D 金冠挂件，以及 Blender 导出脚本与三套 AI 提示词。',
+    toyBall: 'yarn',
     kind: 'rig3d',
     audio: { preset: 'dog', voicePitch: 1.05 },
     rig3d: {
@@ -764,19 +1057,39 @@ export function createStarterTemplateZip(): Uint8Array {
   };
 
   const readme = [
-    'Cursor XII — 3D 骨骼宠物自定义模板 (.zip)',
-    '=========================================',
-    '1. 本模板可以直接原样拖入 Cursor XII「导入宠物」页面进行体验！',
-    '2. 支持两种 3D 建模导入方式：',
-    '   - 方式 A：编辑 manifest.json（kind: "rig3d"）自由定义 3D 骨骼、毛发尖簇、盔甲环、飘带、多边形网格与背负武器；',
-    '   - 方式 B：将外部建模软件（Blender / Blockbench）导出的 .obj (+.mtl) 或 .glb 打包进 .zip（可参考 meshes/crown.obj）。',
-    '3. 打开 AI_PROMPT.md 复制提示词发给任意 AI，即可让 AI 自动为你生成全新的 3D 骨骼宠物！',
+    'Cursor XII — 开放 3D 宠物生态创作模板包 (Open Pet Spec v2)',
+    '==========================================================',
+    '1. 本模板可以直接原样拖入 Cursor XII「导入宠物」页面立即试玩，也支持导出分享给社区！',
+    '2. 支持四种零门槛创作与导入方式：',
+    '   - 方式 A（最快）：复制 AI_PROMPT.md 发给任意 AI，直接把 AI 输出粘贴进「粘贴 AI JSON 导入」秒运行；',
+    '   - 方式 B（直拖 .json）：编辑 manifest.json（kind: "rig3d" 或 "coat"）后直接拖入，无需手动打 zip；',
+    '   - 方式 C（3D 建模）：用 Blender / Blockbench / Tripo3D / Meshy 导出 .glb 或 .obj(+.mtl) 直接拖入自动绑骨（附 BLENDER_EXPORT_GUIDE.py）；',
+    '   - 方式 D（完整发行包）：将 manifest.json + meshes/* + sounds/* 打包成 .zip 分享给他人一键导入。',
+  ].join('\n');
+
+  const combinedPrompts = [
+    '# Cursor XII Open 3D Pet Ecosystem — AI 提示词合集',
+    '',
+    '## 模式 1：零工具直出 3D 骨骼 JSON（推荐）',
+    AI_PET_CREATOR_PROMPT,
+    '',
+    '---',
+    '',
+    '## 模式 2：Blender / GLB 外部 3D 模型脚本',
+    AI_PET_CREATOR_PROMPT_BLENDER_ZH,
+    '',
+    '---',
+    '',
+    '## 模式 3：极速 2.5D 品种换色涂装',
+    AI_PET_CREATOR_PROMPT_COAT_ZH,
   ].join('\n');
 
   return buildAnimalZip(templateManifest, {
     'meshes/crown.obj': crownObj,
     'meshes/crown.mtl': crownMtl,
-    'AI_PROMPT.md': AI_PET_CREATOR_PROMPT,
+    'AI_PROMPT.md': combinedPrompts,
+    'BLENDER_EXPORT_GUIDE.py': BLENDER_EXPORT_HELPER_PY,
+    'OPEN_SPEC.json': `${JSON.stringify(ANIMAL_PACK_SCHEMA_INFO, null, 2)}\n`,
     'README.txt': readme,
   });
 }

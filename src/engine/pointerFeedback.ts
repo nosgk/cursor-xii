@@ -571,6 +571,9 @@ export class ChasePosition {
 export interface FollowerStepResult {
   x: number;
   y: number;
+  /** Stalking crouch anticipation intensity (0..1) while pausing after a rapid cursor flick. */
+  pounceCharge: number;
+  /** Airborne forward pounce intensity (0..1) while leaping to the cursor's resting spot. */
   pounceIntensity: number;
   pounceDirX: number;
   pounceDirY: number;
@@ -578,10 +581,11 @@ export interface FollowerStepResult {
 }
 
 /**
- * Speed-limited follower with automatic agile **forward-pounce catch-up**:
- * - Slow/medium mouse motion follows smoothly at `followSpeed`.
- * - Rapid flicks across 2K/4K/multi-monitor screens engage a distance-proportional spring burst
- *   + pounce intensity signal so the pet leaps forward and catches the Windows system cursor within ~0.22s!
+ * Speed-limited follower with lifelike **brief-pause → forward-pounce** behavior on fast flicks:
+ * - Slow/medium mouse motion follows smoothly & calmly at `followSpeed` with zero micro-jitter.
+ * - Rapid flicks across the screen make the pet briefly stay planted, lock gaze, and crouch in
+ *   anticipation (`pounceCharge`) until the cursor slows/stops for a crisp beat (~0.16s), then
+ *   launch a smooth parabolic forward pounce (`pounceIntensity`) straight to where the mouse stopped!
  */
 export class SpeedFollower {
   private curX: number | null = null;
@@ -589,9 +593,24 @@ export class SpeedFollower {
   private lastTime = 0;
   private lastTargetX: number | null = null;
   private lastTargetY: number | null = null;
+  private smoothPtrSpeed = 0;
+  private mode: 'follow' | 'wait' | 'pounce' = 'follow';
+  private waitElapsed = 0;
+  private settleElapsed = 0;
+  private pounceStartX = 0;
+  private pounceStartY = 0;
+  private pounceElapsed = 0;
+  private pounceDuration = 0.24;
+  private pounceCharge = 0;
   private pounceLevel = 0;
   private lastDirX = 1;
   private lastDirY = 0;
+  private lastMoveDirX = 0;
+  private lastMoveDirY = 0;
+  private flickDirX = 0;
+  private flickDirY = 0;
+  private reversalTimes: number[] = [];
+  private shakeBypassUntil = -1;
 
   reset(): void {
     this.curX = null;
@@ -599,9 +618,24 @@ export class SpeedFollower {
     this.lastTime = 0;
     this.lastTargetX = null;
     this.lastTargetY = null;
+    this.smoothPtrSpeed = 0;
+    this.mode = 'follow';
+    this.waitElapsed = 0;
+    this.settleElapsed = 0;
+    this.pounceStartX = 0;
+    this.pounceStartY = 0;
+    this.pounceElapsed = 0;
+    this.pounceDuration = 0.24;
+    this.pounceCharge = 0;
     this.pounceLevel = 0;
     this.lastDirX = 1;
     this.lastDirY = 0;
+    this.lastMoveDirX = 0;
+    this.lastMoveDirY = 0;
+    this.flickDirX = 0;
+    this.flickDirY = 0;
+    this.reversalTimes.length = 0;
+    this.shakeBypassUntil = -1;
   }
 
   advance(
@@ -617,17 +651,58 @@ export class SpeedFollower {
 
     const ptrDx = this.lastTargetX !== null ? targetX - this.lastTargetX : 0;
     const ptrDy = this.lastTargetY !== null ? targetY - this.lastTargetY : 0;
-    const ptrSpeed = dt > 0.0005 ? Math.hypot(ptrDx, ptrDy) / dt : 0;
+    const ptrMove = Math.hypot(ptrDx, ptrDy);
+    const instSpeed = dt > 0.0005 ? ptrMove / dt : 0;
+    const cappedSpeed = Math.min(instSpeed, 4500);
+    const speedTau = instSpeed < 220 ? 0.018 : 0.042;
+    this.smoothPtrSpeed += (cappedSpeed - this.smoothPtrSpeed) * (1 - Math.exp(-dt / speedTau));
     this.lastTargetX = targetX;
     this.lastTargetY = targetY;
 
-    if (this.curX === null || this.curY === null || dragging) {
+    // Detect back-and-forth shaking (reversals!) so shake gestures (spinFall / purr360) NEVER get
+    // swallowed by the single-direction fast-flick pause!
+    let reversedAgainstFlick = false;
+    while (this.reversalTimes.length > 0 && timeSec - this.reversalTimes[0] > 0.65) {
+      this.reversalTimes.shift();
+    }
+    if (ptrMove >= 8) {
+      const ux = ptrDx / ptrMove;
+      const uy = ptrDy / ptrMove;
+      if (this.lastMoveDirX !== 0 || this.lastMoveDirY !== 0) {
+        if (ux * this.lastMoveDirX + uy * this.lastMoveDirY < -0.35) {
+          this.reversalTimes.push(timeSec);
+        }
+      }
+      if (this.mode === 'wait' && (this.flickDirX !== 0 || this.flickDirY !== 0)) {
+        if (ux * this.flickDirX + uy * this.flickDirY < -0.35 && ptrMove >= 12) {
+          reversedAgainstFlick = true;
+        }
+      }
+      this.lastMoveDirX = ux;
+      this.lastMoveDirY = uy;
+    }
+
+    const isShakingNow = this.reversalTimes.length >= 2 || reversedAgainstFlick;
+    if (isShakingNow) {
+      this.shakeBypassUntil = Math.max(this.shakeBypassUntil, timeSec + 0.9);
+      this.mode = 'follow';
+      this.pounceCharge = 0;
+      this.pounceLevel = 0;
+    }
+    const shakeBypassActive = timeSec < this.shakeBypassUntil;
+
+    if (this.curX === null || this.curY === null || dragging || shakeBypassActive) {
       this.curX = targetX;
       this.curY = targetY;
+      this.mode = 'follow';
+      this.waitElapsed = 0;
+      this.settleElapsed = 0;
+      this.pounceCharge = 0;
       this.pounceLevel = 0;
       return {
         x: targetX,
         y: targetY,
+        pounceCharge: 0,
         pounceIntensity: 0,
         pounceDirX: this.lastDirX,
         pounceDirY: this.lastDirY,
@@ -643,33 +718,91 @@ export class SpeedFollower {
       this.lastDirY = dy / dist;
     }
 
-    // Even in instant follow (followSpeed >= 1.98), trigger a brief athletic pounce visual on fast flicks!
-    if (followSpeed >= 1.98) {
-      const targetPounce =
-        pounceCatchup && (ptrSpeed > 1350 || dist > 140)
-          ? clamp((Math.max(ptrSpeed - 1200, dist * 6) / 2200), 0, 1)
-          : 0;
-      this.pounceLevel +=
-        (targetPounce - this.pounceLevel) *
-        (1 - Math.exp(-dt / (targetPounce > this.pounceLevel ? 0.04 : 0.14)));
-      if (this.pounceLevel < 0.01) this.pounceLevel = 0;
-      if (pounceCatchup && dist > 120) {
-        // Give a crisp 0.14s visible pounce arc rather than a jarring 1-frame teleport
-        const burstStep = Math.max(2600, dist * 11.5) * dt;
-        if (dist <= burstStep) {
-          this.curX = targetX;
-          this.curY = targetY;
-        } else {
-          this.curX += (dx / dist) * burstStep;
-          this.curY += (dy / dist) * burstStep;
-        }
-      } else {
-        this.curX = targetX;
-        this.curY = targetY;
+    if (!pounceCatchup) {
+      this.mode = 'follow';
+      this.pounceCharge = 0;
+      this.pounceLevel = 0;
+    }
+
+    // Detect single-direction fast flick pulling away -> enter brief stalking pause ('wait') before pouncing!
+    if (pounceCatchup && this.mode === 'follow' && this.reversalTimes.length === 0) {
+      const fastFlick =
+        ((instSpeed > 1350 || this.smoothPtrSpeed > 1150) && dist > 105) ||
+        (ptrMove > 140 && dist > 115);
+      if (fastFlick) {
+        this.mode = 'wait';
+        this.waitElapsed = 0;
+        this.settleElapsed = 0;
+        this.flickDirX = this.lastDirX;
+        this.flickDirY = this.lastDirY;
       }
+    }
+
+    // Phase 1: Brief stalking pause — stay planted, lock gaze & crouch until cursor slows/stops
+    if (this.mode === 'wait') {
+      this.waitElapsed += dt;
+      const cursorSettled = instSpeed < 260 && this.smoothPtrSpeed < 340;
+      if (cursorSettled) {
+        this.settleElapsed += dt;
+      } else {
+        this.settleElapsed = Math.max(0, this.settleElapsed - dt * 2.2);
+      }
+
+      // Smooth anticipation crouch ramp
+      this.pounceCharge += (1 - this.pounceCharge) * (1 - Math.exp(-dt / 0.065));
+      this.pounceLevel *= Math.exp(-dt / 0.05);
+
+      if (dist < 76) {
+        // User brought the mouse right back to the pet -> cancel pause cleanly
+        this.mode = 'follow';
+      } else if (
+        (this.settleElapsed >= 0.18 && dist >= 76) ||
+        (this.waitElapsed >= 0.55 && dist >= 105)
+      ) {
+        // Launch crisp forward pounce toward the cursor's resting spot!
+        this.mode = 'pounce';
+        this.pounceStartX = this.curX;
+        this.pounceStartY = this.curY;
+        this.pounceElapsed = 0;
+        this.pounceDuration = clamp(0.19 + dist / 5200, 0.2, 0.30);
+      }
+
       return {
         x: this.curX,
         y: this.curY,
+        pounceCharge: this.pounceCharge,
+        pounceIntensity: this.pounceLevel,
+        pounceDirX: this.lastDirX,
+        pounceDirY: this.lastDirY,
+        lagDist: dist,
+      };
+    }
+
+    // Phase 2: Parabolic forward pounce straight to where the cursor stopped!
+    if (this.mode === 'pounce') {
+      this.pounceElapsed += dt;
+      const u = clamp(this.pounceElapsed / Math.max(0.08, this.pounceDuration), 0, 1);
+      // Fast explosive leap off the ground with smooth cushioned deceleration into landing
+      const e = 1 - Math.pow(1 - u, 2.5);
+      this.curX = this.pounceStartX + (targetX - this.pounceStartX) * e;
+      this.curY = this.pounceStartY + (targetY - this.pounceStartY) * e;
+      this.pounceCharge *= Math.exp(-dt / 0.032);
+      if (this.pounceCharge < 0.01) this.pounceCharge = 0;
+      this.pounceLevel = Math.sin(Math.PI * u);
+
+      if (u >= 1) {
+        this.curX = targetX;
+        this.curY = targetY;
+        this.mode = 'follow';
+        this.pounceLevel = 0;
+        this.pounceCharge = 0;
+        this.smoothPtrSpeed = 0;
+      }
+
+      return {
+        x: this.curX,
+        y: this.curY,
+        pounceCharge: this.pounceCharge,
         pounceIntensity: this.pounceLevel,
         pounceDirX: this.lastDirX,
         pounceDirY: this.lastDirY,
@@ -677,34 +810,33 @@ export class SpeedFollower {
       };
     }
 
-    const baseSpeedPx = 380 + (clamp(followSpeed, 0.5, 2.0) - 0.5) * 1550;
-    // Distance-proportional spring pounce boost when mouse moves fast & pulls away
-    const excessDist = Math.max(0, dist - 105);
-    const pounceBoostPx = pounceCatchup
-      ? excessDist * (6.2 + clamp(followSpeed, 0.5, 2.0) * 2.8)
-      : 0;
-    const effSpeedPx = baseSpeedPx + pounceBoostPx;
-
-    const wantPounce =
-      pounceCatchup && (dist > 110 || (ptrSpeed > 1450 && dist > 55))
-        ? clamp(Math.max((dist - 85) / 220, (ptrSpeed - 1300) / 2600), 0, 1)
-        : 0;
-    this.pounceLevel +=
-      (wantPounce - this.pounceLevel) *
-      (1 - Math.exp(-dt / (wantPounce > this.pounceLevel ? 0.045 : 0.15)));
+    // Phase 0: Calm, steady normal walking follow (no micro-jitter or frantic lunging)
+    this.pounceCharge *= Math.exp(-dt / 0.075);
+    if (this.pounceCharge < 0.01) this.pounceCharge = 0;
+    this.pounceLevel *= Math.exp(-dt / 0.09);
     if (this.pounceLevel < 0.01) this.pounceLevel = 0;
 
-    const step = effSpeedPx * dt;
-    if (dist <= step || dist < 0.5) {
+    if (followSpeed >= 1.98) {
       this.curX = targetX;
       this.curY = targetY;
     } else {
-      this.curX += (dx / dist) * step;
-      this.curY += (dy / dist) * step;
+      const baseSpeedPx = 380 + (clamp(followSpeed, 0.5, 2.0) - 0.5) * 1550;
+      // Gentle ease-in at very short distances prevents stop/start jitter on subtle mouse moves
+      const nearFactor = dist < 18 ? 0.45 + 0.55 * (dist / 18) : 1;
+      const step = baseSpeedPx * nearFactor * dt;
+      if (dist <= step || dist < 0.75) {
+        this.curX = targetX;
+        this.curY = targetY;
+      } else {
+        this.curX += (dx / dist) * step;
+        this.curY += (dy / dist) * step;
+      }
     }
+
     return {
       x: this.curX,
       y: this.curY,
+      pounceCharge: this.pounceCharge,
       pounceIntensity: this.pounceLevel,
       pounceDirX: this.lastDirX,
       pounceDirY: this.lastDirY,

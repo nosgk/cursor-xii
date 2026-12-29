@@ -166,6 +166,24 @@ pub fn configure_overlay_window(window: &WebviewWindow) -> OverlayBounds {
     virtual_screen_bounds(window)
 }
 
+/// Shows the overlay window without activating it or stealing focus from the Control Center
+/// (`SW_SHOWNOACTIVATE`) and re-ensures child WebView2 windows stay click-through.
+#[cfg(windows)]
+pub fn show_overlay_noactivate(window: &WebviewWindow) {
+    if let Ok(hwnd_raw) = window.hwnd() {
+        let hwnd = HWND(hwnd_raw.0);
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            apply_click_through_children(hwnd);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_overlay_noactivate(window: &WebviewWindow) {
+    let _ = window.show();
+}
+
 /// Topmost + visibility + click-through + monitor-hotplug guard adapted from SpaceX-Vision PR #16 & PR #3.
 /// Re-asserts `WS_EX_TOPMOST` when cleared by Windows/window managers, restores hidden overlays without
 /// stealing focus (`SW_SHOWNOACTIVATE`), keeps child WebView surfaces click-through, and resizes the

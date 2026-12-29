@@ -1,20 +1,25 @@
-//! Windows elevation, UIPI integrity detection, UAC relaunch, and single-instance mutex.
+//! Windows elevation, UIPI integrity detection, UAC relaunch, and single-instance handoff.
 //! Adapted from SpaceX-Vision/CatCursor PR #17 & PR #12.
 
 #[cfg(windows)]
 mod imp {
+    use crate::win32::autostart::log_startup_error;
     use std::mem::size_of;
     use std::thread;
     use std::time::Duration;
     use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HANDLE,
+        WAIT_OBJECT_0,
+    };
     use windows::Win32::Security::{
         GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenElevation,
         TokenIntegrityLevel, SECURITY_MAX_SID_SIZE, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL,
         TOKEN_QUERY,
     };
     use windows::Win32::System::Threading::{
-        CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken,
+        CreateEventW, CreateMutexW, GetCurrentProcess, OpenEventW, OpenProcess, OpenProcessToken,
+        SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE,
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows::Win32::UI::Shell::{
@@ -22,12 +27,19 @@ mod imp {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
-        ShowWindow, SW_RESTORE, SW_SHOWNORMAL,
+        ShowWindow, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
     };
+
+    const SINGLE_INSTANCE_MUTEX: PCWSTR = w!("Local\\CursorXII.SingleInstance");
+    const EXIT_REQUEST_EVENT: PCWSTR = w!("Local\\CursorXII.RequestExit");
+    const SHOW_REQUEST_EVENT: PCWSTR = w!("Local\\CursorXII.RequestShow");
 
     pub struct SingleInstanceGuard {
         handle: HANDLE,
     }
+
+    // Mutex is created with `bInitialOwner = false`, so handle lifetime is process-wide and safe to close from any thread.
+    unsafe impl Send for SingleInstanceGuard {}
 
     impl Drop for SingleInstanceGuard {
         fn drop(&mut self) {
@@ -35,6 +47,7 @@ mod imp {
                 unsafe {
                     let _ = CloseHandle(self.handle);
                 }
+                self.handle = HANDLE::default();
             }
         }
     }
@@ -127,7 +140,7 @@ mod imp {
     }
 
     /// Relaunches the current executable with UAC elevation (`runas`) and `--elevated`,
-    /// allowing the new instance to wait briefly for this instance's single-instance mutex.
+    /// allowing the new instance to take over cleanly from this instance.
     pub fn relaunch_elevated() -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let exe_wide: Vec<u16> = exe
@@ -159,11 +172,29 @@ mod imp {
         }
     }
 
-    fn focus_existing_control_center() {
+    fn signal_named_event(name: PCWSTR) -> bool {
         unsafe {
-            for title in [w!("Cat cursor — Control Center"), w!("Cat cursor")] {
+            let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, name) else {
+                return false;
+            };
+            let ok = SetEvent(ev).is_ok();
+            let _ = CloseHandle(ev);
+            ok
+        }
+    }
+
+    fn focus_existing_control_center() {
+        let _ = signal_named_event(SHOW_REQUEST_EVENT);
+        unsafe {
+            for title in [
+                w!("Cat cursor — Control Center"),
+                w!("Cat cursor — Windows 11 Desktop Pet & Playground"),
+                w!("猫咪光标 — 3D 骨骼桌面宠物与互动游乐场"),
+                w!("Cat cursor"),
+            ] {
                 if let Ok(hwnd) = FindWindowW(None, title) {
                     if !hwnd.0.is_null() {
+                        let _ = ShowWindow(hwnd, SW_SHOW);
                         let _ = ShowWindow(hwnd, SW_RESTORE);
                         let _ = SetForegroundWindow(hwnd);
                         break;
@@ -173,27 +204,98 @@ mod imp {
         }
     }
 
-    /// Acquires the per-session single-instance mutex (`Local\CursorXII.SingleInstance`).
-    /// When `wait_for_previous` is true (`--elevated`), waits up to ~6 seconds for the
-    /// outgoing instance to exit and release its mutex.
-    pub fn acquire_single_instance(wait_for_previous: bool) -> Option<SingleInstanceGuard> {
-        let tries = if wait_for_previous { 150 } else { 1 };
-        for _ in 0..tries {
-            unsafe {
-                let Ok(handle) = CreateMutexW(None, false, w!("Local\\CursorXII.SingleInstance"))
-                else {
-                    return None;
+    /// Watches `Local\CursorXII.RequestExit` (for non-elevated instances so a newly launched
+    /// Administrator instance can cleanly take over even when hidden in the tray) and
+    /// `Local\CursorXII.RequestShow` (so duplicate normal launches un-hide the tray window).
+    pub fn start_instance_signal_watchers(app: tauri::AppHandle, self_elevated: bool) {
+        if !self_elevated {
+            let exit_app = app.clone();
+            thread::Builder::new()
+                .name("win32-exit-handoff".into())
+                .spawn(move || unsafe {
+                    let Ok(ev) = CreateEventW(None, false, false, EXIT_REQUEST_EVENT) else {
+                        return;
+                    };
+                    if WaitForSingleObject(ev, INFINITE) == WAIT_OBJECT_0 {
+                        crate::graceful_handoff_exit(&exit_app);
+                    }
+                    let _ = CloseHandle(ev);
+                })
+                .ok();
+        }
+
+        thread::Builder::new()
+            .name("win32-show-window-signal".into())
+            .spawn(move || unsafe {
+                let Ok(ev) = CreateEventW(None, false, false, SHOW_REQUEST_EVENT) else {
+                    return;
                 };
-                if GetLastError() != ERROR_ALREADY_EXISTS {
-                    return Some(SingleInstanceGuard { handle });
+                loop {
+                    if WaitForSingleObject(ev, INFINITE) != WAIT_OBJECT_0 {
+                        break;
+                    }
+                    crate::show_control_center_window(&app);
                 }
-                let _ = CloseHandle(handle);
+                let _ = CloseHandle(ev);
+            })
+            .ok();
+    }
+
+    /// Acquires the per-session single-instance mutex (`Local\CursorXII.SingleInstance`).
+    ///
+    /// - When `elevated_takeover` is true (either `--elevated` relaunch or the user manually
+    ///   launched the executable via "Run as Administrator"), signals `Local\CursorXII.RequestExit`
+    ///   to ask any running non-elevated instance (including one hidden in the tray) to release
+    ///   its mutex and exit, waiting up to ~10 seconds before giving up.
+    /// - On normal duplicate launches, asks the running instance to show its Control Center.
+    pub fn acquire_single_instance(elevated_takeover: bool) -> Option<SingleInstanceGuard> {
+        let tries = if elevated_takeover { 250 } else { 1 };
+        let mut exit_signaled = false;
+        let mut last_err_code: u32 = 0;
+
+        for attempt in 0..tries {
+            unsafe {
+                match CreateMutexW(None, false, SINGLE_INSTANCE_MUTEX) {
+                    Ok(handle) => {
+                        if GetLastError() != ERROR_ALREADY_EXISTS {
+                            return Some(SingleInstanceGuard { handle });
+                        }
+                        last_err_code = ERROR_ALREADY_EXISTS.0;
+                        let _ = CloseHandle(handle);
+                    }
+                    Err(err) => {
+                        let code = err.code().0 as u32 & 0xFFFF;
+                        last_err_code = code;
+                        if !elevated_takeover {
+                            if code == ERROR_ACCESS_DENIED.0 {
+                                // An elevated instance already holds the mutex.
+                                focus_existing_control_center();
+                            } else {
+                                log_startup_error(&format!(
+                                    "single-instance CreateMutexW failed (code=0x{:08X}): {err}",
+                                    err.code().0 as u32
+                                ));
+                            }
+                            return None;
+                        }
+                    }
+                }
             }
-            if wait_for_previous {
+
+            if elevated_takeover {
+                if (!exit_signaled || attempt % 25 == 0) && signal_named_event(EXIT_REQUEST_EVENT) {
+                    exit_signaled = true;
+                }
                 thread::sleep(Duration::from_millis(40));
             }
         }
-        if !wait_for_previous {
+
+        if elevated_takeover {
+            log_startup_error(&format!(
+                "elevated launch timed out waiting for previous instance mutex (last_err={}, exit_signaled={})",
+                last_err_code, exit_signaled
+            ));
+        } else {
             focus_existing_control_center();
         }
         None
@@ -203,7 +305,7 @@ mod imp {
 #[cfg(windows)]
 pub use imp::{
     acquire_single_instance, current_integrity_level, foreground_is_higher_integrity, is_elevated,
-    relaunch_elevated, SingleInstanceGuard,
+    relaunch_elevated, start_instance_signal_watchers, SingleInstanceGuard,
 };
 
 #[cfg(not(windows))]
@@ -230,6 +332,9 @@ pub fn relaunch_elevated() -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn acquire_single_instance(_wait_for_previous: bool) -> Option<SingleInstanceGuard> {
+pub fn start_instance_signal_watchers(_app: tauri::AppHandle, _self_elevated: bool) {}
+
+#[cfg(not(windows))]
+pub fn acquire_single_instance(_elevated_takeover: bool) -> Option<SingleInstanceGuard> {
     Some(SingleInstanceGuard)
 }

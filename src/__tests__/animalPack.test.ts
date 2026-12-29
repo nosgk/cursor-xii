@@ -7,6 +7,10 @@ import {
   buildAnimalZip,
   createMaliketh3DZip,
   createStarterTemplateZip,
+  extractManifestJsonText,
+  normalizeBoneName,
+  packageLooseFilesAsAnimalZip,
+  parseAnimalJson,
   parseAnimalZip,
   type AnimalPackManifest,
 } from '../engine/animalPack';
@@ -16,6 +20,7 @@ import {
   CatClips,
   CatRig,
   getAllSpeciesOrder,
+  getPetToyBallVariant,
   MALIKETH_SPECIES_ID,
   resolveCoatKey,
 } from '../engine/catRuntime';
@@ -265,5 +270,83 @@ describe('Open Custom 3D Animal ZIP Pack parser, 3D Maliketh, & OBJ/GLB loaders'
     expect(inferRig3DState(CatClips.clips.sit.pose(0.2))).toBe('sit');
     expect(inferRig3DState(CatClips.clips.roll.pose(0.5))).toBe('roll');
     expect(inferRig3DState(CatClips.clips.meow.pose(0.4))).toBe('meow');
+  });
+
+  it('supports open-ecosystem AI JSON paste, bone/material auto-repair, loose .glb/.obj packaging, and 3-mode AI prompts', async () => {
+    // 1. Starter kit bundles Blender helper script, Open Spec JSON, and all 3 AI prompt modes
+    const tpl = parseAnimalZip(createStarterTemplateZip(), { filename: 'starter.zip' });
+    expect(tpl.files['BLENDER_EXPORT_GUIDE.py']).toBeDefined();
+    expect(tpl.files['OPEN_SPEC.json']).toBeDefined();
+    expect(tpl.manifest.license).toBe('CC-BY-4.0');
+    expect(tpl.manifest.tags).toContain('shiba');
+
+    // 2. Bone alias normalization & raw AI reply markdown extraction
+    expect(normalizeBoneName('body').bone).toBe('chest');
+    expect(normalizeBoneName('ear_l').bone).toBe('earL');
+    expect(normalizeBoneName('paw_fl').bone).toBe('legFL_paw');
+
+    const rawAiReply = `好的！这里是你定制的 3D 星月小狐狸：\n\`\`\`json\n${JSON.stringify({
+      format: 'cursor-xii-animal',
+      version: 2,
+      id: 'starlight-fox',
+      name: '星月小狐狸',
+      shortName: '星月狐',
+      author: 'CommunityCreator',
+      packVersion: '1.2.0',
+      license: 'CC-BY-4.0',
+      tags: ['fox', 'wizard', '3d'],
+      toyBall: 'deathroot',
+      kind: 'rig3d',
+      audio: { preset: 'fox', voicePitch: 1.08 },
+      rig3d: {
+        skeleton: { scale: 1.0, stickerWidth: 0 },
+        materials: {
+          fur: { fill: '#E8823A', shade: '#BD5E1E', outline: '#1C1A20' },
+        },
+        parts: [
+          {
+            type: 'ellipsoid',
+            bone: 'body', // alias -> chest
+            material: 'missing_mat', // auto-fallback -> fur
+            pos: [0, 0, 6],
+            radius: [8, 8, 8],
+          },
+        ],
+      },
+    })}\n\`\`\`\n复制粘贴即可！`;
+
+    expect(extractManifestJsonText(rawAiReply).startsWith('{')).toBe(true);
+    const parsedJson = parseAnimalJson(rawAiReply);
+    expect(parsedJson.id).toBe('starlight-fox');
+    expect(parsedJson.manifest.author).toBe('CommunityCreator');
+    expect(parsedJson.manifest.license).toBe('CC-BY-4.0');
+    expect(parsedJson.manifest.tags).toEqual(['fox', 'wizard', '3d']);
+    expect(parsedJson.manifest.toyBall).toBe('deathroot');
+    expect(parsedJson.manifest.rig3d?.parts[0].bone).toBe('chest');
+    expect(parsedJson.manifest.rig3d?.parts[0].material).toBe('fur');
+    expect(parsedJson.report.warnings.length).toBeGreaterThanOrEqual(2);
+
+    // 3. Direct loose .glb packaging without manual zipping
+    const glbHead = makeMinimalGlb('head_helm', [0.3, 0.5, 0.9, 1.0]);
+    const packed = packageLooseFilesAsAnimalZip([{ name: 'cyber-pup.glb', bytes: glbHead }]);
+    const parsedGlb = parseAnimalZip(packed.zipBytes, { filename: packed.filename });
+    expect(parsedGlb.report.mode).toBe('auto-discovered');
+    expect(parsedGlb.report.meshFileCount).toBe(1);
+    expect(parsedGlb.manifest.rig3d?.parts[0].bone).toBe('head');
+
+    // 4. Public API importAnimalJson + getPetToyBallVariant + 3-mode getAiPrompt
+    let picked = '';
+    const api = createCursorXIIPublicApi({ onSelectSpecies: (id) => { picked = id; } });
+    const res = await api.importAnimalJson(rawAiReply);
+    expect(res.id).toBe('starlight-fox');
+    expect(picked).toBe('starlight-fox');
+    expect(getPetToyBallVariant('starlight-fox')).toBe('deathroot');
+    expect(getPetToyBallVariant('orange-cat')).toBe('yarn');
+    expect(api.getAiPrompt('zh', 'rig3d-json')).toContain('Open Pet Spec v2');
+    expect(api.getAiPrompt('zh', 'blender-mesh')).toContain('export_scene.gltf');
+    expect(api.getAiPrompt('zh', 'coat-quick')).toContain('"kind": "coat"');
+    expect(api.getAiPrompt('en', 'blender-mesh')).toContain('Auto-Rigging Bone Node');
+    expect(api.getSchemaInfo().directImportExtensions).toContain('.glb');
+    expect(api.getSchemaInfo().audioPresets).toHaveLength(12);
   });
 });

@@ -343,7 +343,9 @@ export interface OverlayPaintInput {
   clearTopStrip?: boolean;
   /** Keep pet visible above/below I-beam text cursor even in Windows system pointer mode (P1-5). */
   keepOnTextCursor?: boolean;
-  /** Forward pounce / lunge intensity (0..1) when mouse flicks quickly across the screen. */
+  /** Stalking crouch anticipation intensity (0..1) during brief pause after a rapid cursor flick. */
+  pounceCharge?: number;
+  /** Forward pounce / lunge intensity (0..1) when leaping to the stopped cursor position. */
   pounceIntensity?: number;
   /** Unit vector X of pounce leap direction. */
   pounceDirX?: number;
@@ -534,8 +536,15 @@ export class OverlayChoreography {
   private haloGrad: CanvasGradient | null = null;
   private haloCtx: CanvasRenderingContext2D | null = null;
   private loadingActive = false;
+  private dragPushPhase = 0;
+  private pounceCrouch = 0;
   private pounceAir = 0;
   private pounceLand = 0;
+  private rawShake = new CatController.Shake();
+  private lastRawShakeX = Number.NaN;
+  private lastRawShakeY = Number.NaN;
+  private rawShakeHardCooldown = 0;
+  private rawShakeSoftCooldown = 0;
   private readonly groomScheduler = new IdleGroomScheduler();
   private readonly speechless = new SpeechlessTracker();
 
@@ -551,8 +560,15 @@ export class OverlayChoreography {
     this.dragging = false;
     this.pull = 0;
     this.loadingActive = false;
+    this.dragPushPhase = 0;
+    this.pounceCrouch = 0;
     this.pounceAir = 0;
     this.pounceLand = 0;
+    this.rawShake.reset();
+    this.lastRawShakeX = Number.NaN;
+    this.lastRawShakeY = Number.NaN;
+    this.rawShakeHardCooldown = 0;
+    this.rawShakeSoftCooldown = 0;
     this.groomScheduler.reset();
     this.speechless.reset();
   }
@@ -844,16 +860,18 @@ export class OverlayChoreography {
 
     const current = o.heading ?? p.root.yaw;
     const delta = CatPose.wrap(turn - current);
-    const limitStep = (aim ? 10 : walking ? 14 + 2 * o.bend : 20) * Math.min(0.024, dt);
+    const limitStep = (aim ? 9.5 : walking ? 11 + 2 * o.bend : 18) * Math.min(0.024, dt);
     const special = state === 'spinFall' || state === 'roll' || state === 'purr360';
-    const next = aim || walking ? delta * (1 - Math.exp(-dt / (aim ? 0.065 : 0.033))) : delta;
+    const next = aim || walking ? delta * (1 - Math.exp(-dt / (aim ? 0.068 : 0.062))) : delta;
     o.heading =
       drag || special ? p.root.yaw : CatPose.wrap(current + limit(next, -limitStep, limitStep));
     if (aim && Math.abs(delta) < 0.0001) o.heading = turn;
     if (o.coast) o.heading = CatPose.wrap(o.coast.heading + o.coast.turn * o.coast.pivot);
 
-    const mirror = o.coast ? (o.coast.side < 0 ? o.coast.pivot : 0) : aim && side > 0 ? 1 : 0;
-    o.reflect = (o.reflect || 0) + (mirror - (o.reflect || 0)) * (1 - Math.exp(-dt / 0.067));
+    // Only mirror pose on resting or settled standing (never flip left/right legs mid-walk!)
+    const quietAim = resting || (standing && Math.hypot(o.vx, o.vy) < 22);
+    const mirror = o.coast ? (o.coast.side < 0 ? o.coast.pivot : 0) : quietAim && side > 0 ? 1 : 0;
+    o.reflect = (o.reflect || 0) + (mirror - (o.reflect || 0)) * (1 - Math.exp(-dt / 0.095));
     if (drag || special) o.reflect = 0;
 
     const q = restPose(p, o.reflect);
@@ -944,10 +962,10 @@ export class OverlayChoreography {
     const speed = Math.abs(stride) / dt;
     const enabled = !drag && !reducedMotion && (state === 'idle' || state === 'walk' || state === 'run');
     const strength =
-      enabled && (o.gentle || o.still > 0.045)
-        ? limit(speed / 33, 0, 1) * limit((290 - speed) / 100, 0, 1)
+      enabled && (o.gentle || o.still > 0.045) && speed >= 14
+        ? limit((speed - 10) / 36, 0, 1) * limit((290 - speed) / 100, 0, 1)
         : 0;
-    o.steps += (strength - o.steps) * (1 - Math.exp(-dt / (strength > o.steps ? 0.033 : 0.062)));
+    o.steps += (strength - o.steps) * (1 - Math.exp(-dt / (strength > o.steps ? 0.06 : 0.085)));
     if (!enabled) o.steps = 0;
 
     const hold =
@@ -1102,7 +1120,7 @@ export class OverlayChoreography {
       if (l.y < 1.1 && f.lift < 1.1) {
         const du = (f.u - u) / scale;
         const dv = (f.v - v) / (0.375 * scale);
-        const weight = limit(1 - l.y / 1.1, 0, 1) * Math.min(0.94, 7.5 / Math.max(0.01, Math.hypot(du, dv)));
+        const weight = limit(1 - l.y / 1.1, 0, 1) * Math.min(0.86, 5.5 / Math.max(0.01, Math.hypot(du, dv)));
         if (out === p) out = { ...p };
         out[key] = {
           ...l,
@@ -1154,7 +1172,7 @@ export class OverlayChoreography {
     t.y = y;
     t.yaw = yaw;
 
-    const turning = o.bend > 0.14 || (Math.abs(turn) > dt * 7 && o.still < 0.05 && !o.plant);
+    const turning = o.bend > 0.2 || (Math.abs(turn) > dt * 10.5 && o.still < 0.05 && !o.plant);
     const active = drag || Boolean(o.coast) || (turning && o.watch < 0.12 && !o.gentle);
     if (!active && !t.mix) return p;
 
@@ -1164,7 +1182,7 @@ export class OverlayChoreography {
     const forward = s * dx + c * dz;
     const distance = Math.hypot(lateral - (drag ? 20 * turn : 0), forward, turn * (drag ? 11 : 19));
     const speed = distance / dt;
-    const blend = 1 - Math.exp(-dt / (active ? 0.023 : 0.055));
+    const blend = 1 - Math.exp(-dt / (active ? 0.055 : 0.08));
     t.mix += ((active ? 1 : 0) - t.mix) * blend;
     if (t.mix < 0.01 && !active) {
       t.feet = null;
@@ -1799,6 +1817,7 @@ export class OverlayChoreography {
       speechlessReaction = false,
       clearTopStrip = false,
       keepOnTextCursor = false,
+      pounceCharge = 0,
       pounceIntensity = 0,
       pounceDirX = 1,
       pounceDirY = 0,
@@ -1833,6 +1852,9 @@ export class OverlayChoreography {
       this.gap = distance;
       this.groomScheduler.reset();
       this.speechless.reset();
+      this.rawShake.reset();
+      this.lastRawShakeX = hotspotCanvasX;
+      this.lastRawShakeY = hotspotCanvasY;
     }
 
     const elapsed = limit((now - this.lastNow) / 1000, 0.001, 0.15);
@@ -1887,6 +1909,46 @@ export class OverlayChoreography {
     this.dragging = drag;
 
     if (travel) this.cat.pointerMove(x, y, now);
+    // Feed raw system pointer coordinates into a dedicated Shake recognizer so rapid/gentle
+    // back-and-forth shaking ALWAYS triggers spinFall (眩晕) and purr360 even when SpeedFollower
+    // is in pause/pounce or slow follow mode!
+    let triggeredShakeClip: CatClipName | '' = '';
+    if (!drag && !hit && !action && !reducedMotion) {
+      if (hotspotCanvasX !== this.lastRawShakeX || hotspotCanvasY !== this.lastRawShakeY) {
+        this.lastRawShakeX = hotspotCanvasX;
+        this.lastRawShakeY = hotspotCanvasY;
+        if (this.rawShake.add(hotspotCanvasX, hotspotCanvasY, now)) {
+          const rd = this.rawShake.read(now);
+          if (
+            rd.kind === 'hard' &&
+            !disabledActions.includes('shake') &&
+            now >= this.rawShakeHardCooldown &&
+            this.cat.state !== 'spinFall'
+          ) {
+            triggeredShakeClip = 'spinFall';
+            this.rawShake.reset();
+            this.rawShakeHardCooldown = now + 2600;
+            this.pounceCrouch = 0;
+            this.pounceAir = 0;
+          } else if (
+            rd.kind === 'soft' &&
+            !disabledActions.includes('purr') &&
+            now >= this.rawShakeSoftCooldown &&
+            this.cat.state !== 'spinFall' &&
+            this.cat.state !== 'purr360'
+          ) {
+            triggeredShakeClip = 'purr360';
+            this.rawShake.reset();
+            this.rawShakeSoftCooldown = now + 2200;
+            this.pounceCrouch = 0;
+            this.pounceAir = 0;
+          }
+        }
+      }
+    } else if (drag || hit || action) {
+      this.rawShake.reset();
+    }
+
     if (!drag) {
       if (hit) {
         const sides = ['', 'left', 'right', 'both'] as const;
@@ -1895,9 +1957,10 @@ export class OverlayChoreography {
       }
       if (scrollX || scrollY) this.cat.scroll(scrollX, scrollY, now);
       if (action) this.cat.trigger(action);
+      else if (triggeredShakeClip) this.cat.trigger(triggeredShakeClip);
     }
 
-    const interrupt = Boolean(hit || drag || scrollX || scrollY || action);
+    const interrupt = Boolean(hit || drag || scrollX || scrollY || action || triggeredShakeClip);
     const c = (this.catFrame = this.advanceCat(
       dt,
       now,
@@ -2059,7 +2122,7 @@ export class OverlayChoreography {
 
     const oldVX = o.vx;
     const oldVY = o.vy;
-    const alpha = 1 - Math.exp(-dt / 0.027);
+    const alpha = 1 - Math.exp(-dt / 0.052);
     o.vx += ((mx * ratio) / dt - o.vx) * alpha;
     o.vy += ((my * ratio) / dt - o.vy) * alpha;
     const velocity = Math.hypot(o.vx, o.vy);
@@ -2070,13 +2133,13 @@ export class OverlayChoreography {
       !drag && !interaction && !reducedMotion && velocity > 130 && dotV > 0 && o.watch < 0.05
         ? limit(Math.atan2(cross, dotV) / dt, -14, 14)
         : 0;
-    o.curve = (o.curve || 0) + (arc - (o.curve || 0)) * (1 - Math.exp(-dt / 0.045));
-    const bend = limit((Math.abs(o.curve) - 1.1) / 2.5, 0, 1);
-    o.bend = (o.bend || 0) + (bend - (o.bend || 0)) * (1 - Math.exp(-dt / (bend > o.bend ? 0.038 : 0.08)));
+    o.curve = (o.curve || 0) + (arc - (o.curve || 0)) * (1 - Math.exp(-dt / 0.085));
+    const bend = limit((Math.abs(o.curve) - 1.8) / 2.6, 0, 1);
+    o.bend = (o.bend || 0) + (bend - (o.bend || 0)) * (1 - Math.exp(-dt / (bend > o.bend ? 0.055 : 0.095)));
     o.still = moving > 24 ? 0 : o.still + dt;
 
     const separation = o.body.x - screenX;
-    if (separation * o.side < -Math.max(4, 9 * scale)) o.side = -o.side;
+    if (separation * o.side < -Math.max(6, 15 * scale)) o.side = -o.side;
 
     const reach = Math.hypot(screenX - o.baseX, screenY - o.baseY);
     o.excursion = Math.max(o.excursion, reach);
@@ -2106,8 +2169,8 @@ export class OverlayChoreography {
     const frameDt = Math.min(dt, 0.022);
     const steps = Math.ceil(frameDt * 180);
     const h = frameDt / steps;
-    const rate = o.still > 0.05 ? 28 : 35;
-    const maxRate = Math.min(13.2, (560 * scale) / 0.641 / Math.max(o.radius, 1));
+    const rate = o.still > 0.05 ? 20 : 25;
+    const maxRate = Math.min(9.8, (480 * scale) / 0.641 / Math.max(o.radius, 1));
     for (let k = 0; k < steps; k++) {
       const diff = CatPose.wrap(desired - o.angle);
       o.omega = limit(o.omega + (rate * rate * diff - 2 * rate * o.omega) * h, -maxRate, maxRate);
@@ -2246,8 +2309,8 @@ export class OverlayChoreography {
     }
 
     let pose: CatPoseData = c.pose;
-    const lead = walking && !drag && !reducedMotion ? limit(-o.omega * 0.023, -0.27, 0.27) : 0;
-    o.lean = (o.lean || 0) + (lead - (o.lean || 0)) * (1 - Math.exp(-dt / 0.045));
+    const lead = walking && !drag && !reducedMotion ? limit(-o.omega * 0.015, -0.2, 0.2) : 0;
+    o.lean = (o.lean || 0) + (lead - (o.lean || 0)) * (1 - Math.exp(-dt / 0.075));
     if (walking && !drag) pose = { ...pose, root: { ...pose.root, yaw: pose.root.yaw + o.lean } };
 
     pose = this.facePointer(o, pose, dx, scale, c.state, dt, drag, reducedMotion);
@@ -2262,7 +2325,12 @@ export class OverlayChoreography {
     }
 
     if (w > 0) {
-      const reachPose = CatClips.stretchAt(0, 2);
+      if (!reducedMotion && moving > 14) {
+        this.dragPushPhase = (this.dragPushPhase + dt * limit(moving / 185, 0.55, 1.85)) % 1;
+      } else if (!drag) {
+        this.dragPushPhase = 0;
+      }
+      const reachPose = CatClips.stretchAt(reducedMotion ? 0 : this.dragPushPhase, 2);
       const yaw = pose.root.yaw;
       const grip = o.pickup;
       if (grip && moving > 55) grip.side = 0;
@@ -2279,24 +2347,49 @@ export class OverlayChoreography {
         dy = grip.dy;
         o.heading = CatPose.wrap(this.facing);
       }
+      const pushEffort = reducedMotion ? 0 : ease((moving - 16) / 260) * w;
       pose = {
         ...pose,
         root: {
           ...pose.root,
           yaw: grip && drag ? (o.heading ?? this.facing) : yaw + CatPose.wrap(this.facing - yaw) * w,
         },
+        chest: {
+          ...pose.chest,
+          z: pose.chest.z + 1.6 * pushEffort,
+          y: pose.chest.y - 0.9 * pushEffort,
+        },
+        head: {
+          ...pose.head,
+          z: pose.head.z + 1.1 * pushEffort,
+          pitch: pose.head.pitch + 0.08 * pushEffort,
+        },
+        tail: {
+          ...pose.tail,
+          lift: pose.tail.lift + 0.14 * pushEffort,
+          curlUp: pose.tail.curlUp + 0.16 * pushEffort,
+        },
       };
+      const pushBeat = pushEffort * Math.sin(this.dragPushPhase * TAU);
       for (const key of ['legFL', 'legFR'] as const) {
         const leg = { ...pose[key] };
         leg.x += (reachPose[key].x - leg.x) * w;
         leg.y += (reachPose[key].y - leg.y) * w;
         leg.z += (reachPose[key].z - leg.z) * w;
         leg.curl += (reachPose[key].curl - leg.curl) * w;
+        if (pushEffort > 0.01) {
+          const pawAlt = key === 'legFL' ? 1 : -1;
+          leg.y = Math.max(0, leg.y + pawAlt * pushBeat * 1.45);
+          leg.z += pawAlt * pushBeat * 1.35;
+          leg.curl = limit(leg.curl + Math.max(0, pawAlt * pushBeat) * 0.22, 0, 1);
+        }
         pose[key] = leg;
       }
       const anchor = projectedPawMidpoint(pose);
       dx = dx * (1 - w) - anchor.x * scale * w;
       dy = dy * (1 - w) - anchor.y * scale * w;
+    } else if (this.dragPushPhase !== 0) {
+      this.dragPushPhase = 0;
     }
 
     if (drag && w > 0.999 && !reducedMotion) {
@@ -2382,8 +2475,8 @@ export class OverlayChoreography {
     let cx = anchorCanvasX + dx;
     let cy = anchorCanvasY + dy;
 
-    // Text line clearance: move the entire silhouette cleanly above/below I-beam text cursor
-    const textAvoidActive = hint === 8 && idleAge < 0 && ((clear && dotVisible) || keepOnTextCursor);
+    // Text line clearance: keep pet cleanly above/below I-beam text cursor in both custom & system pointer modes
+    const textAvoidActive = hint === 8 && idleAge < 0 && (clear || keepOnTextCursor);
     if (textAvoidActive) {
       const top = margins?.[2] ?? Infinity;
       const room = 116 * scale + 14;
@@ -2401,40 +2494,117 @@ export class OverlayChoreography {
     }
     cy += o.textShift || 0;
 
-    // Fast-mouse Forward Pounce / Lunge Animation (agile leap toward Windows system cursor!)
-    const canPounce =
+    // Fast-mouse Anticipation Crouch (brief pause locking onto mouse) -> Parabolic Forward Pounce!
+    const pounceEligible =
       !reducedMotion &&
       !drag &&
       !interaction &&
       !moveDisabled &&
-      (walking || c.state === 'sit' || c.state === 'wake') &&
-      pounceIntensity > 0.02;
+      (walking || c.state === 'sit' || c.state === 'wake');
+
+    const targetCrouch = pounceEligible && pounceCharge > 0.02 ? limit(pounceCharge, 0, 1) : 0;
+    this.pounceCrouch +=
+      (targetCrouch - this.pounceCrouch) *
+      (1 - Math.exp(-dt / (targetCrouch > this.pounceCrouch ? 0.048 : 0.075)));
+    if (this.pounceCrouch < 0.008) this.pounceCrouch = 0;
+
     const prevAir = this.pounceAir;
-    const targetAir = canPounce ? limit(pounceIntensity, 0, 1) : 0;
+    const targetAir = pounceEligible && pounceIntensity > 0.02 ? limit(pounceIntensity, 0, 1) : 0;
     this.pounceAir +=
       (targetAir - this.pounceAir) *
-      (1 - Math.exp(-dt / (targetAir > this.pounceAir ? 0.038 : 0.095)));
+      (1 - Math.exp(-dt / (targetAir > this.pounceAir ? 0.036 : 0.085)));
     if (this.pounceAir < 0.008) this.pounceAir = 0;
 
     // Trigger a snappy landing cushion squash as the pet finishes its pounce arc
-    if (prevAir > 0.28 && this.pounceAir <= 0.28 && targetAir < 0.16 && !reducedMotion) {
+    if (prevAir > 0.25 && this.pounceAir <= 0.25 && targetAir < 0.15 && !reducedMotion) {
       this.pounceLand = Math.max(this.pounceLand, limit(prevAir * 1.15, 0.35, 1.0));
     }
     if (this.pounceLand > 0) {
       this.pounceLand = Math.max(0, this.pounceLand - dt * 5.6);
     }
 
+    const leapYaw = Math.atan2(pounceDirX, Math.max(-0.85, pounceDirY / Math.max(0.35, FLOOR_DEPTH)));
+
+    // 1. Stalking anticipation crouch while briefly paused watching a rapid mouse flick
+    if (this.pounceCrouch > 0.02 && this.pounceAir < 0.35) {
+      const cr = ease(this.pounceCrouch) * (1 - ease(this.pounceAir / 0.35));
+      const yawDelta = CatPose.wrap(leapYaw - pose.root.yaw);
+      const wiggle = Math.sin(now * 0.026) * cr;
+      pose = {
+        ...pose,
+        root: {
+          ...pose.root,
+          yaw: pose.root.yaw + yawDelta * cr * 0.72,
+          pitch: pose.root.pitch + 0.09 * cr,
+          squash: limit(pose.root.squash - 0.08 * cr, 0.84, 1.2),
+        },
+        pelvis: {
+          ...pose.pelvis,
+          x: pose.pelvis.x + 1.3 * wiggle,
+          y: pose.pelvis.y + 1.8 * cr,
+          z: pose.pelvis.z - 4.0 * cr,
+        },
+        chest: {
+          ...pose.chest,
+          y: pose.chest.y - 6.8 * cr,
+          z: pose.chest.z + 2.8 * cr,
+        },
+        head: {
+          ...pose.head,
+          y: pose.head.y - 5.4 * cr,
+          z: pose.head.z + 3.8 * cr,
+          pitch: pose.head.pitch - 0.1 * cr,
+          yaw: pose.head.yaw * (1 - cr * 0.7),
+        },
+        eyes: {
+          ...pose.eyes,
+          lookX: limit(yawDelta * 0.9 * cr + pose.eyes.lookX * (1 - cr), -1, 1),
+        },
+        earL: {
+          pitch: pose.earL.pitch - 0.14 * cr,
+          splay: pose.earL.splay + 0.12 * cr,
+        },
+        earR: {
+          pitch: pose.earR.pitch - 0.14 * cr,
+          splay: pose.earR.splay + 0.12 * cr,
+        },
+        legFL: {
+          ...pose.legFL,
+          z: pose.legFL.z + 3.2 * cr,
+          y: pose.legFL.y * (1 - cr * 0.7),
+        },
+        legFR: {
+          ...pose.legFR,
+          z: pose.legFR.z + 3.2 * cr,
+          y: pose.legFR.y * (1 - cr * 0.7),
+        },
+        legBL: {
+          ...pose.legBL,
+          z: pose.legBL.z - 3.6 * cr,
+        },
+        legBR: {
+          ...pose.legBR,
+          z: pose.legBR.z - 3.6 * cr,
+        },
+        tail: {
+          ...pose.tail,
+          curlUp: pose.tail.curlUp + 0.18 * cr,
+          curlSide: pose.tail.curlSide + 0.45 * wiggle,
+        },
+      };
+    }
+
+    // 2. Airborne parabolic forward pounce & cushioned landing
     if (this.pounceAir > 0.02 || this.pounceLand > 0.02) {
       const air = ease(this.pounceAir);
       const land = Math.sin(this.pounceLand * Math.PI) * this.pounceLand;
-      const leapYaw = Math.atan2(pounceDirX, Math.max(-0.85, pounceDirY / Math.max(0.35, FLOOR_DEPTH)));
       const yawDelta = CatPose.wrap(leapYaw - pose.root.yaw);
       pose = {
         ...pose,
         root: {
           ...pose.root,
-          yaw: pose.root.yaw + yawDelta * air * 0.82,
-          y: pose.root.y + air * 22.0 - land * 2.5,
+          yaw: pose.root.yaw + yawDelta * air * 0.86,
+          y: pose.root.y + air * 22.5 - land * 2.5,
           pitch: pose.root.pitch - 0.24 * air + 0.08 * land,
           squash: limit(pose.root.squash + 0.16 * air - 0.14 * land, 0.78, 1.24),
         },
@@ -2580,7 +2750,7 @@ export class OverlayChoreography {
       c.state,
       pose,
       {
-        enabled: speechlessReaction && !reducedMotion && this.pounceAir < 0.15,
+        enabled: speechlessReaction && !reducedMotion && this.pounceAir < 0.15 && this.pounceCrouch < 0.15,
         dragging: drag,
         interrupted: interrupt,
       }

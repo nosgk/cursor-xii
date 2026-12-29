@@ -578,7 +578,12 @@ export function listAllAnimalSummaries(): AnimalRegistrySummary[] {
       name: loaded.pack.manifest.name,
       shortName: loaded.pack.manifest.shortName,
       author: loaded.pack.manifest.author,
+      packVersion: loaded.pack.manifest.packVersion,
+      license: loaded.pack.manifest.license,
+      homepage: loaded.pack.manifest.homepage,
+      tags: loaded.pack.manifest.tags,
       description: loaded.pack.manifest.description,
+      toyBall: loaded.pack.manifest.toyBall,
       kind: loaded.pack.manifest.kind,
       source: loaded.pack.source,
       report: loaded.pack.report,
@@ -586,6 +591,13 @@ export function listAllAnimalSummaries(): AnimalRegistrySummary[] {
     }));
 
   return [...builtins, malikethSummary, ...imported];
+}
+
+export function getPetToyBallVariant(species: string | undefined): 'yarn' | 'deathroot' {
+  if (!species) return 'yarn';
+  if (species === MALIKETH_SPECIES_ID || species === 'maliketh') return 'deathroot';
+  const custom = animalRegistry.get(species);
+  return custom?.pack.manifest.toyBall === 'deathroot' ? 'deathroot' : 'yarn';
 }
 
 export function normalizeSpeciesId(id: string | undefined, preservePendingCustom = true): SpeciesId {
@@ -671,9 +683,12 @@ export function getAnimalScale(species: string | undefined): number {
   return CatRig.ANIMALS[animal]?.scale ?? 1;
 }
 
+let lastAppearanceKey = '';
+
 /**
  * Applies P1-2 global appearance parameters (`renderLook`, `outlineWidth`, `stripesEnabled`,
  * `stripeColor`, `CatRig.dye()`, `CatRig.eyes()`) cleanly onto `CatRig`.
+ * Memoized by effective state so per-frame calls do not wipe `CatRig.LIT[*].made` caches.
  */
 export function applyAppearanceConfig(
   cfg: Pick<
@@ -681,13 +696,24 @@ export function applyAppearanceConfig(
     'species' | 'customColors' | 'renderLook' | 'outlineWidth' | 'stripesEnabled' | 'stripeColor'
   >
 ): void {
-  // 1. Soft 3D shading ('lit') vs classic flat comic ('flat')
-  CatRig.look = cfg.renderLook === 'flat' ? 'flat' : 'lit';
-
-  // 2. Adjustable sticker outline width across all CatRig animals & lit specs
+  const look = cfg.renderLook === 'flat' ? 'flat' : 'lit';
   const outline = Number.isFinite(cfg.outlineWidth)
     ? Math.min(6.2, Math.max(0, cfg.outlineWidth))
     : 3.1;
+  const eyeTarget =
+    cfg.customColors?.enabled && cfg.customColors.eye
+      ? `${getAnimalNameForCoat(cfg.species)}:${cfg.customColors.eye}`
+      : '';
+  const appearanceKey = `${look}|${outline.toFixed(2)}|${String(cfg.stripesEnabled ?? '')}|${cfg.stripeColor ?? ''}|${eyeTarget}`;
+  if (appearanceKey === lastAppearanceKey) {
+    return;
+  }
+  lastAppearanceKey = appearanceKey;
+
+  // 1. Soft 3D shading ('lit') vs classic flat comic ('flat')
+  CatRig.look = look;
+
+  // 2. Adjustable sticker outline width across all CatRig animals & lit specs
   for (const spec of Object.values(CatRig.ANIMALS)) {
     if (spec?.dim) spec.dim.outline = outline;
   }

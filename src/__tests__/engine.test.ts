@@ -190,6 +190,39 @@ describe('Click ripples & 3D YarnBall physics', () => {
     const pushed = yarn.collideWithCat(490, yarn.floorY, Math.PI * 0.5, 420, 0, 1.0, 1280, 720);
     expect(pushed).toBe(true);
     expect(yarn.vx).toBeGreaterThan(100);
+
+    // Verify Black Deathroot (死根) variant renders cleanly with full 3D rolling state
+    yarn.setVariant('deathroot');
+    expect(yarn.variant).toBe('deathroot');
+    const noop = () => {};
+    const mockGrad = { addColorStop: noop } as unknown as CanvasGradient;
+    const mockCtx = {
+      save: noop,
+      restore: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      quadraticCurveTo: noop,
+      bezierCurveTo: noop,
+      arc: noop,
+      ellipse: noop,
+      clip: noop,
+      fill: noop,
+      stroke: noop,
+      translate: noop,
+      rotate: noop,
+      createRadialGradient: () => mockGrad,
+      globalAlpha: 1,
+      fillStyle: '#000',
+      strokeStyle: '#000',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+    } as unknown as CanvasRenderingContext2D;
+    expect(() => yarn.render(mockCtx, 0.9)).not.toThrow();
+    yarn.setVariant('yarn');
+    expect(() => yarn.render(mockCtx, 1.0)).not.toThrow();
   });
 });
 

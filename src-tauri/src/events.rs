@@ -21,6 +21,10 @@ pub struct GlobalInputEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub surface_covered: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_app_stage: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drag_payload: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub monitor_rect: Option<[f64; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub taskbar_insets: Option<[f64; 4]>,
@@ -43,6 +47,8 @@ impl GlobalInputEvent {
             muted: None,
             cursor_hint: None,
             surface_covered: None,
+            in_app_stage: None,
+            drag_payload: None,
             monitor_rect: None,
             taskbar_insets: None,
             elevated: None,

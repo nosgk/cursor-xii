@@ -987,29 +987,45 @@ describe('SpaceX-Vision absorbed behaviors: grooming, speechless, top-strip clea
     expect(dims).toEqual([26, 20, 21.5]);
   });
 
-  it('performs agile forward pounce catch-up on fast flicks, smart text offset in system mode, and JSON profile round-trip', () => {
-    // 1. SpeedFollower agile pounce closes a 1600px flick quickly with strong pounceIntensity
+  it('pauses briefly to lock on during fast flicks, then pounces forward to the stopped cursor, with smart text offset and JSON profile round-trip', () => {
+    // 1. SpeedFollower brief-pause -> lock-on crouch -> parabolic forward pounce to stopped cursor
     const follower = new SpeedFollower();
     follower.advance(100, 300, 0, 1.0, false, true);
+    let peakChargeDuringPause = 0;
+    let maxMovedDuringPause = 0;
     let peakPounce = 0;
     let cur = { x: 100, y: 300 };
-    for (let i = 1; i <= 20; i++) {
-      const step = follower.advance(1700, 300, i / 60, 1.0, false, true);
+
+    // Fast flick at t=1/60 to (1700, 300), then mouse stays stopped there for 0.6s (36 frames)
+    for (let i = 1; i <= 36; i++) {
+      const tSec = i / 60;
+      const step = follower.advance(1700, 300, tSec, 1.0, false, true);
       cur = step;
+      if (tSec <= 0.12) {
+        // Pet stays planted & crouches in anticipation during the initial pause beat
+        peakChargeDuringPause = Math.max(peakChargeDuringPause, step.pounceCharge);
+        maxMovedDuringPause = Math.max(maxMovedDuringPause, Math.hypot(step.x - 100, step.y - 300));
+      }
       peakPounce = Math.max(peakPounce, step.pounceIntensity);
     }
-    expect(peakPounce).toBeGreaterThan(0.45);
-    expect(cur.x).toBeGreaterThan(1450);
+    expect(maxMovedDuringPause).toBeLessThan(10);
+    expect(peakChargeDuringPause).toBeGreaterThan(0.5);
+    expect(peakPounce).toBeGreaterThan(0.6);
+    expect(cur.x).toBeGreaterThan(1650);
 
-    // 2. OverlayChoreography applies airborne forward pounce leap & system-cursor text avoidance
+    // 2. OverlayChoreography applies stalking crouch (pounceCharge), airborne leap (pounceIntensity),
+    //    and text-cursor avoidance in system pointer mode
     const ctx = createMockCanvasCtx();
     const choreo = new OverlayChoreography();
     let t = 80000;
+    let crouchChestY = Infinity;
     let peakAirY = 0;
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 16; i++) {
       t += 1000 / 60;
+      const crouching = i >= 1 && i <= 5;
+      const leaping = i >= 7 && i <= 12;
       const r = choreo.paint(ctx, {
-        screenX: 400 + i * 40,
+        screenX: 400 + (leaping ? (i - 6) * 60 : 0),
         screenY: 400,
         reset: i === 0,
         species: 'fox',
@@ -1023,14 +1039,17 @@ describe('SpaceX-Vision absorbed behaviors: grooming, speechless, top-strip clea
         pointerStyle: 'system',
         keepOnTextCursor: true,
         hint: CursorHint.Text,
-        pounceIntensity: i >= 2 && i <= 8 ? 0.9 : 0,
+        pounceCharge: crouching ? 0.95 : 0,
+        pounceIntensity: leaping ? 0.9 : 0,
         pounceDirX: 1,
         pounceDirY: 0,
         nowMs: t,
       });
+      if (crouching) crouchChestY = Math.min(crouchChestY, r.pose.chest.y);
       peakAirY = Math.max(peakAirY, r.pose.root.y);
       expect(Number.isFinite(r.x + r.y)).toBe(true);
     }
+    expect(crouchChestY).toBeLessThan(26);
     expect(peakAirY).toBeGreaterThan(10);
 
     // 3. Settings JSON profile export / import round-trip & reserved hotkey check
@@ -1052,5 +1071,114 @@ describe('SpaceX-Vision absorbed behaviors: grooming, speechless, top-strip clea
     expect(isReservedCombo('Ctrl+C')).toBe(true);
     expect(isReservedCombo('Alt+F4')).toBe(true);
     expect(isReservedCombo('Ctrl+Alt+P')).toBe(false);
+  });
+
+  it('bypasses fast-flick pounce on rapid back-and-forth shaking and triggers spinFall dizzy reaction', () => {
+    // 1. Rapid back-and-forth mouse reversals immediately cancel pounce pause so strokes flow 1:1
+    const follower = new SpeedFollower();
+    follower.advance(500, 400, 0, 1.0, false, true);
+    let maxFollowDeltaAfterReversal = 0;
+    let chargeAfterReversal = 0;
+    let x = 500;
+    const targets = [760, 420, 780, 400, 760, 420, 760, 400];
+    let tSec = 0;
+    for (let s = 0; s < targets.length; s++) {
+      const dst = targets[s];
+      for (let k = 1; k <= 4; k++) {
+        tSec += 1 / 60;
+        x = x + ((dst - x) * k) / 4;
+        const out = follower.advance(x, 400, tSec, 1.0, false, true);
+        if (s >= 2) {
+          maxFollowDeltaAfterReversal = Math.max(maxFollowDeltaAfterReversal, Math.abs(out.x - x));
+          chargeAfterReversal = Math.max(chargeAfterReversal, out.pounceCharge);
+        }
+      }
+    }
+    expect(chargeAfterReversal).toBe(0);
+    expect(maxFollowDeltaAfterReversal).toBeLessThan(2);
+
+    // 2. OverlayChoreography triggers spinFall (眩晕) from raw hotspot shaking even if screenX is paused/charging
+    withFastCatRigDraw(() => {
+      const ctx = createMockCanvasCtx();
+      const choreo = new OverlayChoreography();
+      let now = 90000;
+      let sawSpinFall = false;
+      for (let i = 0; i < 65; i++) {
+        now += 1000 / 60;
+        // Vigorous left-right vigorous mouse shaking (>= 260px amplitude, >= 1600px/s)
+        const stroke = Math.floor(i / 5);
+        const phase = (i % 5) / 4;
+        const dir = stroke % 2 === 0 ? 1 : -1;
+        const rawX = 600 + dir * (-170 + 340 * phase);
+        const res = choreo.paint(ctx, {
+          screenX: 600, // simulate paused followed position during pounce wait!
+          screenY: 420,
+          anchorCanvasX: 600,
+          anchorCanvasY: 420,
+          hotspotCanvasX: rawX,
+          hotspotCanvasY: 420,
+          reset: i === 0,
+          species: 'orange-cat',
+          coatKey: 'orange',
+          scale: 0.9,
+          distance: 0,
+          drag: false,
+          margins: [600, 1000, 420, 500],
+          clear: true,
+          dotVisible: false,
+          pounceCharge: 0.85,
+          nowMs: now,
+        });
+        if (res.rawState === 'spinFall') {
+          sawSpinFall = true;
+          break;
+        }
+      }
+      expect(sawSpinFall).toBe(true);
+    });
+  });
+
+  it('maintains rhythmic two-paw pushing posture locked to cursor during continuous file drags', () => {
+    withFastCatRigDraw(() => {
+      const ctx = createMockCanvasCtx();
+      const choreo = new OverlayChoreography();
+      let now = 95000;
+      const scale = 0.85;
+      let sawStretch = false;
+      let pawYMin = Infinity;
+      let pawYMax = -Infinity;
+
+      for (let i = 0; i < 45; i++) {
+        now += 1000 / 60;
+        const x = 360 + i * 7;
+        const res = choreo.paint(ctx, {
+          screenX: x,
+          screenY: 420,
+          anchorCanvasX: x,
+          anchorCanvasY: 420,
+          hotspotCanvasX: x,
+          hotspotCanvasY: 420,
+          reset: i === 0,
+          species: 'orange-cat',
+          coatKey: 'orange',
+          scale,
+          distance: 0,
+          drag: i >= 4,
+          margins: [x, 1600 - x, 420, 600],
+          clear: true,
+          dotVisible: false,
+          nowMs: now,
+        });
+        if (i >= 16) {
+          if (res.rawState === 'stretch') sawStretch = true;
+          pawYMin = Math.min(pawYMin, res.pose.legFL.y);
+          pawYMax = Math.max(pawYMax, res.pose.legFL.y);
+          const a = projectedPawMidpoint(res.pose);
+          expect(Math.hypot(res.x + a.x * scale - x, res.y + a.y * scale - 420)).toBeLessThan(0.001);
+        }
+      }
+      expect(sawStretch).toBe(true);
+      expect(pawYMax - pawYMin).toBeGreaterThan(0.05);
+    });
   });
 });

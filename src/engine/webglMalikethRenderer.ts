@@ -233,19 +233,19 @@ function sampleLivingMotion(
       liveDynamicsMap.set(ctx, st);
     } else {
       const dt = clamp((nowMs - st.lastMs) * 0.001, 0.002, 0.045);
-      // Clamp extreme single-frame yaw flips so 180-deg turns never whip the head/mane/tail violently!
+      // Clamp extreme single-frame yaw flips so turns never whip the head/mane/tail violently!
       const rawDYaw = wrapAngleDelta(yaw, st.lastYaw);
-      const yawVel = clamp(rawDYaw / dt, -4.5, 4.5);
-      const chestVel = clamp((chestY - st.lastChestY) / dt, -90, 90);
+      const yawVel = clamp(rawDYaw / dt, -3.4, 3.4);
+      const chestVel = clamp((chestY - st.lastChestY) / dt, -65, 65);
       const movePx = Math.hypot(ox - st.lastX, oy - st.lastY) / Math.max(0.3, opts.scale || 1);
 
-      const targetTurn = clamp(-yawVel * 0.09, -0.42, 0.42);
-      const targetBounce = clamp(-chestVel * 0.0038, -0.32, 0.32);
-      const targetSpeed = clamp((movePx / dt) * 0.0022 + (isRun ? 0.58 : isWalk ? 0.22 : 0), 0, 0.85);
+      const targetTurn = clamp(-yawVel * 0.065, -0.32, 0.32);
+      const targetBounce = clamp(-chestVel * 0.0024, -0.22, 0.22);
+      const targetSpeed = clamp((movePx / dt) * 0.002 + (isRun ? 0.55 : isWalk ? 0.20 : 0), 0, 0.8);
 
-      const kTurn = 1 - Math.exp(-6.2 * dt);
-      const kBounce = 1 - Math.exp(-7.0 * dt);
-      const kSpeed = 1 - Math.exp(-5.5 * dt);
+      const kTurn = 1 - Math.exp(-5.0 * dt);
+      const kBounce = 1 - Math.exp(-5.4 * dt);
+      const kSpeed = 1 - Math.exp(-4.8 * dt);
       const kEmber = 1 - Math.exp(-4.5 * dt);
       st.turnDrag += (targetTurn - st.turnDrag) * kTurn;
       st.bounceDrag += (targetBounce - st.bounceDrag) * kBounce;
@@ -280,12 +280,13 @@ function sampleLivingMotion(
   const breath = Math.sin(breathRad);
   const breathLag = Math.sin(breathRad - 0.55);
 
-  // Subtle, disciplined head micro-motion so neck & helm NEVER fight or clip!
-  const calm = isRoll || isSleep || stateTag === 'spinFall' ? 0 : isWalk || isRun ? 0.16 : 0.72;
-  const headRollAdd = calm * (0.024 * Math.sin(microRad * 0.75) + turnDrag * 0.032);
-  const headPitchAdd = calm * (0.018 * breathLag - bounceDrag * 0.028);
-  const headYawAdd = calm * (0.028 * Math.sin(microRad * 0.52 + 1.1) - turnDrag * 0.045);
-  const weightShift = calm * (isSit ? 0.28 : 0.46) * Math.sin(breathRad * 0.5 + 0.3);
+  // Keep head & torso steady while walking/running (no bobblehead wobble!), lively micro-motion when calm
+  const isLocomoting = isWalk || isRun;
+  const calm = isRoll || isSleep || stateTag === 'spinFall' ? 0 : isLocomoting ? 0.06 : 0.65;
+  const headRollAdd = calm * (0.02 * Math.sin(microRad * 0.75) + turnDrag * 0.024);
+  const headPitchAdd = calm * (0.015 * breathLag - bounceDrag * 0.02);
+  const headYawAdd = calm * (0.024 * Math.sin(microRad * 0.52 + 1.1) - turnDrag * 0.032);
+  const weightShift = isLocomoting ? 0 : calm * (isSit ? 0.22 : 0.36) * Math.sin(breathRad * 0.5 + 0.3);
   const jawBreath = isSleep || isRoll || (pose.mouth?.open || 0) > 0.1 ? 0 : (0.5 + 0.5 * breath) * (isSit || isExcited ? 0.04 : 0.014);
 
   return {
@@ -316,6 +317,8 @@ const PID_LEGBL = 5;
 const PID_LEGBR = 6;
 const PID_TAIL = 7;
 const PID_MANE = 8; // ONE single unified ID so all mane plumes fuse into one fluffy white cloud!
+const PID_EARL = 9;
+const PID_EARR = 10;
 
 interface SkInternal {
   F: {
@@ -426,20 +429,20 @@ function solveWolfAnatomy(
   );
   const torsoFrame = orthoFrame(torsoHoriz, rootUp);
 
-  // Balanced anatomical standing clearance (avoids over-stretching shoulder/hip sockets & limb-torso clipping!)
+  // Grounded, proud athletic standing clearance (steady stride without over-stretching legs)
   const pelClear = smooth(skPel[1] - floor, 18, 26) * (1 - up) * activeCanine;
   const cheClear = smooth(skChe[1] - floor, 18, 26) * (1 - up) * activeCanine;
 
-  const breathLiftPel = (isRoll ? 0 : 0.26 * motion.breath) * (1 - up * 0.7);
-  const breathLiftChe = isRoll ? 0 : 0.58 * motion.breath;
-  const breathLiftHead = isRoll ? 0 : 0.54 * motion.breathLag;
+  const breathLiftPel = (isRoll ? 0 : 0.22 * motion.breath) * (1 - up * 0.7);
+  const breathLiftChe = isRoll ? 0 : 0.46 * motion.breath;
+  const breathLiftHead = isRoll ? 0 : 0.42 * motion.breathLag;
   const attackLean = isAttack ? 1.4 * activeCanine : 0;
 
   const pelvis = v3AddScaled(
     v3AddScaled(
-      v3AddScaled(skPel, [0, 1, 0], 2.9 * pelClear + breathLiftPel),
+      v3AddScaled(skPel, [0, 1, 0], 2.1 * pelClear + breathLiftPel),
       torsoFrame.z,
-      -1.4 * pelClear
+      -1.0 * pelClear
     ),
     torsoFrame.x,
     motion.weightShift * 0.55 * activeCanine
@@ -447,9 +450,9 @@ function solveWolfAnatomy(
 
   const chest = v3AddScaled(
     v3AddScaled(
-      v3AddScaled(skChe, [0, 1, 0], 3.2 * cheClear + 1.1 * up * activeCanine + breathLiftChe),
+      v3AddScaled(skChe, [0, 1, 0], 2.4 * cheClear + 1.0 * up * activeCanine + breathLiftChe),
       torsoFrame.z,
-      1.0 * cheClear + attackLean
+      0.8 * cheClear + attackLean
     ),
     torsoFrame.x,
     motion.weightShift * 0.72 * activeCanine
@@ -457,9 +460,9 @@ function solveWolfAnatomy(
 
   const head = v3AddScaled(
     v3AddScaled(
-      v3AddScaled(skHead, [0, 1, 0], 3.4 * cheClear + 1.4 * up * activeCanine + breathLiftHead),
+      v3AddScaled(skHead, [0, 1, 0], 2.6 * cheClear + 1.3 * up * activeCanine + breathLiftHead),
       torsoFrame.z,
-      2.6 * cheClear + 0.9 * up * activeCanine + attackLean * 1.05
+      2.2 * cheClear + 0.9 * up * activeCanine + attackLean * 1.05
     ),
     torsoFrame.x,
     motion.weightShift * 0.65 * activeCanine
@@ -468,10 +471,10 @@ function solveWolfAnatomy(
   const spineDir = v3Nrm(v3Sub(chest, pelvis), torsoFrame.z);
   const spineFrame = orthoFrame(spineDir, toTup(K.back));
 
-  // Fluid stride spine flexion: lumbar arches softly during gathered stride & breathing, flattens on extended reach!
+  // Disciplined stride spine flexion (natural, never exaggerated bouncy hunching)
   const spineSpan = v3Len(v3Sub(chest, pelvis));
-  const gatherFlex = clamp((31 - spineSpan) * 0.18, -1.6, 2.8) * activeCanine;
-  const waistLift = (3.2 * (1 - up * 0.72) + 1.0 + gatherFlex + 0.55 * motion.breath) * activeCanine;
+  const gatherFlex = clamp((31 - spineSpan) * 0.09, -1.0, 1.5) * activeCanine;
+  const waistLift = (2.8 * (1 - up * 0.72) + 0.8 + gatherFlex + 0.35 * motion.breath) * activeCanine;
   const lumbar = v3AddScaled(v3Lerp(pelvis, chest, 0.45), spineFrame.y, waistLift);
   const withers = v3AddScaled(
     v3AddScaled(chest, spineFrame.y, 6.4 * (1 - up * 0.55) + 0.45 * motion.breath),
@@ -562,49 +565,53 @@ function solveWolfAnatomy(
     return { c, ax, up: upDir, side: sideDir, rx: r * 0.98, ry: r * 1.04 };
   };
 
-  // ---- 4-Segment Upright Athletic Canine Forelimbs with Torso Anti-Clip Constraint ----
+  // ---- 4-Segment Straight-Tracking Canine Forelimbs (C1-Smooth Wrist & Natural Stride Plane) ----
   const buildFrontLeg = (L: CatSkeleton['legFL'], side: number): WolfFrontLeg => {
     const scapula = v3AddScaled(
-      v3AddScaled(v3AddScaled(chest, torsoFrame.x, side * 8.2), spineFrame.y, 4.6 * (1 - up * 0.45)),
+      v3AddScaled(v3AddScaled(chest, torsoFrame.x, side * 6.8), spineFrame.y, 4.2 * (1 - up * 0.45)),
       spineFrame.z,
-      -2.2 * (1 - up)
+      -2.0 * (1 - up)
     );
     const canShoulder = v3AddScaled(
-      v3AddScaled(v3AddScaled(chest, torsoFrame.x, side * 9.8), spineFrame.y, -2.4 * (1 - up * 0.5)),
+      v3AddScaled(v3AddScaled(chest, torsoFrame.x, side * 7.8), spineFrame.y, -2.2 * (1 - up * 0.5)),
       torsoFrame.z,
-      3.4 * (1 - up * 0.35) + 3.0 * up
+      2.2 * (1 - up * 0.35) + 2.6 * up
     );
     const shoulder = v3Lerp(toTup(L.hip), canShoulder, activeCanine);
     const paw = toTup(L.paw);
     const foot = toTup(L.foot);
     const toe = toTup(L.toe);
 
-    const pawLift = smooth(paw[1] - floor, 2.5, 13);
-    const wristOffset = v3Lerp([0, 3.6, 0], v3Nrm(v3Sub(shoulder, paw), [0, 1, 0]), pawLift * 0.8);
-    const wrist = v3AddScaled(paw, wristOffset, pawLift > 0.2 ? 3.2 : 1.0);
+    // Strictly C1-continuous wrist height (fixes 3.2x single-frame teleport twitch at pawLift==0.2!)
+    const pawLift = smooth(paw[1] - floor, 2.0, 12.5);
+    const wristDir = v3Nrm(
+      v3Lerp([0, 1, 0], v3Nrm(v3Sub(shoulder, paw), [0, 1, 0]), pawLift * 0.5),
+      [0, 1, 0]
+    );
+    const wrist = v3AddScaled(paw, wristDir, mix(3.2, 4.3, pawLift));
 
-    // Properly proportioned lengths so shoulder/elbow never hyper-extend or dive into chest cuirass
-    const reachDist = v3Len(v3Sub(wrist, shoulder));
-    const lHum = Math.max(mix(13.8, 11.8, up), reachDist * 0.48);
-    const lFore = Math.max(mix(15.6, 13.0, up), reachDist * 0.52);
+    // Consistent anatomical humerus/forearm lengths (no rubber-stretching mid-stride)
+    const lHum = mix(13.6, 11.8, up);
+    const lFore = mix(14.8, 12.8, up);
     const elbowPole = v3Nrm(
       v3AddScaled(
-        v3AddScaled(v3Mul(torsoFrame.z, -1.0), torsoFrame.y, -0.18 * (1 - up)),
+        v3AddScaled(v3Mul(torsoFrame.z, -1.0), torsoFrame.y, -0.15 * (1 - up)),
         torsoFrame.x,
-        side * (0.28 + 0.14 * pawLift)
+        side * (0.14 + 0.08 * pawLift)
       ),
       [0, 0, -1]
     );
     const canElbow = solve2BoneIK(shoulder, wrist, lHum, lFore, elbowPole);
     let elbow = v3Lerp(toTup(L.knee), canElbow, activeCanine);
 
-    // Anti-clip pushout: keep elbow strictly outside the ribcage flank!
+    // Soft continuous ribcage clearance (no hard snap kinks during stride!)
     if (activeCanine > 0.35 && !isRoll) {
       const rel = v3Sub(elbow, chest);
       const lat = v3Dot(rel, torsoFrame.x) * side;
-      const minLat = rc * 0.78;
+      const minLat = rc * 0.68;
       if (lat < minLat) {
-        elbow = v3AddScaled(elbow, torsoFrame.x, side * (minLat - lat));
+        const push = (minLat - lat) * smooth(minLat - lat, 0, 2.5);
+        elbow = v3AddScaled(elbow, torsoFrame.x, side * push);
       }
     }
 
@@ -626,63 +633,66 @@ function solveWolfAnatomy(
     };
   };
 
-  // ---- 4-Segment Bone-Length-Preserving 2-Bone IK Digitigrade Hindlimbs (ZERO Belly Clipping / Rubber Legs!) ----
+  // ---- 4-Segment Straight-Tracking Digitigrade Wolf Hindlimbs (Clean Natural Canine Gait!) ----
   const buildHindLeg = (L: CatSkeleton['legBL'], poseLeg: CatPoseData['legBL'], side: number): WolfHindLeg => {
     const canHip = v3AddScaled(
-      v3AddScaled(v3AddScaled(pelvis, torsoFrame.x, side * (9.8 + 1.8 * up)), spineFrame.y, -0.4),
+      v3AddScaled(v3AddScaled(pelvis, torsoFrame.x, side * (8.2 + 1.5 * up)), spineFrame.y, -0.6),
       torsoFrame.z,
-      0.8 * (1 - up) + 1.8 * up
+      0.5 * (1 - up) + 1.6 * up
     );
     const hip = v3Lerp(toTup(L.hip), canHip, activeCanine);
     const paw = toTup(L.paw);
     const foot = toTup(L.foot);
     const toe = toTup(L.toe);
 
-    const pawLift = smooth(paw[1] - floor, 2.5, 13);
+    const pawLift = smooth(paw[1] - floor, 2.0, 12.5);
     const legCurl = clamp(poseLeg?.curl || 0, 0, 1);
 
-    // 1. Place hock (ankle) conservatively above & slightly behind the paw with bone-length clamping
+    // 1. Place hock naturally above & slightly behind the paw in the stride plane (no sideways splay)
     const ankleDir = v3Nrm(
-      v3AddScaled(v3AddScaled([0, 1, 0], torsoFrame.z, -0.34 - 0.12 * legCurl), torsoFrame.x, side * 0.12),
+      v3AddScaled(v3AddScaled([0, 1, 0], torsoFrame.z, -0.26 - 0.1 * legCurl), torsoFrame.x, side * 0.05),
       [0, 1, 0]
     );
-    const metatarsalLen = mix(10.2, 8.2, up) * (1 - 0.14 * legCurl);
+    const metatarsalLen = mix(9.4, 7.8, up) * (1 - 0.12 * legCurl);
     let hockStand = v3AddScaled(paw, ankleDir, metatarsalLen);
-    if (hockStand[1] < floor + 5.0 && activeCanine > 0.5 && up < 0.45) {
-      hockStand = [hockStand[0], floor + 5.0, hockStand[2]];
+    // Smooth floor clearance for hock instead of hard clamp discontinuity
+    const hockMinY = floor + 4.8;
+    if (hockStand[1] < hockMinY + 2.4 && activeCanine > 0.35 && up < 0.5) {
+      const blend = smooth(hockMinY + 2.4 - hockStand[1], 0, 2.4) * (1 - smooth(up, 0.25, 0.5));
+      hockStand = [hockStand[0], mix(hockStand[1], Math.max(hockStand[1], hockMinY), blend), hockStand[2]];
     }
 
-    // 2. Solve stifle (knee) via TRUE 2-bone length-preserving IK between hip -> hock (forward-outer pole!)
-    const hipToHock = v3Len(v3Sub(hockStand, hip));
-    const lFemur = Math.max(12.2, hipToHock * 0.53);
-    const lTibia = Math.max(12.4, hipToHock * 0.55);
+    // 2. Solve stifle (knee) with consistent femur/tibia lengths & straight forward pole (no bow-legged kick!)
+    const lFemur = 13.4;
+    const lTibia = 13.6;
     const stiflePole = v3Nrm(
-      v3AddScaled(v3AddScaled(torsoFrame.z, torsoFrame.x, side * 0.36), torsoFrame.y, 0.14),
+      v3AddScaled(v3AddScaled(torsoFrame.z, torsoFrame.x, side * 0.16), torsoFrame.y, 0.1),
       torsoFrame.z
     );
     let stifleStand = solve2BoneIK(hip, hockStand, lFemur, lTibia, stiflePole);
 
-    // Anti-clip pushout: keep stifle cleanly outside the waist/pelvis cylinder!
+    // Soft continuous waist clearance (prevents belly clipping without frog-leg splaying!)
     if (activeCanine > 0.35 && !isRoll) {
       const midTorso = v3Lerp(pelvis, lumbar, 0.5);
       const rel = v3Sub(stifleStand, midTorso);
       const lat = v3Dot(rel, torsoFrame.x) * side;
-      const minLat = rm * 0.86;
+      const minLat = rm * 0.72;
       if (lat < minLat) {
-        stifleStand = v3AddScaled(stifleStand, torsoFrame.x, side * (minLat - lat));
+        const push = (minLat - lat) * smooth(minLat - lat, 0, 2.5);
+        stifleStand = v3AddScaled(stifleStand, torsoFrame.x, side * push);
       }
     }
 
     // Authentic sitting dog haunch fold when up -> 1 (cleanly outside pelvis!)
     const stifleSit = v3AddScaled(
-      v3AddScaled(v3AddScaled(hip, torsoFrame.z, 8.6), [0, 1, 0], 2.2),
+      v3AddScaled(v3AddScaled(hip, torsoFrame.z, 8.2), [0, 1, 0], 2.0),
       torsoFrame.x,
-      side * 4.2
+      side * 3.8
     );
     const hockSit = v3AddScaled(
-      v3AddScaled([hip[0], floor + 4.8, hip[2]], torsoFrame.z, -1.8),
+      v3AddScaled([hip[0], floor + 4.8, hip[2]], torsoFrame.z, -1.6),
       torsoFrame.x,
-      side * 2.8
+      side * 2.5
     );
 
     const canStifle = v3Lerp(stifleStand, stifleSit, up);
@@ -709,7 +719,7 @@ function solveWolfAnatomy(
     };
   };
 
-  // ---- Expressive Living Wolf Tail (Preserves CatClips Choreography + Traveling Organic Wag Wave!) ----
+  // ---- Plush Fluffy Wolf Tail (Restored Lush Plume Matching Reference Art!) ----
   const tn = sk.tail.length - 1;
   const bandU = sdf.tail.bandAt;
   const tailR = (u: number): number => {
@@ -862,8 +872,8 @@ function addWolfPaw3D(
   for (const [ox, oz, r] of toeSpecs) {
     eng.addEllipsoid(toW, [ox, -0.30, oz], [r * 0.98, r * 0.88, r * 1.06], matFur, partId, { n: 10 });
     eng.addTube(
-      [toW([ox, -0.75, oz + r * 0.86]), toW([ox, -1.25, oz + r * 1.24])],
-      [0.44, 0.12],
+      [toW([ox, -0.75, oz + r * 0.86]), toW([ox, -1.35, oz + r * 1.48])],
+      [0.52, 0.14],
       matInk,
       partId,
       6,
@@ -969,6 +979,61 @@ function buildMalikethMesh(
   }
   eng.addEllipticalLoft(torsoFrames, matFur, PID_BODY, 26, true, true, (u, ca, sa) => [1, u, ca, sa]);
 
+  // ==================== 1b. Iconic 4 Short Rear Armored Tasset Strips (above fluffy tail, per art!) ====================
+  if (!anat.isRoll) {
+    const matAccessory: MatDef = {
+      base: hexToRgb01(pal.armor),
+      shade: hexToRgb01(pal.armorShade),
+      litMode: 1,
+      matGroup: 2,
+    };
+    const rumpFrame = anat.spineSample(0.06);
+    const tassetOffsets = [-0.66, -0.22, 0.22, 0.66];
+    for (let ti = 0; ti < tassetOffsets.length; ti++) {
+      const ang = tassetOffsets[ti];
+      const lateral = Math.sin(ang);
+      const dorsal = Math.cos(ang);
+      const rootPt = v3AddScaled(
+        v3AddScaled(
+          v3AddScaled(rumpFrame.c, rumpFrame.side, lateral * rumpFrame.rx * 0.86),
+          rumpFrame.up,
+          dorsal * rumpFrame.ry * 0.86
+        ),
+        rumpFrame.ax,
+        -1.5
+      );
+      const flutter = Math.sin(motion.wagRad * 1.1 + ti * 0.95) * 0.08 + motion.turnDrag * 0.12;
+      const outDir = v3Nrm(
+        v3AddScaled(
+          v3AddScaled(
+            v3Mul(rumpFrame.ax, -1.0),
+            rumpFrame.up,
+            0.38 * dorsal + 0.12 + motion.bounceDrag * 0.15
+          ),
+          rumpFrame.side,
+          lateral * 0.42 + flutter
+        ),
+        v3Mul(rumpFrame.ax, -1)
+      );
+      const lenTab = 8.4 + (1 - Math.abs(lateral)) * 1.4;
+      const pts: Vec3[] = [
+        rootPt,
+        v3AddScaled(rootPt, outDir, lenTab * 0.48),
+        v3AddScaled(v3AddScaled(rootPt, outDir, lenTab), rumpFrame.up, -0.9),
+      ];
+      eng.addSkinRibbon(
+        pts,
+        [1.95, 1.85, 1.55],
+        0.55,
+        rumpFrame.side,
+        0,
+        0,
+        matAccessory,
+        PID_BODY
+      );
+    }
+  }
+
   // ==================== 2. Four Upright Athletic Canine Limbs (Flush Skin-Texture Armor + Dynamic Paw Flex) ====================
   for (const [pid, fl] of [
     [PID_LEGFL, anat.frontL],
@@ -1042,11 +1107,11 @@ function buildMalikethMesh(
     const tipLagX = Math.sin(motion.wagRad - 3.6) * 2.8 + motion.turnDrag * 3.5;
     const tipLagY = Math.cos(motion.wagRad * 2.0 - 3.2) * 1.6 + motion.bounceDrag * 2.2;
 
-    // Iconic splayed 3-petal spiky tail brush
+    // Restored lush splayed 3-petal fluffy white tail plume (matching reference art!)
     const wispDefs = [
-      { len: 19.6, w: 5.1, spreadX: 0.02, spreadY: 0.24, curlX: 1.6, curlY: 3.4 },
-      { len: 16.6, w: 4.5, spreadX: 0.42, spreadY: -0.06, curlX: 5.4, curlY: -1.4 },
-      { len: 16.0, w: 4.3, spreadX: -0.38, spreadY: -0.22, curlX: -5.0, curlY: -3.2 },
+      { len: 20.2, w: 5.3, spreadX: 0.02, spreadY: 0.24, curlX: 1.6, curlY: 3.4 },
+      { len: 17.2, w: 4.7, spreadX: 0.42, spreadY: -0.06, curlX: 5.4, curlY: -1.4 },
+      { len: 16.6, w: 4.5, spreadX: -0.38, spreadY: -0.22, curlX: -5.0, curlY: -3.2 },
     ];
     for (const wd of wispDefs) {
       const dir0 = v3Nrm(v3AddScaled(v3AddScaled(endDir, tf.x, wd.spreadX), tf.y, wd.spreadY));
@@ -1131,7 +1196,107 @@ function buildMalikethMesh(
       { n: 16 }
     );
 
-    // Prominent Glossy Dark Canine Nose
+    // ==================== 4b. Sculpted 3D Pointed Charcoal-Gold Armored Wolf Ears (Reference Art!) ====================
+    const matEarArmor: MatDef = {
+      base: hexToRgb01(pal.armor),
+      shade: hexToRgb01(pal.armorShade),
+      litMode: 1,
+      matGroup: 2,
+    };
+    for (const sgn of [1, -1] as const) {
+      const earPose = sgn > 0 ? pose.earL : pose.earR;
+      const earPid = sgn > 0 ? PID_EARL : PID_EARR;
+      const ePitch = clamp((earPose?.pitch || 0) * 0.75 + motion.speedDrag * 0.18, -0.45, 0.85);
+      const eSplay = clamp((earPose?.splay || 0) * 0.72, -0.3, 0.7);
+
+      const baseL: Vec3 = [sgn * 10.4, 10.2, 2.8];
+      let relTip: Vec3 = [sgn * 12.6, 11.4, -4.4];
+      // Pitch tilts ear backward/forward around head X; splay flares outward around head Z
+      relTip = v3RotAxis(relTip, [1, 0, 0], ePitch);
+      relTip = v3RotAxis(relTip, [0, 0, 1], -sgn * eSplay);
+      const tipL = v3Add(baseL, relTip);
+
+      const eAxis = v3Nrm(relTip, [sgn * 0.6, 0.7, -0.3]);
+      // Front face of the leaf ear faces forward-outward (+Z, +sgn*X)
+      const fwdHint: Vec3 = v3Nrm([sgn * 0.28, 0.14, 0.95], [0, 0, 1]);
+      let frontDir = v3Nrm(v3AddScaled(fwdHint, eAxis, -v3Dot(fwdHint, eAxis)), [0, 0, 1]);
+      const sideDir = v3Nrm(v3Cross(eAxis, frontDir), [1, 0, 0]);
+      frontDir = v3Nrm(v3Cross(sideDir, eAxis), frontDir);
+
+      const vSteps = 7;
+      const uSteps = 8;
+      const wMax = 5.6;
+      const thMax = 2.15;
+      eng.record(matEarArmor, earPid, () => {
+        const gridP: Vec3[][] = [];
+        const gridN: Vec3[][] = [];
+        const gridUV: Vec4[][] = [];
+        for (let vi = 0; vi <= vSteps; vi++) {
+          const v = vi / vSteps; // 0 = base, 1 = sharp ear tip
+          // Leaf-shaped pointed wolf ear width profile
+          const width = wMax * Math.sin(Math.pow(v, 0.68) * PI * 0.94 + 0.18) * (1 - 0.88 * Math.pow(v, 1.85));
+          const thick = thMax * (1 - 0.82 * v);
+          const archBack = -1.6 * Math.sin(v * PI);
+          const cL = v3AddScaled(v3Lerp(baseL, tipL, v), frontDir, archBack);
+
+          const rowP: Vec3[] = [];
+          const rowN: Vec3[] = [];
+          const rowUV: Vec4[] = [];
+          for (let ui = 0; ui < uSteps; ui++) {
+            const ang = (TAU * ui) / uSteps;
+            const ca = Math.cos(ang); // edge (-1..+1)
+            const sa = Math.sin(ang); // front (+1) vs back (-1)
+            const hollow = sa > 0 ? 0.55 : 1.0;
+            const lp = v3AddScaled(v3AddScaled(cL, sideDir, ca * width), frontDir, sa * thick * hollow);
+            const wp = headToW(lp);
+            const nLocal = v3Nrm(
+              v3AddScaled(v3Mul(sideDir, ca / Math.max(0.4, width)), frontDir, sa / Math.max(0.4, thick))
+            );
+            const wn = v3Nrm(
+              v3AddScaled(v3AddScaled(v3Mul(anat.hx, nLocal[0]), anat.hy, nLocal[1]), anat.hz, nLocal[2])
+            );
+            rowP.push(wp);
+            rowN.push(wn);
+            rowUV.push([6, v, ca, sa]);
+          }
+          gridP.push(rowP);
+          gridN.push(rowN);
+          gridUV.push(rowUV);
+        }
+        for (let vi = 0; vi < vSteps; vi++) {
+          for (let ui = 0; ui < uSteps; ui++) {
+            const u2 = (ui + 1) % uSteps;
+            eng.pushQuad(
+              gridP[vi][ui],
+              gridP[vi][u2],
+              gridP[vi + 1][u2],
+              gridP[vi + 1][ui],
+              gridN[vi][ui],
+              gridN[vi][u2],
+              gridN[vi + 1][u2],
+              gridN[vi + 1][ui],
+              gridUV[vi][ui],
+              gridUV[vi][u2],
+              gridUV[vi + 1][u2],
+              gridUV[vi + 1][ui]
+            );
+          }
+        }
+        const tipW = headToW(tipL);
+        const tipN = v3Nrm(
+          v3AddScaled(v3AddScaled(v3Mul(anat.hx, eAxis[0]), anat.hy, eAxis[1]), anat.hz, eAxis[2])
+        );
+        const topRow = gridP[vSteps];
+        const topN = gridN[vSteps];
+        const topUV = gridUV[vSteps];
+        for (let ui = 0; ui < uSteps; ui++) {
+          const u2 = (ui + 1) % uSteps;
+          eng.pushTri(tipW, topRow[ui], topRow[u2], tipN, topN[ui], topN[u2], [6, 1, 0, 0], topUV[ui], topUV[u2]);
+        }
+      });
+    }
+
+    // Prominent Glossy Dark Canine Nose (with soft pink upper tip touch like the reference art)
     const nPos = sdf.snout.nosePos;
     const nR = sdf.snout.noseRadius;
     eng.addEllipsoid(headToW, nPos, [nR * 1.14, nR * 0.80, nR * 0.88], matInk, PID_HEAD, { n: 14 });
@@ -1274,8 +1439,8 @@ function buildMalikethMesh(
         scB = maneSc * 0.94;
       }
 
-      const Ltot = pl.length * 1.02 * scB;
-      const wBase = pl.radii[0] * 0.76 * scB;
+      const Ltot = pl.length * 1.08 * scB;
+      const wBase = pl.radii[0] * 0.82 * scB;
       const uList = [0.0, 0.24, 0.48, 0.72, 0.89, 1.0];
       const wMult = [0.92, 0.86, 0.68, 0.42, 0.18, 0.03];
       const pts: Vec3[] = [];
@@ -1537,11 +1702,11 @@ export function drawWebGLMalikethAnimal(
     happy: isHappy,
     outline: opts.outline !== false,
     rim: opts.rim !== false,
-    inkWidth: 1.25,
-    stickerWidth: 2.35,
-    inkColor: '#1B1720',
+    inkWidth: 1.95,
+    stickerWidth: 0,
+    inkColor: '#1C1A20',
     stickerColor: pal.sticker,
-    auraMode: 'destined-death',
+    auraMode: 'black-ink',
     ember: motion.ember,
     timeSec: motion.timeSec,
   });

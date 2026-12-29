@@ -5,9 +5,10 @@ import {
   getCoatMeta,
   MALIKETH_SPECIES_ID,
   renderCoatAvatar,
+  type SpeciesCategory,
 } from '../engine/catRuntime';
-import type { AnimalPackParseReport } from '../engine/animalPack';
-import { getAiPetCreatorPrompt } from '../engine/aiPetPrompt';
+import { ANIMAL_PACK_SCHEMA_INFO, type AnimalPackParseReport } from '../engine/animalPack';
+import { getAiPetCreatorPrompt, type AiPetPromptMode } from '../engine/aiPetPrompt';
 import {
   getLocale,
   getLocalizedSpeciesLabel,
@@ -16,18 +17,30 @@ import {
   t,
 } from '../i18n';
 
+export interface PetsImportResult {
+  ok: boolean;
+  message: string;
+  report?: AnimalPackParseReport;
+}
+
 export interface PetsViewCallbacks {
   onSelectSpecies: (species: SpeciesId) => void;
   onGoPlay: () => void;
-  onImportZipFile: (file: File) => Promise<{
-    ok: boolean;
-    message: string;
-    report?: AnimalPackParseReport;
-  }>;
+  onImportFiles: (files: File[] | FileList) => Promise<PetsImportResult>;
+  onImportJsonText: (rawText: string) => Promise<PetsImportResult>;
   onExportAnimalZip: (id: string) => void;
   onDownloadTemplateZip: () => void;
   onRemoveAnimal: (id: string) => Promise<void>;
 }
+
+const BUILTIN_FILTER_ORDER: Array<'all' | Exclude<SpeciesCategory, 'custom'>> = [
+  'all',
+  'cats',
+  'dogs',
+  'small',
+  'wild',
+  'spiders',
+];
 
 function escapeHtml(s: string): string {
   return s
@@ -42,13 +55,39 @@ function formatKb(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
+async function copyTextSafe(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class PetsView {
   private root: HTMLElement;
   private lastConfig: PetConfig | null = null;
-  private statusMessage: { ok: boolean; text: string } | null = null;
+  private statusMessage: { ok: boolean; text: string; warnings?: string[] } | null = null;
+  private pasteOpen = false;
+  private pasteDraft = '';
+  private aiMode: AiPetPromptMode = 'rig3d-json';
   private promptExpanded = false;
   private copySuccess = false;
+  private copySchemaSuccess = false;
   private copyTimer = 0;
+  private copySchemaTimer = 0;
+  private builtinCategory: 'all' | Exclude<SpeciesCategory, 'custom'> = 'all';
   private built = false;
 
   constructor(private callbacks: PetsViewCallbacks) {
@@ -67,8 +106,8 @@ export class PetsView {
     });
   }
 
-  setImportStatus(ok: boolean, text: string): void {
-    this.statusMessage = { ok, text };
+  setImportStatus(ok: boolean, text: string, warnings?: string[]): void {
+    this.statusMessage = { ok, text, warnings };
     if (this.built && this.lastConfig) {
       this.renderDom(this.lastConfig);
     }
@@ -79,42 +118,44 @@ export class PetsView {
     const s = t(locale);
     const p = s.pets;
 
-    return BUILTIN_PET_ORDER.map((id, index) => {
-      const meta = getCoatMeta(id);
-      const isActive = cfg.species === id;
-      const isMaliketh = id === MALIKETH_SPECIES_ID;
-      const malikethLoaded = isMaliketh ? animalRegistry.get(MALIKETH_SPECIES_ID) : null;
-      const shortName = getLocalizedSpeciesShortName(id, meta.shortName, locale);
-      const fullLabel = getLocalizedSpeciesLabel(id, meta.label, locale);
-      const badge = isMaliketh ? s.maliketh.badge : p.builtinBadge;
-      const subText = isMaliketh ? s.maliketh.subText : p.builtinSubText(index);
+    return BUILTIN_PET_ORDER.map((id, index) => ({ id, index, meta: getCoatMeta(id) }))
+      .filter(({ meta }) => this.builtinCategory === 'all' || meta.category === this.builtinCategory)
+      .map(({ id, index, meta }) => {
+        const isActive = cfg.species === id;
+        const isMaliketh = id === MALIKETH_SPECIES_ID;
+        const malikethLoaded = isMaliketh ? animalRegistry.get(MALIKETH_SPECIES_ID) : null;
+        const shortName = getLocalizedSpeciesShortName(id, meta.shortName, locale);
+        const fullLabel = getLocalizedSpeciesLabel(id, meta.label, locale);
+        const badge = isMaliketh ? s.maliketh.badge : p.builtinBadge;
+        const subText = isMaliketh ? s.maliketh.subText : p.builtinSubText(index);
 
-      return `
-        <div class="pet-card ${isActive ? 'active' : ''} ${isMaliketh ? 'featured' : ''}" data-pet-card="${escapeHtml(id)}" style="--card-index: ${index}">
-          <div class="pet-card-top">
-            <canvas class="pet-card-avatar" width="112" height="112" data-pet-avatar="${escapeHtml(id)}"></canvas>
-            <div class="pet-card-info">
-              <div class="pack-title-row">
-                <strong>${escapeHtml(shortName)}</strong>
-                <span class="pack-badge ${isMaliketh ? 'featured' : ''}">${escapeHtml(badge)}</span>
+        return `
+          <div class="pet-card ${isActive ? 'active' : ''} ${isMaliketh ? 'featured' : ''}" data-pet-card="${escapeHtml(id)}" style="--card-index: ${index}">
+            <div class="pet-card-top">
+              <canvas class="pet-card-avatar" width="112" height="112" data-pet-avatar="${escapeHtml(id)}"></canvas>
+              <div class="pet-card-info">
+                <div class="pack-title-row">
+                  <strong>${escapeHtml(shortName)}</strong>
+                  <span class="pack-badge ${isMaliketh ? 'featured' : ''}">${escapeHtml(badge)}</span>
+                </div>
+                <div class="pack-desc">${escapeHtml(fullLabel)}</div>
+                <div class="pack-meta">${escapeHtml(subText)}</div>
               </div>
-              <div class="pack-desc">${escapeHtml(fullLabel)}</div>
-              <div class="pack-meta">${escapeHtml(subText)}</div>
+            </div>
+            <div class="pet-card-actions">
+              <button type="button" class="pill-btn ${isActive ? 'active' : ''}" data-pet-use="${escapeHtml(id)}" data-pet-active="${isActive ? '1' : '0'}">
+                ${isActive ? escapeHtml(p.activeGoPlay) : escapeHtml(p.switchPet)}
+              </button>
+              ${
+                isMaliketh && malikethLoaded
+                  ? `<button type="button" class="pill-btn" data-pet-export="${escapeHtml(id)}">${escapeHtml(p.export3dZip)}</button>`
+                  : ''
+              }
             </div>
           </div>
-          <div class="pet-card-actions">
-            <button type="button" class="pill-btn ${isActive ? 'active' : ''}" data-pet-use="${escapeHtml(id)}" data-pet-active="${isActive ? '1' : '0'}">
-              ${isActive ? escapeHtml(p.activeGoPlay) : escapeHtml(p.switchPet)}
-            </button>
-            ${
-              isMaliketh && malikethLoaded
-                ? `<button type="button" class="pill-btn" data-pet-export="${escapeHtml(id)}">${escapeHtml(p.export3dZip)}</button>`
-                : ''
-            }
-          </div>
-        </div>
-      `;
-    }).join('');
+        `;
+      })
+      .join('');
   }
 
   private renderImportedHtml(cfg: PetConfig): string {
@@ -132,8 +173,16 @@ export class PetsView {
         const m = loaded.pack.manifest;
         const r = loaded.pack.report;
         const isActive = cfg.species === loaded.pack.id;
-        const badgeText = r.mode === 'manifest' ? p.badgeRigZip : p.badgeAutoMesh;
+        const badgeText =
+          m.kind === 'coat'
+            ? p.badgeCoatZip
+            : r.mode === 'manifest'
+              ? p.badgeRigZip
+              : p.badgeAutoMesh;
         const stats = [
+          m.author ? `@${m.author}` : null,
+          m.packVersion ? `v${m.packVersion}` : null,
+          m.license || null,
           m.kind === 'rig3d' ? p.statParts(r.partCount) : p.statCoat,
           m.kind === 'rig3d' && r.triangleCount > 0 ? p.statTriangles(r.triangleCount) : null,
           r.meshFileCount > 0 ? p.statMeshes(r.meshFileCount) : null,
@@ -143,6 +192,18 @@ export class PetsView {
           .filter(Boolean)
           .join(' · ');
 
+        const tagsHtml =
+          m.tags && m.tags.length > 0
+            ? `<div class="pack-tags">${m.tags
+                .map((tag) => `<span class="pack-tag">#${escapeHtml(tag)}</span>`)
+                .join('')}</div>`
+            : '';
+
+        const warnBadge =
+          r.warnings.length > 0
+            ? `<span class="pack-badge warn" title="${escapeHtml(r.warnings.join('\n'))}">${escapeHtml(p.warningsBadge(r.warnings.length))}</span>`
+            : '';
+
         return `
           <div class="pack-item ${isActive ? 'active' : ''}" data-pack-id="${escapeHtml(loaded.pack.id)}">
             <canvas class="pack-avatar" width="96" height="96" data-pet-avatar="${escapeHtml(loaded.pack.id)}"></canvas>
@@ -150,9 +211,11 @@ export class PetsView {
               <div class="pack-title-row">
                 <strong>${escapeHtml(m.name)}</strong>
                 <span class="pack-badge">${escapeHtml(badgeText)}</span>
+                ${warnBadge}
               </div>
               <div class="pack-desc">${escapeHtml(m.description || `ID: ${loaded.pack.id}`)}</div>
               <div class="pack-meta">${escapeHtml(stats)}</div>
+              ${tagsHtml}
             </div>
             <div class="pack-actions">
               <button type="button" class="pill-btn ${isActive ? 'active' : ''}" data-pet-use="${escapeHtml(loaded.pack.id)}" data-pet-active="${isActive ? '1' : '0'}">
@@ -170,17 +233,42 @@ export class PetsView {
   private renderDom(cfg: PetConfig): void {
     this.lastConfig = cfg;
     const locale = getLocale();
-    const p = t(locale).pets;
-    const aiPrompt = getAiPetCreatorPrompt(locale);
+    const s = t(locale);
+    const p = s.pets;
+    const aiPrompt = getAiPetCreatorPrompt(locale, this.aiMode);
+    const aiSteps = p.aiModeSteps[this.aiMode];
     const importedCount = animalRegistry
       .listLoaded()
       .filter((l) => l.pack.source === 'imported').length;
+
+    const filterButtonsHtml = BUILTIN_FILTER_ORDER.map((cat) => {
+      const label = cat === 'all' ? p.categoryAll : s.header.petCategories[cat];
+      const active = this.builtinCategory === cat ? 'active' : '';
+      return `<button type="button" class="pill-btn ${active}" data-builtin-cat="${cat}">${escapeHtml(label)}</button>`;
+    }).join('');
+
+    const statusHtml = this.statusMessage
+      ? `<div class="pack-status ${this.statusMessage.ok ? 'ok' : 'err'}">
+          <div>${escapeHtml(this.statusMessage.text)}</div>
+          ${
+            this.statusMessage.warnings && this.statusMessage.warnings.length > 0
+              ? `<ul class="pack-warnings">${this.statusMessage.warnings
+                  .slice(0, 4)
+                  .map((w) => `<li>${escapeHtml(w)}</li>`)
+                  .join('')}</ul>`
+              : ''
+          }
+        </div>`
+      : '';
 
     this.root.innerHTML = `
       <header class="view-intro">
         <span class="view-eyebrow">${escapeHtml(p.eyebrow)}</span>
         <h2 class="view-heading">${escapeHtml(p.title)}</h2>
         <p class="view-subtitle">${escapeHtml(p.subtitle)}</p>
+        <div class="eco-spec-bar">
+          ${p.ecoPills.map((pill) => `<span class="eco-pill">${escapeHtml(pill)}</span>`).join('')}
+        </div>
       </header>
 
       <section class="desk-card stagger-card" style="--stagger: 0" id="pets-import-card">
@@ -191,8 +279,9 @@ export class PetsView {
           </div>
           <div class="desk-actions">
             <button type="button" class="pill-btn" id="pets-btn-template">${escapeHtml(p.downloadTemplate)}</button>
+            <button type="button" class="pill-btn ${this.pasteOpen ? 'active' : ''}" id="pets-btn-paste-toggle">${escapeHtml(this.pasteOpen ? p.pasteJsonClose : p.pasteJsonOpen)}</button>
             <button type="button" class="primary-pill amber" id="pets-btn-import">${escapeHtml(p.chooseZip)}</button>
-            <input type="file" id="pets-inp-zip" accept=".zip,application/zip,application/x-zip-compressed" style="display:none" />
+            <input type="file" id="pets-inp-zip" accept=".zip,.json,.glb,.obj,.mtl,.wav,.mp3,.ogg,.m4a,application/zip,application/json" multiple style="display:none" />
           </div>
         </div>
 
@@ -202,21 +291,37 @@ export class PetsView {
         </div>
 
         ${
-          this.statusMessage
-            ? `<div class="pack-status ${this.statusMessage.ok ? 'ok' : 'err'}">${escapeHtml(this.statusMessage.text)}</div>`
+          this.pasteOpen
+            ? `<div class="json-paste-panel prompt-reveal">
+                <div class="json-paste-head">
+                  <strong>${escapeHtml(p.pasteJsonTitle)}</strong>
+                  <span>${escapeHtml(p.pasteJsonHint)}</span>
+                </div>
+                <textarea id="pets-json-textarea" class="json-paste-area" rows="8" spellcheck="false" placeholder="${escapeHtml(p.pasteJsonPlaceholder)}">${escapeHtml(this.pasteDraft)}</textarea>
+                <div class="json-paste-footer">
+                  <button type="button" class="pill-btn" id="pets-btn-json-clear">${escapeHtml(p.pasteJsonClear)}</button>
+                  <button type="button" class="primary-pill amber" id="pets-btn-json-submit">${escapeHtml(p.pasteJsonSubmit)}</button>
+                </div>
+              </div>`
             : ''
         }
+
+        ${statusHtml}
 
         <div class="pack-list">
           ${this.renderImportedHtml(cfg)}
         </div>
 
-        <div class="api-hint">
-          <strong>${escapeHtml(p.apiHintLabel)}</strong>
-          <code>await window.CursorXII.importAnimalZip(zipFile)</code> ·
-          <code>window.CursorXII.parseAnimalZip(uint8Array)</code> ·
-          <code>window.CursorXII.getAiPrompt()</code> ·
-          <code>window.CursorXII.listAnimals()</code>
+        <div class="api-hint api-hint-row">
+          <div class="api-hint-code">
+            <strong>${escapeHtml(p.apiHintLabel)}</strong>
+            <code>CursorXII.importAnimalJson(text)</code> ·
+            <code>CursorXII.importAnimalFiles(files)</code> ·
+            <code>CursorXII.importAnimalZip(zip)</code> ·
+            <code>CursorXII.getSchemaInfo()</code> ·
+            <code>CursorXII.getAiPrompt(locale, mode)</code>
+          </div>
+          <button type="button" class="pill-btn ${this.copySchemaSuccess ? 'active' : ''}" id="pets-btn-copy-schema">${escapeHtml(this.copySchemaSuccess ? p.copiedSchemaBtn : p.copySchemaBtn)}</button>
         </div>
       </section>
 
@@ -232,13 +337,19 @@ export class PetsView {
           </div>
         </div>
 
+        <div class="ai-mode-tabs" role="tablist">
+          <button type="button" role="tab" aria-selected="${this.aiMode === 'rig3d-json'}" class="pill-btn ai-mode-tab ${this.aiMode === 'rig3d-json' ? 'active' : ''}" data-ai-mode="rig3d-json">${escapeHtml(p.aiModeRig3d)}</button>
+          <button type="button" role="tab" aria-selected="${this.aiMode === 'blender-mesh'}" class="pill-btn ai-mode-tab ${this.aiMode === 'blender-mesh' ? 'active' : ''}" data-ai-mode="blender-mesh">${escapeHtml(p.aiModeBlender)}</button>
+          <button type="button" role="tab" aria-selected="${this.aiMode === 'coat-quick'}" class="pill-btn ai-mode-tab ${this.aiMode === 'coat-quick' ? 'active' : ''}" data-ai-mode="coat-quick">${escapeHtml(p.aiModeCoat)}</button>
+        </div>
+
         ${
           this.promptExpanded
             ? `<pre class="ai-prompt-pre prompt-reveal">${escapeHtml(aiPrompt)}</pre>`
             : `<div class="ai-prompt-steps">
-                <span><strong>1.</strong> ${p.aiStep1}</span>
-                <span><strong>2.</strong> ${p.aiStep2}</span>
-                <span><strong>3.</strong> ${p.aiStep3}</span>
+                <span><strong>1.</strong> ${aiSteps[0]}</span>
+                <span><strong>2.</strong> ${aiSteps[1]}</span>
+                <span><strong>3.</strong> ${aiSteps[2]}</span>
               </div>`
         }
       </section>
@@ -250,6 +361,10 @@ export class PetsView {
             <p class="desk-sub">${escapeHtml(p.builtinSub)}</p>
           </div>
           <button type="button" class="primary-pill" id="pets-btn-go-play">${escapeHtml(p.backToPlay)}</button>
+        </div>
+
+        <div class="pet-filter-row" role="tablist">
+          ${filterButtonsHtml}
         </div>
 
         <div class="builtin-pets-grid">
@@ -275,26 +390,24 @@ export class PetsView {
     });
   }
 
-  private async handleZipFile(file: File): Promise<void> {
-    const res = await this.callbacks.onImportZipFile(file);
-    this.setImportStatus(res.ok, res.message);
+  private async handleFiles(files: File[] | FileList): Promise<void> {
+    const res = await this.callbacks.onImportFiles(files);
+    this.setImportStatus(res.ok, res.message, res.report?.warnings);
+  }
+
+  private async handleJsonSubmit(): Promise<void> {
+    const res = await this.callbacks.onImportJsonText(this.pasteDraft);
+    if (res.ok) {
+      this.pasteDraft = '';
+      this.pasteOpen = false;
+    }
+    this.setImportStatus(res.ok, res.message, res.report?.warnings);
   }
 
   private async copyAiPrompt(): Promise<void> {
-    const promptText = getAiPetCreatorPrompt(getLocale());
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(promptText);
-      } else {
-        const ta = document.createElement('textarea');
-        ta.value = promptText;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        ta.remove();
-      }
+    const promptText = getAiPetCreatorPrompt(getLocale(), this.aiMode);
+    const ok = await copyTextSafe(promptText);
+    if (ok) {
       this.copySuccess = true;
       window.clearTimeout(this.copyTimer);
       if (this.lastConfig) this.renderDom(this.lastConfig);
@@ -302,19 +415,57 @@ export class PetsView {
         this.copySuccess = false;
         if (this.built && this.lastConfig) this.renderDom(this.lastConfig);
       }, 2400);
-    } catch {
+    } else {
       this.promptExpanded = true;
       if (this.lastConfig) this.renderDom(this.lastConfig);
+    }
+  }
+
+  private async copyOpenSchema(): Promise<void> {
+    const ok = await copyTextSafe(`${JSON.stringify(ANIMAL_PACK_SCHEMA_INFO, null, 2)}\n`);
+    if (ok) {
+      this.copySchemaSuccess = true;
+      window.clearTimeout(this.copySchemaTimer);
+      if (this.lastConfig) this.renderDom(this.lastConfig);
+      this.copySchemaTimer = window.setTimeout(() => {
+        this.copySchemaSuccess = false;
+        if (this.built && this.lastConfig) this.renderDom(this.lastConfig);
+      }, 2400);
     }
   }
 
   private bindEvents(): void {
     const inp = this.root.querySelector<HTMLInputElement>('#pets-inp-zip');
     const dropzone = this.root.querySelector<HTMLElement>('#pets-dropzone');
+    const jsonArea = this.root.querySelector<HTMLTextAreaElement>('#pets-json-textarea');
 
     this.root.querySelector('#pets-btn-import')?.addEventListener('click', () => inp?.click());
     this.root.querySelector('#pets-btn-template')?.addEventListener('click', () => {
       this.callbacks.onDownloadTemplateZip();
+    });
+    this.root.querySelector('#pets-btn-paste-toggle')?.addEventListener('click', () => {
+      this.pasteOpen = !this.pasteOpen;
+      if (this.lastConfig) this.renderDom(this.lastConfig);
+      if (this.pasteOpen) {
+        this.root.querySelector<HTMLTextAreaElement>('#pets-json-textarea')?.focus();
+      }
+    });
+    jsonArea?.addEventListener('input', () => {
+      this.pasteDraft = jsonArea.value;
+    });
+    this.root.querySelector('#pets-btn-json-clear')?.addEventListener('click', () => {
+      this.pasteDraft = '';
+      if (jsonArea) {
+        jsonArea.value = '';
+        jsonArea.focus();
+      }
+    });
+    this.root.querySelector('#pets-btn-json-submit')?.addEventListener('click', () => {
+      if (jsonArea) this.pasteDraft = jsonArea.value;
+      void this.handleJsonSubmit();
+    });
+    this.root.querySelector('#pets-btn-copy-schema')?.addEventListener('click', () => {
+      void this.copyOpenSchema();
     });
     this.root.querySelector('#pets-btn-go-play')?.addEventListener('click', () => {
       this.callbacks.onGoPlay();
@@ -327,9 +478,31 @@ export class PetsView {
       if (this.lastConfig) this.renderDom(this.lastConfig);
     });
 
+    this.root.querySelectorAll<HTMLButtonElement>('[data-ai-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.aiMode as AiPetPromptMode;
+        if (mode && mode !== this.aiMode) {
+          this.aiMode = mode;
+          this.copySuccess = false;
+          if (this.lastConfig) this.renderDom(this.lastConfig);
+        }
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-builtin-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const cat = btn.dataset.builtinCat as 'all' | Exclude<SpeciesCategory, 'custom'>;
+        if (cat && cat !== this.builtinCategory) {
+          this.builtinCategory = cat;
+          if (this.lastConfig) this.renderDom(this.lastConfig);
+        }
+      });
+    });
+
     inp?.addEventListener('change', () => {
-      const f = inp.files?.[0];
-      if (f) void this.handleZipFile(f);
+      if (inp.files && inp.files.length > 0) {
+        void this.handleFiles(Array.from(inp.files));
+      }
       inp.value = '';
     });
 
@@ -352,8 +525,9 @@ export class PetsView {
         e.preventDefault();
         e.stopPropagation();
         dropzone.classList.remove('over');
-        const f = e.dataTransfer?.files?.[0];
-        if (f) void this.handleZipFile(f);
+        if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+          void this.handleFiles(Array.from(e.dataTransfer.files));
+        }
       });
     }
 
@@ -393,7 +567,35 @@ export class PetsView {
     });
   }
 
+  private updateActiveStatesInPlace(cfg: PetConfig): void {
+    const p = t().pets;
+    this.root.querySelectorAll<HTMLElement>('[data-pet-card]').forEach((card) => {
+      const id = card.dataset.petCard;
+      const isActive = cfg.species === id;
+      card.classList.toggle('active', isActive);
+    });
+    this.root.querySelectorAll<HTMLElement>('[data-pack-id]').forEach((item) => {
+      const id = item.dataset.packId;
+      const isActive = cfg.species === id;
+      item.classList.toggle('active', isActive);
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-pet-use]').forEach((btn) => {
+      const id = btn.dataset.petUse;
+      const isActive = cfg.species === id;
+      const isCustom = Boolean(btn.closest('[data-pack-id]'));
+      btn.classList.toggle('active', isActive);
+      btn.dataset.petActive = isActive ? '1' : '0';
+      btn.textContent = isActive ? p.activeGoPlay : isCustom ? p.switchShort : p.switchPet;
+    });
+  }
+
   sync(cfg: PetConfig): void {
+    const prev = this.lastConfig;
+    this.lastConfig = cfg;
+    if (this.built && prev) {
+      this.updateActiveStatesInPlace(cfg);
+      return;
+    }
     this.renderDom(cfg);
   }
 }
