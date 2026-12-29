@@ -11,11 +11,15 @@ import {
   DEEP_SLEEP_THRESHOLD_SEC,
   ENTRANCE_GREET_SEC,
   ENTRANCE_RUN_SEC,
+  IDLE_PLAY_STILL_SEC,
   IdlePlayController,
+  LivingMotionLayer,
+  POST_PLAY_SLEEP_DELAY_SEC,
   PettingVariantController,
   PoseTransitionSmoother,
   SleepVariantController,
   SwitchEntranceController,
+  applyOrganicPouncePose,
   evalEntranceGreetPose,
   evalPettingVariantPose,
   evalSleepVariantPose,
@@ -23,6 +27,7 @@ import {
   type PettingVariantId,
   type SleepVariantId,
 } from '../engine/petBehaviors';
+import { SpeedFollower } from '../engine/pointerFeedback';
 import { OverlayChoreography } from '../engine/overlayChoreography';
 import { DEFAULT_PET_CONFIG } from '../engine/types';
 import { t } from '../i18n';
@@ -375,13 +380,36 @@ describe('Pet-switch Z-run entrance & affectionate greeting', () => {
   });
 });
 
-describe('Probabilistic idle play before mandatory sleep', () => {
-  it('covers directSleep, selfBellyRoll, ballHugRoll, ballNibble, and ballBatFly — and ALWAYS sleeps right after playing', () => {
+describe('Probabilistic idle play before mandatory sleep (3.5s stillness -> play -> 2.5s rest -> sleep)', () => {
+  it('waits 3.5s stillness before rolling, covers all 4 play variants, rests 2.5s post-play, and ALWAYS sleeps after', () => {
     const baseSit = CatClips.clips.sit.pose(0);
+    expect(IDLE_PLAY_STILL_SEC).toBeCloseTo(3.5, 3);
+    expect(POST_PLAY_SLEEP_DELAY_SEC).toBeCloseTo(2.5, 3);
 
-    // 1. directSleep (r < 0.35)
+    // 1. directSleep (r < 0.35): must NOT decide before 3.5s stillness, then decides right at 3.5s
     const directCtrl = new IdlePlayController(makeSeededRng([0.1]));
-    for (let i = 0; i < 40; i++) {
+    // First 1.0s in 'idle' + 2.3s in 'sit' = 3.3s total stillness (< 3.5s) -> still undecided & suspends sleep
+    for (let i = 0; i < 66; i++) {
+      const r = directCtrl.update({
+        dt: 0.05,
+        state: i < 20 ? 'idle' : 'sit',
+        basePose: baseSit,
+        petX: 500,
+        petY: 420,
+        scale: 1,
+        species: 'black-cat',
+        idleSleepSec: 4,
+        boundsW: 1200,
+        boundsH: 800,
+        enabled: true,
+        interrupted: false,
+      });
+      expect(r.active).toBe(false);
+      expect(directCtrl.hasDecidedForCurrentIdle).toBe(false);
+      expect(r.suspendsSleep).toBe(true);
+    }
+    // Advance past 3.5s total stillness -> rolls directSleep and stops suspending sleep
+    for (let i = 0; i < 8; i++) {
       const r = directCtrl.update({
         dt: 0.05,
         state: 'sit',
@@ -399,6 +427,7 @@ describe('Probabilistic idle play before mandatory sleep', () => {
       expect(r.active).toBe(false);
     }
     expect(directCtrl.hasDecidedForCurrentIdle).toBe(true);
+    expect(directCtrl.isSuspendingSleep).toBe(false);
 
     // 2. All 4 play variants (selfBellyRoll, ballHugRoll, ballNibble, ballBatFly)
     const cases: Array<{ expected: string; rngVals: number[]; expectBall: boolean; expectBat: boolean }> = [
@@ -411,15 +440,20 @@ describe('Probabilistic idle play before mandatory sleep', () => {
     for (const c of cases) {
       const ctrl = new IdlePlayController(makeSeededRng(c.rngVals));
       let startedKind: string | null = null;
+      let startedAtSec = -1;
+      let finishedPlayAtSec = -1;
+      let sleepRequestedAtSec = -1;
       let sawBall = false;
       let sawBatHit = false;
       let batLaunchSpeed = 0;
-      let requestedSleep = false;
+      let sawPostPlayRest = false;
 
-      for (let i = 0; i < 200; i++) {
+      let elapsed = 0;
+      for (let i = 0; i < 280; i++) {
+        elapsed += 0.05;
         const res = ctrl.update({
           dt: 0.05,
-          state: 'sit',
+          state: i < 20 ? 'idle' : 'sit',
           basePose: baseSit,
           petX: 500,
           petY: 420,
@@ -433,8 +467,16 @@ describe('Probabilistic idle play before mandatory sleep', () => {
         });
         if (res.active && res.pose) {
           assertFiniteSkeleton(res.pose);
+          if (startedAtSec < 0) startedAtSec = elapsed;
           startedKind = res.kind;
           expect(res.suspendsSleep).toBe(true);
+        } else if (startedAtSec > 0 && finishedPlayAtSec < 0) {
+          finishedPlayAtSec = elapsed;
+        }
+        if (res.inPostPlayRest) {
+          sawPostPlayRest = true;
+          expect(res.suspendsSleep).toBe(true);
+          expect(res.requestImmediateSleep).toBe(false);
         }
         if (res.ball) sawBall = true;
         if (res.batHitSide) {
@@ -442,19 +484,25 @@ describe('Probabilistic idle play before mandatory sleep', () => {
           batLaunchSpeed = res.ball?.speed ?? 0;
         }
         if (res.requestImmediateSleep) {
-          requestedSleep = true;
+          sleepRequestedAtSec = elapsed;
           break;
         }
       }
 
       expect(startedKind).toBe(c.expected);
+      expect(startedAtSec).toBeGreaterThanOrEqual(IDLE_PLAY_STILL_SEC - 0.06);
+      expect(startedAtSec).toBeLessThanOrEqual(IDLE_PLAY_STILL_SEC + 0.16);
       expect(sawBall).toBe(c.expectBall);
       expect(sawBatHit).toBe(c.expectBat);
       if (c.expectBat) {
         expect(batLaunchSpeed).toBeGreaterThan(500);
       }
-      // Mandatory guarantee: must request immediate sleep after play finishes!
-      expect(requestedSleep).toBe(true);
+      // Mandatory guarantee: rests calmly for ~2.5s after play finishes, THEN ALWAYS sleeps!
+      expect(sawPostPlayRest).toBe(true);
+      expect(sleepRequestedAtSec).toBeGreaterThan(0);
+      const postPlayRestDur = sleepRequestedAtSec - finishedPlayAtSec;
+      expect(postPlayRestDur).toBeGreaterThanOrEqual(POST_PLAY_SLEEP_DELAY_SEC - 0.12);
+      expect(postPlayRestDur).toBeLessThanOrEqual(POST_PLAY_SLEEP_DELAY_SEC + 0.18);
 
       // Must NOT start another play while waiting to sleep
       const after = ctrl.update({
@@ -474,6 +522,271 @@ describe('Probabilistic idle play before mandatory sleep', () => {
       expect(after.active).toBe(false);
       expect(after.requestImmediateSleep).toBe(true);
     }
+  });
+});
+
+describe('Relaxed dizzy (晕晕) detection, improved pounce, zero teleportation & LivingMotionLayer', () => {
+  it('triggers spinFall reliably on natural 3-stroke elliptical shakes AND rapid circular spinning', () => {
+    // 1. Natural 3-stroke diagonal/elliptical human mouse shake (~850 px/s, non-collinear arcs)
+    const shakeDiag = new CatController.Shake();
+    let t = 1000;
+    let detectedDiag = false;
+    const waypoints: Array<[number, number]> = [
+      [400, 300],
+      [510, 335], // stroke 1 (+115px)
+      [395, 290], // stroke 2 (-123px, angled)
+      [520, 355], // stroke 3 (+140px, angled)
+      [405, 305], // reversal to commit stroke 3
+    ];
+    for (let w = 0; w < waypoints.length - 1; w++) {
+      const [x0, y0] = waypoints[w];
+      const [x1, y1] = waypoints[w + 1];
+      for (let s = 1; s <= 6; s++) {
+        t += 22;
+        const u = s / 6;
+        // Slight organic hand curve
+        const curve = Math.sin(Math.PI * u) * 14 * (w % 2 === 0 ? 1 : -1);
+        const x = x0 + (x1 - x0) * u;
+        const y = y0 + (y1 - y0) * u + curve;
+        if (shakeDiag.add(x, y, t) && shakeDiag.read(t).kind === 'hard') {
+          detectedDiag = true;
+        }
+      }
+    }
+    expect(detectedDiag).toBe(true);
+
+    // 2. Rapid circular spinning (~2.4 revolutions in 0.72s) triggers spinFall ('hard')!
+    const shakeSpin = new CatController.Shake();
+    let ts = 2000;
+    let detectedSpin = false;
+    for (let i = 0; i <= 48; i++) {
+      ts += 15;
+      const ang = (i / 19) * Math.PI * 2;
+      const x = 500 + Math.cos(ang) * 75;
+      const y = 360 + Math.sin(ang) * 65;
+      if (shakeSpin.add(x, y, ts) && shakeSpin.read(ts).kind === 'hard') {
+        detectedSpin = true;
+        break;
+      }
+    }
+    expect(detectedSpin).toBe(true);
+
+    // 3. Gentle slow petting strokes still classify as 'soft' (抚摸), NOT 'hard'
+    const shakeSoft = new CatController.Shake();
+    let tg = 5000;
+    let detectedSoft = false;
+    let falseHard = false;
+    const softPts = [400, 455, 398, 458, 396, 452];
+    for (let w = 0; w < softPts.length - 1; w++) {
+      for (let s = 1; s <= 10; s++) {
+        tg += 26;
+        const x = softPts[w] + ((softPts[w + 1] - softPts[w]) * s) / 10;
+        if (shakeSoft.add(x, 300, tg)) {
+          const rd = shakeSoft.read(tg);
+          if (rd.kind === 'soft') detectedSoft = true;
+          if (rd.kind === 'hard') falseHard = true;
+        }
+      }
+    }
+    expect(detectedSoft).toBe(true);
+    expect(falseHard).toBe(false);
+  });
+
+  it('forbids single-frame teleportation on sudden cross-screen pointer jumps in CatController, OverlayChoreography & SpeedFollower', () => {
+    // 1. CatController: 1000px jump must smoothly sprint across without any single-frame teleport
+    const ctrl = CatController.create({ x: 120, y: 360, scale: 1.0, width: 1600, height: 900, now: 0 });
+    let t = 0;
+    ctrl.pointerMove(120, 360, t);
+    let prev = ctrl.update(0.016, t);
+    t += 16;
+    ctrl.pointerMove(1120, 360, t);
+    let maxFrameStep = 0;
+    let cur = prev;
+    for (let i = 0; i < 90; i++) {
+      t += 16;
+      cur = ctrl.update(0.016, t);
+      const step = Math.hypot(cur.x - prev.x, cur.y - prev.y);
+      maxFrameStep = Math.max(maxFrameStep, step);
+      prev = cur;
+    }
+    expect(maxFrameStep).toBeLessThan(35); // Bounded smooth sprint (old towMax teleported 900+ px in 1 frame!)
+    expect(cur.x).toBeGreaterThan(1040);
+
+    // 2. OverlayChoreography: 900px sudden cursor jump must smoothly accelerate & catch up (old 72px clamp teleported!)
+    const choreo = new OverlayChoreography();
+    let now = 20000;
+    let prevO = choreo.paint(null, {
+      screenX: 150,
+      screenY: 400,
+      reset: true,
+      species: 'black-cat',
+      coatKey: 'black',
+      scale: 0.9,
+      distance: 0,
+      drag: false,
+      nowMs: now,
+    });
+    let maxOverlayStep = 0;
+    let lastO = prevO;
+    for (let i = 0; i < 75; i++) {
+      now += 16;
+      lastO = choreo.paint(null, {
+        screenX: 1050,
+        screenY: 400,
+        species: 'black-cat',
+        coatKey: 'black',
+        scale: 0.9,
+        distance: 0,
+        drag: false,
+        nowMs: now,
+      });
+      const step = Math.hypot(lastO.x - prevO.x, lastO.y - prevO.y);
+      maxOverlayStep = Math.max(maxOverlayStep, step);
+      prevO = lastO;
+    }
+    expect(maxOverlayStep).toBeLessThan(38);
+    expect(lastO.x).toBeGreaterThan(950);
+
+    // 3. SpeedFollower: max followSpeed=2.0 and far shake reversals must NEVER teleport 700px in 1 frame
+    const follower = new SpeedFollower();
+    follower.advance(100, 300, 0, 2.0, false, false);
+    const stepMaxSpeed = follower.advance(900, 300, 1 / 60, 2.0, false, false);
+    expect(stepMaxSpeed.x - 100).toBeLessThan(65);
+
+    // Far shake reversals while pet is at x=100 and cursor shakes around x=800 must NOT teleport!
+    const followerFar = new SpeedFollower();
+    followerFar.advance(100, 300, 0, 1.0, false, true);
+    let tf = 0;
+    let prevFx = 100;
+    let maxFarShakeStep = 0;
+    for (const tx of [800, 740, 810, 730, 820]) {
+      tf += 1 / 60;
+      const out = followerFar.advance(tx, 300, tf, 1.0, false, true);
+      maxFarShakeStep = Math.max(maxFarShakeStep, Math.abs(out.x - prevFx));
+      prevFx = out.x;
+    }
+    expect(maxFarShakeStep).toBeLessThan(80);
+  });
+
+  it('triggers crisp playful pounces from calm rest and bails out smoothly into sprint when user keeps cruising', () => {
+    // 1. Calm rest -> playful 160px flick & stop -> crouch anticipation -> parabolic forward pounce!
+    const f1 = new SpeedFollower();
+    let t1 = 0;
+    for (let i = 0; i < 15; i++) {
+      f1.advance(300, 300, t1, 1.0, false, true);
+      t1 += 1 / 60;
+    }
+    // Crisp dart 160px to the right over 3 frames (~3200 px/s), then stop!
+    let peakCharge = 0;
+    let peakPounce = 0;
+    let lastX = 300;
+    for (let i = 1; i <= 45; i++) {
+      t1 += 1 / 60;
+      const tx = i <= 3 ? 300 + (160 * i) / 3 : 460;
+      const out = f1.advance(tx, 300, t1, 1.0, false, true);
+      peakCharge = Math.max(peakCharge, out.pounceCharge);
+      peakPounce = Math.max(peakPounce, out.pounceIntensity);
+      lastX = out.x;
+    }
+    expect(peakCharge).toBeGreaterThan(0.5);
+    expect(peakPounce).toBeGreaterThan(0.75);
+    expect(lastX).toBeGreaterThan(455);
+
+    // 2. Continuous fast cruising across the screen should bail out of wait into sprint instead of staying frozen!
+    const f2 = new SpeedFollower();
+    f2.advance(100, 300, 0, 1.0, false, true);
+    let t2 = 0;
+    let x2 = 100;
+    let maxPounceWhileCruising = 0;
+    let finalPos = 100;
+    for (let i = 1; i <= 35; i++) {
+      t2 += 1 / 60;
+      x2 += 28; // Steady continuous 1680 px/s cruise
+      const out = f2.advance(x2, 300, t2, 1.0, false, true);
+      maxPounceWhileCruising = Math.max(maxPounceWhileCruising, out.pounceIntensity);
+      finalPos = out.x;
+    }
+    expect(maxPounceWhileCruising).toBe(0);
+    expect(finalPos).toBeGreaterThan(320);
+  });
+
+  it('runs LivingMotionLayer & applyOrganicPouncePose cleanly across all 25 built-in pets with organic breathing, blinking & turn banking', () => {
+    const baseIdle = CatClips.clips.idle.pose(0);
+    const baseRun = CatClips.clips.run.pose(0.25);
+
+    // Verify finite 3D skeletons across all 25 built-in species
+    for (const sp of getAllSpeciesOrder()) {
+      syncActiveAnimal(sp, DEFAULT_PET_CONFIG.customColors);
+      const layer = new LivingMotionLayer();
+      const live = layer.apply(baseIdle, {
+        dt: 0.016,
+        state: 'idle',
+        petX: 400,
+        petY: 360,
+        pointerX: 520,
+        pointerY: 340,
+        scale: 1,
+        species: sp,
+      });
+      assertFiniteSkeleton(live);
+      const pounced = applyOrganicPouncePose(baseRun, {
+        crouch: 0.4,
+        air: 0.85,
+        phase: 0.45,
+        land: 0.2,
+        dirX: 1,
+        dirY: 0,
+        nowMs: 1200,
+      });
+      assertFiniteSkeleton(pounced);
+    }
+
+    // Verify breathing chest variation, natural aperiodic blinking, and turn banking over time
+    syncActiveAnimal('golden', DEFAULT_PET_CONFIG.customColors);
+    const layer = new LivingMotionLayer();
+    let minChestY = Infinity;
+    let maxChestY = -Infinity;
+    let sawBlink = false;
+    for (let i = 0; i < 240; i++) {
+      const p = layer.apply(baseIdle, {
+        dt: 0.02,
+        state: 'sit',
+        petX: 400,
+        petY: 360,
+        pointerX: 480 + Math.sin(i * 0.1) * 35,
+        pointerY: 350,
+        scale: 1,
+        species: 'golden',
+      });
+      minChestY = Math.min(minChestY, p.chest.y);
+      maxChestY = Math.max(maxChestY, p.chest.y);
+      if (p.eyes.open < 0.35) sawBlink = true;
+    }
+    expect(maxChestY - minChestY).toBeGreaterThan(0.4);
+    expect(sawBlink).toBe(true);
+
+    // Turning while running produces subtle centripetal roll banking with horizon-stabilized head counter-roll
+    const turnLayer = new LivingMotionLayer();
+    let yaw = 0;
+    let bankRoll = 0;
+    for (let i = 0; i < 25; i++) {
+      yaw += 0.12;
+      const runPose = CatClips.clips.run.pose((i * 0.08) % 1);
+      runPose.root.yaw = yaw;
+      const out = turnLayer.apply(runPose, {
+        dt: 0.02,
+        state: 'run',
+        petX: 300 + i * 12,
+        petY: 360 + i * 4,
+        pointerX: 700,
+        pointerY: 420,
+        scale: 1,
+        species: 'black-cat',
+      });
+      bankRoll = out.chest.roll;
+    }
+    expect(Math.abs(bankRoll)).toBeGreaterThan(0.02);
+    expect(turnLayer.currentExertion).toBeGreaterThan(0.35);
   });
 });
 

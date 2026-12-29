@@ -1413,14 +1413,21 @@ export class SwitchEntranceController {
 
 export type IdlePlayKind = 'selfBellyRoll' | 'ballHugRoll' | 'ballNibble' | 'ballBatFly';
 
+/** Total continuous mouse stillness before rolling probabilistic idle play (seconds). */
+export const IDLE_PLAY_STILL_SEC = 3.5;
+/** Calm seated rest cooldown after finishing idle play before lying down to sleep (seconds). */
+export const POST_PLAY_SLEEP_DELAY_SEC = 2.5;
+
 export interface IdlePlayUpdateResult {
   active: boolean;
   kind: IdlePlayKind | null;
   pose: CatPoseData | null;
   tongueOut: number;
-  /** True while play is running so CatController won't prematurely force sleep mid-play. */
+  /** True while waiting for the 3.5s check, actively playing, or resting 2.5s post-play. */
   suspendsSleep: boolean;
-  /** True on the frame play completes naturally -> caller MUST immediately transition to rest/sleep! */
+  /** True during the 2.5s calm post-play recovery window right before lying down to sleep. */
+  inPostPlayRest?: boolean;
+  /** True once the 2.5s post-play rest completes -> caller MUST transition to rest/sleep! */
   requestImmediateSleep: boolean;
   /** Active floating wool ball / Deathroot to render (including fade-out after bat-fly or interrupt). */
   ball: YarnBall | null;
@@ -1548,18 +1555,22 @@ export function evalSelfBellyRollPose(
 }
 
 /**
- * Schedules probabilistic idle play activities when the mouse stays stationary:
+ * Schedules probabilistic idle play activities when the mouse stays stationary for `3.5s`:
  * - Direct sleep (~35%)
  * - Self belly-roll play (~30%)
  * - Side-rolling wool ball (~35%): hug-roll, nibble, or one-paw bat-flying!
  *
- * **Guarantee**: Whenever any play action completes uninterrupted, it ALWAYS
- * signals `requestImmediateSleep = true` so the pet immediately rests and sleeps!
+ * **Guarantee**: Whenever any play action completes uninterrupted, the pet calmly catches
+ * its breath in `sit` for `2.5s` (`POST_PLAY_SLEEP_DELAY_SEC`), then ALWAYS signals
+ * `requestImmediateSleep = true` so it smoothly lies down and goes to sleep!
  */
 export class IdlePlayController {
   private decidedForCurrentIdle = false;
   private mustSleepAfterPlay = false;
-  private sitElapsedSec = 0;
+  private waitingForDecision = false;
+  private stillElapsed = 0;
+  private inPostPlayRest = false;
+  private postPlayRestElapsed = 0;
   private active: {
     kind: IdlePlayKind;
     elapsed: number;
@@ -1580,7 +1591,10 @@ export class IdlePlayController {
   reset(): void {
     this.decidedForCurrentIdle = false;
     this.mustSleepAfterPlay = false;
-    this.sitElapsedSec = 0;
+    this.waitingForDecision = false;
+    this.stillElapsed = 0;
+    this.inPostPlayRest = false;
+    this.postPlayRestElapsed = 0;
     this.active = null;
     this.ball = null;
     this.ballFadeTimer = -1;
@@ -1590,7 +1604,10 @@ export class IdlePlayController {
   onUserInterrupt(): void {
     this.decidedForCurrentIdle = false;
     this.mustSleepAfterPlay = false;
-    this.sitElapsedSec = 0;
+    this.waitingForDecision = false;
+    this.stillElapsed = 0;
+    this.inPostPlayRest = false;
+    this.postPlayRestElapsed = 0;
     if (this.active) {
       this.active = null;
       if (this.ball) {
@@ -1605,8 +1622,20 @@ export class IdlePlayController {
     return this.active !== null;
   }
 
+  get isInPostPlayRest(): boolean {
+    return this.inPostPlayRest;
+  }
+
+  get postPlayRestRemainingSec(): number {
+    return this.inPostPlayRest ? Math.max(0, POST_PLAY_SLEEP_DELAY_SEC - this.postPlayRestElapsed) : 0;
+  }
+
+  get stillElapsedSec(): number {
+    return this.stillElapsed;
+  }
+
   get isSuspendingSleep(): boolean {
-    return this.active !== null;
+    return this.active !== null || this.inPostPlayRest || this.waitingForDecision;
   }
 
   get pendingForcedSleep(): boolean {
@@ -1643,6 +1672,9 @@ export class IdlePlayController {
   ): void {
     // Pick approach side with more room on screen
     const side = petX > boundsW * 0.55 ? -1 : petX < boundsW * 0.45 ? 1 : this.rng() < 0.5 ? 1 : -1;
+    this.waitingForDecision = false;
+    this.inPostPlayRest = false;
+    this.postPlayRestElapsed = 0;
     this.active = {
       kind,
       elapsed: 0,
@@ -1691,7 +1723,6 @@ export class IdlePlayController {
       petY,
       scale,
       species,
-      idleSleepSec,
       boundsW,
       boundsH,
       enabled,
@@ -1722,7 +1753,8 @@ export class IdlePlayController {
     };
 
     if (!enabled || reducedMotion) {
-      if (this.active) this.onUserInterrupt();
+      this.waitingForDecision = false;
+      if (this.active || this.inPostPlayRest) this.onUserInterrupt();
       const lb = tickLingeringBall();
       return {
         active: false,
@@ -1730,6 +1762,7 @@ export class IdlePlayController {
         pose: null,
         tongueOut: 0,
         suspendsSleep: false,
+        inPostPlayRest: false,
         requestImmediateSleep: false,
         ball: lb.ball,
         ballAlpha: lb.alpha,
@@ -1740,6 +1773,9 @@ export class IdlePlayController {
     // Already finished play and now sleeping or lying down -> keep cycle marked complete
     if (state === 'lieDown' || state === 'sleep') {
       this.mustSleepAfterPlay = false;
+      this.inPostPlayRest = false;
+      this.postPlayRestElapsed = 0;
+      this.waitingForDecision = false;
       const lb = tickLingeringBall();
       return {
         active: false,
@@ -1747,6 +1783,7 @@ export class IdlePlayController {
         pose: null,
         tongueOut: 0,
         suspendsSleep: false,
+        inPostPlayRest: false,
         requestImmediateSleep: false,
         ball: lb.ball,
         ballAlpha: lb.alpha,
@@ -1761,9 +1798,12 @@ export class IdlePlayController {
       const u = clamp01(act.elapsed / act.duration);
 
       if (act.elapsed >= act.duration) {
-        // Finished naturally -> MUST transition directly into rest/sleep!
+        // Finished naturally -> enter 2.5s calm post-play rest, THEN ALWAYS sleep!
         this.active = null;
         this.mustSleepAfterPlay = true;
+        this.inPostPlayRest = true;
+        this.postPlayRestElapsed = 0;
+        this.waitingForDecision = false;
         if (this.ball && this.ballFadeTimer < 0) {
           this.ball.endDrag(false);
           this.ballFadeTimer = 0;
@@ -1775,8 +1815,9 @@ export class IdlePlayController {
           kind: null,
           pose: null,
           tongueOut: 0,
-          suspendsSleep: false,
-          requestImmediateSleep: true,
+          suspendsSleep: true,
+          inPostPlayRest: true,
+          requestImmediateSleep: false,
           ball: lb.ball,
           ballAlpha: lb.alpha,
           batHitSide: null,
@@ -1791,6 +1832,7 @@ export class IdlePlayController {
           pose,
           tongueOut,
           suspendsSleep: true,
+          inPostPlayRest: false,
           requestImmediateSleep: false,
           ball: null,
           ballAlpha: 0,
@@ -1820,13 +1862,10 @@ export class IdlePlayController {
       let tongueOut = 0;
 
       if (act.kind === 'ballHugRoll') {
-        // 0..1.05s: ball rolls up to pet; 1.05..1.45s: pounce & hug;
-        // 1.45..3.95s: clutch ball to tummy & roll side-to-side kicking; 3.95..4.8s: release & settle!
         if (act.elapsed < approachDur) {
           const e = 1 - Math.pow(1 - approachU, 2.2);
           const startX = clamp(act.anchorX + act.side * clamp(150 * scale, 110, 220), 28, Math.max(40, boundsW - 28));
           ball.carry(mix(startX, ballRestX, e), ballRestY, safeDt, 0.85, boundsW, boundsH);
-          // Curious head tracking the rolling ball
           pose.head.pitch = 16 * DEG * turnW;
           pose.head.yaw = act.side * 12 * DEG * (1 - approachU);
           pose.eyes.lookX = act.side * 0.4 * (1 - approachU);
@@ -1850,10 +1889,8 @@ export class IdlePlayController {
           pose.head.pitch = 22 * DEG * rolling;
           pose.head.yaw = -act.side * 14 * DEG * rolling;
 
-          // Front paws hugging the wool ball tightly to chest/belly!
           pose.legFL = { x: 8.5, y: mix(0, 12, rolling), z: 22, curl: 0.88 };
           pose.legFR = { x: -8.5, y: mix(0, 12, rolling), z: 22, curl: 0.88 };
-          // Hind paws playfully bunny-kicking the ball!
           pose.legBL = { x: 11, y: 5 + 6 * bunnyKick, z: -4 + 8 * bunnyKick, curl: 0.72 };
           pose.legBR = { x: -11, y: 5 - 6 * bunnyKick, z: -4 - 8 * bunnyKick, curl: 0.72 };
           pose.tail.side = 36 * DEG * Math.sin(holdU * TAU * 5) * rolling;
@@ -1863,13 +1900,11 @@ export class IdlePlayController {
           pose.fx.hearts = win(holdU, 0.18, 0.82, 0.14) * 0.7;
           pose.fx.phase = (holdU * 1.8) % 1;
 
-          // Keep wool ball snuggled right against pet's hugging paws/belly as it rolls!
           const hugX = act.anchorX + act.side * mix(34, 10, rolling) * scale + 6 * sway * scale;
           const hugY = act.anchorY + mix(12, 4, rolling) * scale;
           ball.carry(hugX, hugY, safeDt, 0.72, boundsW, boundsH);
           ball.y = Math.max(0, 5.5 * rolling + 2 * Math.abs(sway));
         } else {
-          // Ball rolls lazily away and fades out softly as pet settles to sleep
           const endU = clamp01((act.elapsed - 3.95) / (act.duration - 3.95));
           if (endU < 0.08 && ball.speed < 30) {
             ball.push(act.side * 160, 45, 0);
@@ -1878,7 +1913,6 @@ export class IdlePlayController {
           ballAlpha = 1 - smooth01(endU);
         }
       } else if (act.kind === 'ballNibble') {
-        // 0..1.05s: ball rolls up; 1.05..3.75s: pins ball with both paws & nibbles/gnaws happily!
         if (act.elapsed < approachDur) {
           const e = 1 - Math.pow(1 - approachU, 2.2);
           const startX = clamp(act.anchorX + act.side * clamp(150 * scale, 110, 220), 28, Math.max(40, boundsW - 28));
@@ -1891,7 +1925,6 @@ export class IdlePlayController {
           const chomp = 0.5 - 0.5 * Math.cos(nibU * TAU * 7.5);
           const tug = Math.sin(nibU * TAU * 3.75) * nibEnv;
 
-          // Crouch chest down & pin the ball between front paws while nibbling!
           pose.pelvis.y = mix(pose.pelvis.y, 20.5, nibEnv);
           pose.chest.y = mix(pose.chest.y, 17.5 - 1.4 * chomp, nibEnv);
           pose.chest.z = mix(pose.chest.z, 14.5, nibEnv);
@@ -1924,7 +1957,6 @@ export class IdlePlayController {
           ballAlpha = 1 - smooth01(endU);
         }
       } else {
-        // 'ballBatFly': ball rolls up -> crouched stare -> ONE crisp paw swipe sends it flying!!
         const strikeStart = 1.05;
         const strikeHit = 1.28;
         const strikeEnd = 1.62;
@@ -1934,7 +1966,6 @@ export class IdlePlayController {
           const e = 1 - Math.pow(1 - approachU, 2.2);
           const startX = clamp(act.anchorX + act.side * clamp(150 * scale, 110, 220), 28, Math.max(40, boundsW - 28));
           ball.carry(mix(startX, ballRestX, e), ballRestY, safeDt, 0.85, boundsW, boundsH);
-          // Stalking alert stare right before swatting!
           const ready = smooth01((act.elapsed - 0.62) / 0.43);
           pose.chest.y -= 5.0 * ready;
           pose.head.y -= 4.5 * ready;
@@ -1952,7 +1983,6 @@ export class IdlePlayController {
           if (!act.batFired && act.elapsed >= strikeHit) {
             act.batFired = true;
             batHitSide = pawSide;
-            // WHACK! Launch the wool ball high and fast across the screen!
             const launchVx = act.side * (880 + 220 * scale);
             const launchVz = -240 + (this.rng() - 0.5) * 260;
             ball.push(launchVx, launchVz, 310);
@@ -1963,7 +1993,6 @@ export class IdlePlayController {
             ball.carry(ballRestX, ballRestY, safeDt, 0.85, boundsW, boundsH);
           }
         } else {
-          // Watch the batted wool ball fly & bounce away, then turn back ready to nap!
           ball.update(safeDt, boundsW, boundsH, false);
           const watchU = clamp01((act.elapsed - strikeEnd) / (act.duration - strikeEnd));
           const watchEnv = 1 - smooth01((watchU - 0.65) / 0.35);
@@ -1981,6 +2010,7 @@ export class IdlePlayController {
         pose,
         tongueOut,
         suspendsSleep: true,
+        inPostPlayRest: false,
         requestImmediateSleep: false,
         ball,
         ballAlpha,
@@ -1988,28 +2018,66 @@ export class IdlePlayController {
       };
     }
 
+    // Post-play calm recovery window (2.5s): catch breath quietly in `sit`, then ALWAYS sleep!
+    if (this.inPostPlayRest) {
+      this.postPlayRestElapsed += safeDt;
+      const lb = tickLingeringBall();
+      if (this.postPlayRestElapsed >= POST_PLAY_SLEEP_DELAY_SEC) {
+        this.inPostPlayRest = false;
+        return {
+          active: false,
+          kind: null,
+          pose: null,
+          tongueOut: 0,
+          suspendsSleep: false,
+          inPostPlayRest: false,
+          requestImmediateSleep: true,
+          ball: lb.ball,
+          ballAlpha: lb.alpha,
+          batHitSide: null,
+        };
+      }
+      return {
+        active: false,
+        kind: null,
+        pose: null,
+        tongueOut: 0,
+        suspendsSleep: true,
+        inPostPlayRest: true,
+        requestImmediateSleep: false,
+        ball: lb.ball,
+        ballAlpha: lb.alpha,
+        batHitSide: null,
+      };
+    }
+
     // Reset idle cycle decision cleanly whenever waking up from sleep
     if (state === 'wake') {
       this.decidedForCurrentIdle = false;
       this.mustSleepAfterPlay = false;
-      this.sitElapsedSec = 0;
+      this.waitingForDecision = false;
+      this.stillElapsed = 0;
     }
 
-    // Waiting in `sit` to decide whether to play before sleeping (only ONCE per idle cycle!)
-    if (state === 'sit' && !this.decidedForCurrentIdle && !this.mustSleepAfterPlay) {
-      this.sitElapsedSec += safeDt;
-      const sitWindow = Math.max(0.4, idleSleepSec - 1.0);
-      const triggerAt = clamp(sitWindow * 0.45, 0.25, 1.8);
-      if (this.sitElapsedSec >= triggerAt) {
+    // Accumulate total continuous mouse stillness across `idle` + `sit` until 3.5s!
+    const isCalmStillState = state === 'idle' || state === 'sit';
+    if (isCalmStillState && !this.decidedForCurrentIdle && !this.mustSleepAfterPlay) {
+      this.stillElapsed += safeDt;
+      this.waitingForDecision = this.stillElapsed < IDLE_PLAY_STILL_SEC;
+      if (state === 'sit' && this.stillElapsed >= IDLE_PLAY_STILL_SEC) {
         this.decidedForCurrentIdle = true;
+        this.waitingForDecision = false;
         const choice = this.rollDecision();
         if (choice !== 'directSleep') {
           this.startPlay(choice, petX, petY, basePose.root.yaw, scale, species, boundsW);
           return this.update({ ...params, dt: 0.001 });
         }
       }
-    } else if (state !== 'sit') {
-      this.sitElapsedSec = 0;
+    } else if (!isCalmStillState) {
+      this.stillElapsed = 0;
+      this.waitingForDecision = false;
+    } else {
+      this.waitingForDecision = false;
     }
 
     const lb = tickLingeringBall();
@@ -2018,8 +2086,9 @@ export class IdlePlayController {
       kind: null,
       pose: null,
       tongueOut: 0,
-      suspendsSleep: false,
-      requestImmediateSleep: this.mustSleepAfterPlay && state === 'sit',
+      suspendsSleep: this.waitingForDecision,
+      inPostPlayRest: false,
+      requestImmediateSleep: this.mustSleepAfterPlay && !this.inPostPlayRest && state === 'sit',
       ball: lb.ball,
       ballAlpha: lb.alpha,
       batHitSide: null,
@@ -2103,3 +2172,531 @@ export function drawHappyTongueBlep(
 
   ctx.restore();
 }
+
+// ============================================================================
+// 7. LIVING PROCEDURAL MOTION LAYER ("有生命真实的桌面宠物，而非死板机械")
+// ============================================================================
+
+export interface LivingMotionInput {
+  dt: number;
+  /** Raw locomotion/behavior state (e.g. 'idle', 'walk', 'run', 'sit', 'sleep', 'stretch', ...). */
+  state: string;
+  petX: number;
+  petY: number;
+  pointerX: number;
+  pointerY: number;
+  scale: number;
+  species?: string;
+  reducedMotion?: boolean;
+  /** Smoothly mute organic overlays (e.g. while dragging, sleeping, or playing a custom full-body clip). */
+  suppressed?: boolean;
+  /** Extra exertion impulse (0..1) from pouncing, rolling, or idle play. */
+  extraExertion?: number;
+  /** Subtle calm drowsy hint during the 2.5s post-play recovery before sleep. */
+  drowsyHint?: number;
+}
+
+/** Deterministic Weyl quasi-random helper in [0, 1) — organic non-repeating timing with 100% test determinism. */
+function weyl01(n: number, offset = 0): number {
+  const x = (n * 0.6180339887498949 + offset) % 1;
+  return x < 0 ? x + 1 : x;
+}
+
+/**
+ * Adds lifelike biological micro-motion & secondary physics on top of any skeletal pose:
+ * 1. Exertion-coupled physiological breathing (faster after running/playing, gradually calming at rest).
+ * 2. Natural aperiodic blinking with occasional cute double-blinks (never mechanical fixed loops).
+ * 3. Independent curious ear radar swiveling toward pointer movement + occasional single-ear micro-flicks.
+ * 4. Curious head-tilt ("歪头杀") & subtle live gaze saccades when watching nearby pointer motion.
+ * 5. Centripetal turn banking with horizon-stabilized head + acceleration lean & braking follow-through.
+ * 6. Secondary damped-spring tail physics trailing naturally into curves + dual-harmonic idle sway.
+ */
+export class LivingMotionLayer {
+  private timeSec = 0;
+  private hasLast = false;
+  private lastPetX = 0;
+  private lastPetY = 0;
+  private lastPtrX = 0;
+  private lastPtrY = 0;
+  private lastYaw = 0;
+
+  private smoothVx = 0;
+  private smoothVy = 0;
+  private smoothSpeed = 0;
+  private smoothFwdAccel = 0;
+  private smoothLatAccel = 0;
+  private smoothYawRate = 0;
+  private ptrSpeed = 0;
+
+  private exertion = 0;
+  private breathPhase = 0;
+  private activeWeight = 1;
+
+  // Aperiodic blinking state
+  private blinkIndex = 1;
+  private nextBlinkAt = 2.6;
+  private blinkElapsed = -1;
+  private blinkDur = 0.165;
+  private doubleBlinkQueued = false;
+
+  // Independent asynchronous ear micro-twitch state
+  private earIndex = 1;
+  private nextEarAt = 3.4;
+  private earElapsed = -1;
+  private earSide: 1 | -1 = 1;
+
+  // Curiosity & secondary spring physics
+  private curiousTilt = 0;
+  private curiousLookX = 0;
+  private curiousLookY = 0;
+  private tailLag = 0;
+  private tailVel = 0;
+  private brakeFollow = 0;
+
+  reset(): void {
+    this.timeSec = 0;
+    this.hasLast = false;
+    this.smoothVx = 0;
+    this.smoothVy = 0;
+    this.smoothSpeed = 0;
+    this.smoothFwdAccel = 0;
+    this.smoothLatAccel = 0;
+    this.smoothYawRate = 0;
+    this.ptrSpeed = 0;
+    this.exertion = 0;
+    this.breathPhase = 0;
+    this.activeWeight = 1;
+    this.blinkIndex = 1;
+    this.nextBlinkAt = 2.6;
+    this.blinkElapsed = -1;
+    this.doubleBlinkQueued = false;
+    this.earIndex = 1;
+    this.nextEarAt = 3.4;
+    this.earElapsed = -1;
+    this.earSide = 1;
+    this.curiousTilt = 0;
+    this.curiousLookX = 0;
+    this.curiousLookY = 0;
+    this.tailLag = 0;
+    this.tailVel = 0;
+    this.brakeFollow = 0;
+  }
+
+  get currentExertion(): number {
+    return this.exertion;
+  }
+
+  apply(basePose: CatPoseData, input: LivingMotionInput): CatPoseData {
+    const dt = clamp(input.dt, 0.001, 0.05);
+    const { state, petX, petY, pointerX, pointerY, species, reducedMotion = false } = input;
+    const safeScale = Math.max(0.45, input.scale || 1);
+    const yaw = basePose.root.yaw;
+
+    this.timeSec += dt;
+
+    if (!this.hasLast) {
+      this.hasLast = true;
+      this.lastPetX = petX;
+      this.lastPetY = petY;
+      this.lastPtrX = pointerX;
+      this.lastPtrY = pointerY;
+      this.lastYaw = yaw;
+    }
+
+    // Estimate smoothed world-space velocity, acceleration, and angular yaw rate
+    const rawVx = (petX - this.lastPetX) / dt;
+    const rawVy = (petY - this.lastPetY) / dt;
+    const rawPtrSpd = Math.hypot(pointerX - this.lastPtrX, pointerY - this.lastPtrY) / dt;
+    const rawYawRate = clamp(CatPose.wrap(yaw - this.lastYaw) / dt, -14, 14);
+    this.lastPetX = petX;
+    this.lastPetY = petY;
+    this.lastPtrX = pointerX;
+    this.lastPtrY = pointerY;
+    this.lastYaw = yaw;
+
+    const prevVx = this.smoothVx;
+    const prevVy = this.smoothVy;
+    const velAlpha = 1 - Math.exp(-dt / 0.055);
+    this.smoothVx += (clamp(rawVx, -2400, 2400) - this.smoothVx) * velAlpha;
+    this.smoothVy += (clamp(rawVy, -2400, 2400) - this.smoothVy) * velAlpha;
+    const curSpeed = Math.hypot(this.smoothVx, this.smoothVy);
+    this.smoothSpeed += (curSpeed - this.smoothSpeed) * (1 - Math.exp(-dt / 0.06));
+    this.ptrSpeed += (Math.min(rawPtrSpd, 3000) - this.ptrSpeed) * (1 - Math.exp(-dt / 0.08));
+    this.smoothYawRate += (rawYawRate - this.smoothYawRate) * (1 - Math.exp(-dt / 0.065));
+
+    const ax = (this.smoothVx - prevVx) / dt;
+    const ay = (this.smoothVy - prevVy) / dt;
+    // Project screen velocity/acceleration onto pet's heading basis (x = sin(yaw), z = cos(yaw))
+    const sinY = Math.sin(yaw);
+    const cosY = Math.cos(yaw);
+    const ayFloor = ay / Math.max(0.35, SE);
+    const fwdAccelRaw = clamp((ax * sinY + ayFloor * cosY) / safeScale, -2600, 2600);
+    const latAccelRaw = clamp((ax * cosY - ayFloor * sinY) / safeScale, -2600, 2600);
+    const accAlpha = 1 - Math.exp(-dt / 0.065);
+    this.smoothFwdAccel += (fwdAccelRaw - this.smoothFwdAccel) * accAlpha;
+    this.smoothLatAccel += (latAccelRaw - this.smoothLatAccel) * accAlpha;
+
+    // Braking settle follow-through impulse when slowing sharply from trot/run
+    const brakeSignal =
+      this.smoothFwdAccel < -240 && this.smoothSpeed > 55
+        ? clamp((-this.smoothFwdAccel - 240) / 1400, 0, 1)
+        : 0;
+    this.brakeFollow +=
+      (brakeSignal - this.brakeFollow) * (1 - Math.exp(-dt / (brakeSignal > this.brakeFollow ? 0.045 : 0.14)));
+
+    // Exertion model: rises smoothly during running/pouncing/playing, recovers gently at rest
+    const runDrive =
+      state === 'run'
+        ? 0.92
+        : state === 'walk'
+          ? clamp(this.smoothSpeed / (520 * safeScale), 0.12, 0.48)
+          : 0;
+    const targetExertion = clamp(Math.max(runDrive, input.extraExertion ?? 0), 0, 1);
+    const exTau = targetExertion > this.exertion ? 0.65 : 3.4;
+    this.exertion += (targetExertion - this.exertion) * (1 - Math.exp(-dt / exTau));
+
+    // Advance continuous breathing phase (never phase-jumps when exertion changes!)
+    const drowsy = clamp01(input.drowsyHint ?? 0);
+    const breathHz = mix(mix(0.34, 0.84, this.exertion), 0.25, drowsy * 0.65);
+    this.breathPhase = (this.breathPhase + dt * TAU * breathHz) % (TAU * 128);
+
+    // Secondary 2nd-order damped spring for organic tail lag during turns & lateral motion
+    const tailDrive = clamp(this.smoothYawRate * 0.085 + this.smoothLatAccel * 0.00018, -0.75, 0.75);
+    const springK = 95;
+    const springD = 12.5;
+    const tailAcc = (tailDrive - this.tailLag) * springK - this.tailVel * springD;
+    this.tailVel = clamp(this.tailVel + tailAcc * dt, -9, 9);
+    this.tailLag = clamp(this.tailLag + this.tailVel * dt, -0.85, 0.85);
+
+    // Smoothly mute during sleep, lieDown, spinFall, purr360, drag, or explicit suppression
+    const autoMuted =
+      reducedMotion ||
+      Boolean(input.suppressed) ||
+      state === 'sleep' ||
+      state === 'lieDown' ||
+      state === 'wake' ||
+      state === 'spinFall' ||
+      state === 'purr360' ||
+      state === 'stretch' ||
+      state === 'roll';
+    const targetActive = autoMuted ? 0 : 1;
+    this.activeWeight +=
+      (targetActive - this.activeWeight) * (1 - Math.exp(-dt / (targetActive < this.activeWeight ? 0.05 : 0.14)));
+    if (this.activeWeight < 0.004 || reducedMotion) {
+      return basePose;
+    }
+
+    const w = this.activeWeight;
+    const pose = clonePose(basePose);
+    const crab = isCrabAnimal(species);
+    const spider = isSpiderAnimal(species);
+    const canine = isCanineLike(species);
+    const isCalm = state === 'idle' || state === 'sit' || state === 'loading';
+    const isMoving = state === 'walk' || state === 'run';
+
+    // Dual-harmonic physiological breathing wave
+    const breathMain = 0.5 - 0.5 * Math.cos(this.breathPhase);
+    const breathLag = 0.5 - 0.5 * Math.cos(this.breathPhase - 0.55);
+    const breathAmp = mix(1.0, 1.48, this.exertion) * w;
+
+    // 1. Species-safe physiological breathing & turn banking
+    if (crab) {
+      const bank = isMoving ? clamp(-this.smoothYawRate * 0.025, -0.14, 0.14) * w : 0;
+      pose.chest.y += 0.75 * breathMain * breathAmp;
+      pose.pelvis.y += 0.6 * breathMain * breathAmp;
+      pose.root.roll += bank;
+      pose.earL.splay += 0.06 * Math.sin(this.timeSec * 1.37) * w;
+      pose.earR.splay += 0.06 * Math.sin(this.timeSec * 1.73 + 1.1) * w;
+      return pose;
+    }
+
+    // Chest & pelvis breathing with subtle volume-preserving rib expansion
+    const breathScale = spider ? 0.55 : 1.0;
+    pose.chest.y += (0.72 * breathMain + 0.1 * Math.sin(this.breathPhase * 2)) * breathAmp * breathScale;
+    pose.pelvis.y += 0.42 * breathLag * breathAmp * breathScale;
+    pose.head.y += 0.32 * breathLag * breathAmp * breathScale;
+    pose.root.squash = clamp(
+      pose.root.squash + (0.016 * breathMain - 0.008) * breathAmp * breathScale,
+      0.82,
+      1.22
+    );
+
+    // Canine happy light post-run panting while recovering from exertion
+    if (canine && isCalm && this.exertion > 0.36 && pose.mouth.open < 0.35) {
+      const pantStrength = smooth01((this.exertion - 0.36) / 0.45) * w;
+      const pantWave = 0.5 + 0.5 * Math.sin(this.breathPhase * 2.2);
+      pose.mouth.open = clamp(Math.max(pose.mouth.open, (0.14 + 0.24 * pantWave) * pantStrength), 0, 0.9);
+    }
+
+    // 2. Natural aperiodic blinking (with occasional cute double-blink)
+    const canBlink =
+      (isCalm || state === 'walk') &&
+      pose.eyes.open > 0.62 &&
+      pose.eyes.dizzy < 0.08 &&
+      pose.eyes.happy < 0.48;
+    if (canBlink) {
+      if (this.blinkElapsed < 0 && this.timeSec >= this.nextBlinkAt) {
+        this.blinkElapsed = 0;
+        this.blinkDur = 0.155 + 0.035 * weyl01(this.blinkIndex, 0.31);
+        this.doubleBlinkQueued = !this.doubleBlinkQueued && weyl01(this.blinkIndex, 0.77) < 0.22;
+        this.blinkIndex += 1;
+      }
+      if (this.blinkElapsed >= 0) {
+        this.blinkElapsed += dt;
+        const bu = clamp01(this.blinkElapsed / this.blinkDur);
+        // Fast eyelid close (0..0.34), soft gentle open (0.34..1.0)
+        const shut =
+          bu < 0.34 ? smooth01(bu / 0.34) : 1 - smooth01((bu - 0.34) / 0.66);
+        pose.eyes.open = clamp(pose.eyes.open * (1 - 0.92 * shut * w), 0.04, 1.25);
+        if (this.blinkElapsed >= this.blinkDur) {
+          this.blinkElapsed = -1;
+          if (this.doubleBlinkQueued) {
+            this.doubleBlinkQueued = false;
+            this.nextBlinkAt = this.timeSec + 0.14;
+          } else {
+            const gap = mix(2.35, 5.15, weyl01(this.blinkIndex, 0.19));
+            this.nextBlinkAt = this.timeSec + (drowsy > 0.2 ? gap * 0.62 : gap);
+          }
+        }
+      }
+      // Gentle sleepy heavy-lid droop during post-play calm rest
+      if (drowsy > 0.05) {
+        const droop = 0.32 * drowsy * (0.65 + 0.35 * breathMain) * w;
+        pose.eyes.open = clamp(pose.eyes.open - droop, 0.18, 1.25);
+      }
+    } else if (this.blinkElapsed >= 0) {
+      this.blinkElapsed = -1;
+    }
+
+    // 3. Curiosity radar: pointer bearing relative to pet's body yaw
+    const ptrDx = (pointerX - petX) / safeScale;
+    const ptrDz = (pointerY - petY) / (safeScale * Math.max(0.35, SE));
+    const ptrDist = Math.hypot(ptrDx, ptrDz);
+    const relBearing = ptrDist > 12 ? CatPose.wrap(Math.atan2(ptrDx, ptrDz) - yaw) : 0;
+
+    // Independent asynchronous ear micro-flicks
+    if (!spider) {
+      if (this.earElapsed < 0 && isCalm && this.timeSec >= this.nextEarAt) {
+        this.earElapsed = 0;
+        this.earSide = weyl01(this.earIndex, 0.41) < 0.5 ? 1 : -1;
+        this.earIndex += 1;
+        this.nextEarAt = this.timeSec + mix(3.1, 6.8, weyl01(this.earIndex, 0.63));
+      }
+      let earFlick = 0;
+      if (this.earElapsed >= 0) {
+        this.earElapsed += dt;
+        const eu = clamp01(this.earElapsed / 0.22);
+        earFlick = Math.sin(Math.PI * eu) ** 2 * w;
+        if (this.earElapsed >= 0.22) this.earElapsed = -1;
+      }
+
+      // Subtle ear radar orienting toward cursor sound/motion
+      const radar = clamp(relBearing, -1.2, 1.2) * (isCalm ? 0.11 : 0.06) * w;
+      pose.earL.splay += Math.max(0, radar) * 0.6 + (this.earSide > 0 ? 0.18 * earFlick : 0);
+      pose.earR.splay += Math.max(0, -radar) * 0.6 + (this.earSide < 0 ? 0.18 * earFlick : 0);
+      pose.earL.pitch += -Math.max(0, radar) * 0.45 + (this.earSide > 0 ? 0.12 * earFlick : 0);
+      pose.earR.pitch += -Math.max(0, -radar) * 0.45 + (this.earSide < 0 ? 0.12 * earFlick : 0);
+    }
+
+    // 4. Curious head tilt ("歪头杀") & subtle live gaze saccades while calm
+    const curiousProximity =
+      isCalm && ptrDist > 38 && ptrDist < 290 && this.ptrSpeed > 18 && this.ptrSpeed < 540
+        ? smooth01((ptrDist - 38) / 45) * (1 - smooth01((ptrDist - 220) / 70))
+        : 0;
+    const targetTilt =
+      curiousProximity * clamp(relBearing * 0.26, -0.17, 0.17) * (1 - drowsy * 0.7);
+    this.curiousTilt += (targetTilt - this.curiousTilt) * (1 - Math.exp(-dt / 0.22));
+
+    // Gentle non-repeating micro-glance wander so calm sitting/idling feels alive
+    const microGlanceX =
+      isCalm && ptrDist < 420
+        ? (Math.sin(this.timeSec * 0.73) * 0.07 + Math.sin(this.timeSec * 1.91 + 1.3) * 0.035) *
+          (1 - drowsy * 0.6)
+        : 0;
+    const microGlanceY =
+      isCalm
+        ? (Math.sin(this.timeSec * 0.57 + 0.7) * 0.05 + Math.sin(this.timeSec * 1.43) * 0.025) *
+          (1 - drowsy * 0.6)
+        : 0;
+    this.curiousLookX += (microGlanceX - this.curiousLookX) * (1 - Math.exp(-dt / 0.18));
+    this.curiousLookY += (microGlanceY - this.curiousLookY) * (1 - Math.exp(-dt / 0.18));
+
+    pose.head.roll += this.curiousTilt * w;
+    pose.eyes.lookX = clamp(pose.eyes.lookX + this.curiousLookX * w, -1, 1);
+    pose.eyes.lookY = clamp(pose.eyes.lookY + this.curiousLookY * w, -1, 1);
+
+    // 5. Centripetal turn banking, acceleration lean & braking follow-through
+    const speedFactor = clamp(this.smoothSpeed / (320 * safeScale), 0, 1.35);
+    const bank = isMoving
+      ? clamp(-this.smoothYawRate * speedFactor * 0.028, -0.17, 0.17) * w
+      : 0;
+    if (Math.abs(bank) > 0.001) {
+      pose.root.roll += bank * 0.42;
+      pose.chest.roll += bank * 0.72;
+      pose.pelvis.roll += bank * 0.48;
+      // Real animals keep their head level with the horizon while their body banks into a turn!
+      pose.head.roll -= bank * 0.34;
+    }
+
+    // Subtle forward takeoff lean & cushioned braking inertia settle
+    const accelLean = isMoving ? clamp(this.smoothFwdAccel / 2200, -0.11, 0.09) * w : 0;
+    const brakeDip = this.brakeFollow * w;
+    if (Math.abs(accelLean) > 0.001 || brakeDip > 0.005) {
+      pose.chest.z += accelLean * 12 + brakeDip * 2.1;
+      pose.chest.y -= Math.abs(accelLean) * 4.5 + brakeDip * 1.4;
+      pose.head.z += accelLean * 14 + brakeDip * 2.8;
+      pose.head.y -= brakeDip * 1.2;
+      pose.head.pitch += accelLean * 0.45 + brakeDip * 0.08;
+    }
+
+    // 6. Secondary spring tail physics + organic dual-harmonic idle tail life
+    if (!spider) {
+      pose.tail.side -= this.tailLag * 0.42 * w;
+      pose.tail.curlSide -= this.tailLag * 0.92 * w;
+      if (isCalm) {
+        const swayAmp = mix(0.085, 0.17, this.exertion) * (1 - drowsy * 0.45) * w;
+        const tSway =
+          Math.sin(this.timeSec * 1.18) * swayAmp +
+          Math.sin(this.timeSec * 2.67 + 0.9) * swayAmp * 0.48;
+        pose.tail.side += tSway;
+        pose.tail.curlSide += tSway * 1.65;
+        pose.tail.lift += 0.04 * breathMain * w;
+      }
+    }
+
+    return pose;
+  }
+}
+
+// ============================================================================
+// 8. SHARED ORGANIC POUNCE BIOMECHANICS (Crouch Wiggle -> 3-Phase Leap -> Cushion)
+// ============================================================================
+
+export interface OrganicPouncePoseInput {
+  crouch: number;
+  air: number;
+  /** Normalized flight phase u ∈ [0, 1] for takeoff stretch -> apex tuck -> pre-landing reach. */
+  phase: number;
+  land: number;
+  dirX: number;
+  dirY: number;
+  nowMs: number;
+}
+
+/**
+ * Applies expressive quadruped stalking-crouch (with escalating butt-wiggle!),
+ * 3-phase parabolic leap (takeoff pitch -> airborne stretch -> pre-landing reach),
+ * and cushioned forepaw landing follow-through. Shared by Overlay and Playground!
+ */
+export function applyOrganicPouncePose(
+  basePose: CatPoseData,
+  input: OrganicPouncePoseInput
+): CatPoseData {
+  const { crouch, air, phase, land, dirX, dirY, nowMs } = input;
+  if (crouch <= 0.015 && air <= 0.015 && land <= 0.015) return basePose;
+
+  let pose = clonePose(basePose);
+  const leapYaw = Math.atan2(dirX, Math.max(-0.85, dirY / Math.max(0.35, SE)));
+
+  // 1. Stalking anticipation crouch with authentic cat/dog butt-wiggle right before spring-off!
+  if (crouch > 0.015 && air < 0.35) {
+    const cr = smooth01(crouch) * (1 - smooth01(air / 0.35));
+    const yawDelta = CatPose.wrap(leapYaw - pose.root.yaw);
+    // Escalating wiggle frequency as charge builds (classic predatory butt wiggle!)
+    const wiggleFreq = 0.022 + 0.012 * cr;
+    const wiggle = Math.sin(nowMs * wiggleFreq) * cr;
+    const tailTwitch = Math.sin(nowMs * 0.036 + 0.8) * cr;
+
+    pose.root.yaw += yawDelta * cr * 0.78;
+    pose.root.pitch += 0.11 * cr;
+    pose.root.squash = clamp(pose.root.squash - 0.095 * cr, 0.82, 1.2);
+
+    pose.pelvis.x += 2.2 * wiggle;
+    pose.pelvis.y += 2.4 * cr;
+    pose.pelvis.z -= 4.4 * cr;
+    pose.pelvis.roll += 0.12 * wiggle;
+
+    pose.chest.y -= 7.4 * cr;
+    pose.chest.z += 3.2 * cr;
+
+    pose.head.y -= 5.8 * cr;
+    pose.head.z += 4.2 * cr;
+    pose.head.pitch -= 0.12 * cr;
+    pose.head.yaw *= 1 - cr * 0.75;
+
+    pose.eyes.lookX = clamp(yawDelta * 0.9 * cr + pose.eyes.lookX * (1 - cr), -1, 1);
+    pose.earL.pitch -= 0.18 * cr;
+    pose.earL.splay += 0.14 * cr;
+    pose.earR.pitch -= 0.18 * cr;
+    pose.earR.splay += 0.14 * cr;
+
+    pose.legFL.z += 3.6 * cr;
+    pose.legFL.y *= 1 - cr * 0.75;
+    pose.legFR.z += 3.6 * cr;
+    pose.legFR.y *= 1 - cr * 0.75;
+    pose.legBL.z -= 4.2 * cr;
+    pose.legBR.z -= 4.2 * cr;
+
+    pose.tail.lift -= 0.12 * cr;
+    pose.tail.curlUp += 0.22 * cr;
+    pose.tail.curlSide += 0.56 * tailTwitch;
+  }
+
+  // 2. Three-phase airborne parabolic leap & cushioned forepaw landing
+  if (air > 0.015 || land > 0.015) {
+    const a = smooth01(air);
+    const u = clamp01(phase > 0 ? phase : 0.5);
+    const takeoff = (1 - smooth01(u / 0.4)) * a;
+    const preLand = smooth01((u - 0.62) / 0.38) * a;
+    const lnd = Math.sin(clamp01(land) * Math.PI) * clamp01(land);
+    const yawDelta = CatPose.wrap(leapYaw - pose.root.yaw);
+
+    // Takeoff pitches nose UP, apex levels into athletic stretch, pre-land tips forward to catch!
+    const flightPitch = -0.32 * takeoff - 0.14 * a + 0.22 * preLand + 0.11 * lnd;
+
+    pose.root.yaw += yawDelta * a * 0.88;
+    pose.root.y += a * 24.0 - lnd * 3.2;
+    pose.root.pitch += flightPitch;
+    pose.root.squash = clamp(pose.root.squash + 0.18 * a - 0.16 * lnd, 0.76, 1.26);
+
+    pose.pelvis.z -= (5.4 - 1.4 * preLand) * a;
+    pose.pelvis.y += 3.4 * a - 2.8 * lnd;
+
+    pose.chest.z += (6.8 + 1.2 * preLand) * a;
+    pose.chest.y += 2.6 * a - 4.4 * lnd;
+
+    pose.head.z += 6.2 * a + 1.8 * lnd;
+    pose.head.y += 2.0 * a - 3.0 * lnd;
+    pose.head.pitch += 0.16 * a - 0.16 * lnd;
+
+    pose.earL.pitch += 0.32 * a - 0.08 * lnd;
+    pose.earL.splay += 0.12 * a;
+    pose.earR.pitch += 0.32 * a - 0.08 * lnd;
+    pose.earR.splay += 0.12 * a;
+
+    // Front paws tuck at takeoff, stretch forward through apex, reach down at pre-land & spread on landing!
+    pose.legFL.z += (11.5 + 7.5 * (1 - takeoff)) * a + 5.2 * lnd;
+    pose.legFL.y += (11.0 * takeoff + 7.5 * (1 - preLand)) * a;
+    pose.legFL.curl = pose.legFL.curl * (1 - a * 0.7) + (0.42 * takeoff + 0.14 * (1 - takeoff)) * a;
+
+    pose.legFR.z += (10.5 + 7.5 * (1 - takeoff)) * a + 5.2 * lnd;
+    pose.legFR.y += (11.8 * takeoff + 8.0 * (1 - preLand)) * a;
+    pose.legFR.curl = pose.legFR.curl * (1 - a * 0.7) + (0.42 * takeoff + 0.14 * (1 - takeoff)) * a;
+
+    // Hind legs kick fully back on push-off, tuck slightly forward for landing
+    pose.legBL.z -= (17.5 - 6.0 * preLand) * a;
+    pose.legBL.y += 6.0 * a;
+    pose.legBL.curl *= 1 - a * 0.8;
+
+    pose.legBR.z -= (16.5 - 6.0 * preLand) * a;
+    pose.legBR.y += 5.5 * a;
+    pose.legBR.curl *= 1 - a * 0.8;
+
+    // Tail streams back for aerodynamic balance in flight, flicks up slightly on cushioned landing
+    pose.tail.lift = pose.tail.lift * (1 - a * 0.75) + 0.14 * a + 0.24 * lnd;
+    pose.tail.wave *= 1 - a * 0.7;
+  }
+
+  return pose;
+}
+

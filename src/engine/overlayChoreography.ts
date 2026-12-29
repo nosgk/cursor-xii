@@ -20,10 +20,12 @@ import {
 } from './idleBehaviors';
 import {
   IdlePlayController,
+  LivingMotionLayer,
   PettingVariantController,
   PoseTransitionSmoother,
   SleepVariantController,
   SwitchEntranceController,
+  applyOrganicPouncePose,
   drawHappyTongueBlep,
 } from './petBehaviors';
 import type { CursorHintValue, CustomColors, PointerStyle, SpeciesId } from './types';
@@ -248,6 +250,8 @@ export interface OrbitState {
   noticeAt: number | null;
   belowText: boolean | null;
   textShift: number;
+  topStripShiftX?: number;
+  topStripShiftY?: number;
   guarding: boolean;
   coverSide: number;
   coveredPose: CatPoseData | null;
@@ -355,6 +359,8 @@ export interface OverlayPaintInput {
   pounceCharge?: number;
   /** Forward pounce / lunge intensity (0..1) when leaping to the stopped cursor position. */
   pounceIntensity?: number;
+  /** Normalized progress (0..1) through the active parabolic pounce leap. */
+  pouncePhase?: number;
   /** Unit vector X of pounce leap direction. */
   pounceDirX?: number;
   /** Unit vector Y of pounce leap direction. */
@@ -377,6 +383,8 @@ export interface OverlayPaintInput {
   pettingVariants?: boolean;
   /** Enable probabilistic idle self-play / wool-ball play before sleeping. */
   idlePlay?: boolean;
+  /** Enable lifelike organic breathing, blinking, ear radar, turn banking & spring tail (defaults true). */
+  livingMotion?: boolean;
 }
 
 export interface OverlayPaintResult {
@@ -573,6 +581,7 @@ export class OverlayChoreography {
   private readonly switchEntrance = new SwitchEntranceController();
   private readonly idlePlay = new IdlePlayController();
   private readonly poseSmoother = new PoseTransitionSmoother();
+  private readonly livingMotion = new LivingMotionLayer();
   private wakeAnchor: { x: number; y: number } | null = null;
   private wakeReleaseTimer = 0;
 
@@ -604,6 +613,7 @@ export class OverlayChoreography {
     this.switchEntrance.cancel();
     this.idlePlay.reset();
     this.poseSmoother.reset();
+    this.livingMotion.reset();
     this.wakeAnchor = null;
     this.wakeReleaseTimer = 0;
   }
@@ -965,7 +975,9 @@ export class OverlayChoreography {
     if (resting) b.rise = 0;
     else b.rise = Math.min(1, (b.rise ?? 1) + dt / 0.23);
 
-    if (direct) {
+    // Never teleport across the screen even when `direct` (e.g. starting a drag far away):
+    // only snap directly if already close (<= 145 * scale) or explicitly reducedMotion.
+    if (direct && distance <= 145 * scale) {
       b.x = tx;
       b.y = ty;
       b.vx = 0;
@@ -980,33 +992,49 @@ export class OverlayChoreography {
     } else {
       const fast = limit((distance / scale - 52) / 112, 0, 1) * (1 - 0.48 * o.bend);
       const chasing = limit((Math.hypot(o.vx, o.vy) - 125) / 365, 0, 1);
-      const rate = state.startsWith('paw')
-        ? 46
-        : 14 + 7 * b.rise + fast * (10 + 46 * b.rise) + chasing * 13 * b.rise;
+      const rate = direct
+        ? 36
+        : state.startsWith('paw')
+          ? 42
+          : 13.5 + 7 * b.rise + fast * (10 + 38 * b.rise) + chasing * 12 * b.rise;
       const decay = Math.exp(-dt * rate);
 
       const dx = b.x - tx;
       const cx = b.vx + rate * dx;
-      b.x = tx + (dx + cx * dt) * decay;
-      b.vx = (b.vx - rate * cx * dt) * decay;
+      let nextX = tx + (dx + cx * dt) * decay;
+      let nextVx = (b.vx - rate * cx * dt) * decay;
 
       const dy = b.y - ty;
       const cy = b.vy + rate * dy;
-      b.y = ty + (dy + cy * dt) * decay;
-      b.vy = (b.vy - rate * cy * dt) * decay;
+      let nextY = ty + (dy + cy * dt) * decay;
+      let nextVy = (b.vy - rate * cy * dt) * decay;
+
+      // Enforce physical sprint speed ceiling so fast cursor jumps or flicks NEVER teleport in 1 frame!
+      const stepDx = nextX - oldX;
+      const stepDy = nextY - oldY;
+      const stepDist = Math.hypot(stepDx, stepDy);
+      const maxSpeed = direct
+        ? Math.max(1500, 1850 * scale)
+        : this.pounceAir > 0.08
+          ? Math.max(1450, 1850 * scale)
+          : skipBudgetClamp
+            ? Math.max(820, 1080 * scale)
+            : Math.max(960, 1380 * scale);
+      const maxStep = maxSpeed * Math.max(dt, 1 / 240);
+      if (stepDist > maxStep && stepDist > 1e-4) {
+        const k = maxStep / stepDist;
+        nextX = oldX + stepDx * k;
+        nextY = oldY + stepDy * k;
+        nextVx = (stepDx * k) / Math.max(dt, 1 / 240);
+        nextVy = (stepDy * k) / Math.max(dt, 1 / 240);
+      }
+
+      b.x = nextX;
+      b.y = nextY;
+      b.vx = nextVx;
+      b.vy = nextVy;
     }
 
-    if (state !== 'wake' && !skipBudgetClamp) {
-      const lag = Math.hypot(tx - b.x, ty - b.y);
-      const budget = Math.max(44, Math.min(72, 90 * scale));
-      if (lag > budget) {
-        const k = budget / lag;
-        b.x = tx + (b.x - tx) * k;
-        b.y = ty + (b.y - ty) * k;
-        b.vx *= k;
-        b.vy *= k;
-      }
-    }
     b.stepX = b.x - oldX;
     b.stepY = b.y - oldY;
   }
@@ -1887,6 +1915,7 @@ export class OverlayChoreography {
       keepOnTextCursor = false,
       pounceCharge = 0,
       pounceIntensity = 0,
+      pouncePhase = 0,
       pounceDirX = 1,
       pounceDirY = 0,
       disabledActions = [],
@@ -1896,6 +1925,7 @@ export class OverlayChoreography {
       sleepVariants = false,
       pettingVariants = true,
       idlePlay = false,
+      livingMotion = true,
     } = input;
 
     syncActiveAnimal(species, customColors, appearance);
@@ -1929,6 +1959,7 @@ export class OverlayChoreography {
       this.pettingVariants.reset();
       this.idlePlay.reset();
       this.poseSmoother.reset();
+      this.livingMotion.reset();
       this.wakeAnchor = null;
       this.wakeReleaseTimer = 0;
       this.rawShake.reset();
@@ -1989,8 +2020,8 @@ export class OverlayChoreography {
 
     if (travel) this.cat.pointerMove(x, y, now);
     // Feed raw system pointer coordinates into a dedicated Shake recognizer so rapid/gentle
-    // back-and-forth shaking ALWAYS triggers spinFall (眩晕) and purr360 even when SpeedFollower
-    // is in pause/pounce or slow follow mode!
+    // back-and-forth shaking or circular spinning ALWAYS triggers spinFall (晕晕) and purr360 (抚摸)
+    // even when SpeedFollower is in pause/pounce or slow follow mode!
     let triggeredShakeClip: CatClipName | '' = '';
     if (!drag && !hit && !action && !reducedMotion) {
       if (hotspotCanvasX !== this.lastRawShakeX || hotspotCanvasY !== this.lastRawShakeY) {
@@ -2006,7 +2037,7 @@ export class OverlayChoreography {
           ) {
             triggeredShakeClip = 'spinFall';
             this.rawShake.reset();
-            this.rawShakeHardCooldown = now + 2600;
+            this.rawShakeHardCooldown = now + 1800;
             this.pounceCrouch = 0;
             this.pounceAir = 0;
           } else if (
@@ -2018,7 +2049,7 @@ export class OverlayChoreography {
           ) {
             triggeredShakeClip = 'purr360';
             this.rawShake.reset();
-            this.rawShakeSoftCooldown = now + 2200;
+            this.rawShakeSoftCooldown = now + 1600;
             this.pounceCrouch = 0;
             this.pounceAir = 0;
           }
@@ -2411,17 +2442,26 @@ export class OverlayChoreography {
       dy += (Math.max(dy, safeY) - dy) * cornerR;
     }
 
-    // Full top 44px titlebar/tab-bar safety strip clearance (SpaceX-Vision PR #15)
+    // Full top 44px titlebar/tab-bar safety strip clearance — smoothly eased (zero vertical snap!)
+    let targetTopShiftY = 0;
+    let targetTopShiftX = 0;
     if (clear && clearTopStrip && margins && !drag && !interaction) {
       const topStripMinDy = 44 + 78 * scale - margins[2];
       if (dy < topStripMinDy) {
-        dy = topStripMinDy;
+        targetTopShiftY = topStripMinDy - dy;
         const needX = 14 + 34 * scale;
-        if (Math.abs(dx) < needX && dy < 24 * scale) {
-          dx = (dx >= 0 ? 1 : -1) * needX;
+        if (Math.abs(dx) < needX && topStripMinDy < 24 * scale) {
+          targetTopShiftX = (dx >= 0 ? 1 : -1) * needX - dx;
         }
       }
     }
+    const stripBlend = reset || reducedMotion ? 1 : 1 - Math.exp(-dt / 0.05);
+    o.topStripShiftY = (o.topStripShiftY ?? 0) + (targetTopShiftY - (o.topStripShiftY ?? 0)) * stripBlend;
+    o.topStripShiftX = (o.topStripShiftX ?? 0) + (targetTopShiftX - (o.topStripShiftX ?? 0)) * stripBlend;
+    if (Math.abs(o.topStripShiftY) < 0.05) o.topStripShiftY = 0;
+    if (Math.abs(o.topStripShiftX) < 0.05) o.topStripShiftX = 0;
+    dx += o.topStripShiftX;
+    dy += o.topStripShiftY;
 
     let pose: CatPoseData = c.pose;
     const lead = walking && !drag && !reducedMotion ? limit(-o.omega * 0.015, -0.2, 0.2) : 0;
@@ -2635,149 +2675,18 @@ export class OverlayChoreography {
       this.pounceLand = Math.max(this.pounceLand, limit(prevAir * 1.15, 0.35, 1.0));
     }
     if (this.pounceLand > 0) {
-      this.pounceLand = Math.max(0, this.pounceLand - dt * 5.6);
+      this.pounceLand = Math.max(0, this.pounceLand - dt * 5.2);
     }
 
-    const leapYaw = Math.atan2(pounceDirX, Math.max(-0.85, pounceDirY / Math.max(0.35, FLOOR_DEPTH)));
-
-    // 1. Stalking anticipation crouch while briefly paused watching a rapid mouse flick
-    if (this.pounceCrouch > 0.02 && this.pounceAir < 0.35) {
-      const cr = ease(this.pounceCrouch) * (1 - ease(this.pounceAir / 0.35));
-      const yawDelta = CatPose.wrap(leapYaw - pose.root.yaw);
-      const wiggle = Math.sin(now * 0.026) * cr;
-      pose = {
-        ...pose,
-        root: {
-          ...pose.root,
-          yaw: pose.root.yaw + yawDelta * cr * 0.72,
-          pitch: pose.root.pitch + 0.09 * cr,
-          squash: limit(pose.root.squash - 0.08 * cr, 0.84, 1.2),
-        },
-        pelvis: {
-          ...pose.pelvis,
-          x: pose.pelvis.x + 1.3 * wiggle,
-          y: pose.pelvis.y + 1.8 * cr,
-          z: pose.pelvis.z - 4.0 * cr,
-        },
-        chest: {
-          ...pose.chest,
-          y: pose.chest.y - 6.8 * cr,
-          z: pose.chest.z + 2.8 * cr,
-        },
-        head: {
-          ...pose.head,
-          y: pose.head.y - 5.4 * cr,
-          z: pose.head.z + 3.8 * cr,
-          pitch: pose.head.pitch - 0.1 * cr,
-          yaw: pose.head.yaw * (1 - cr * 0.7),
-        },
-        eyes: {
-          ...pose.eyes,
-          lookX: limit(yawDelta * 0.9 * cr + pose.eyes.lookX * (1 - cr), -1, 1),
-        },
-        earL: {
-          pitch: pose.earL.pitch - 0.14 * cr,
-          splay: pose.earL.splay + 0.12 * cr,
-        },
-        earR: {
-          pitch: pose.earR.pitch - 0.14 * cr,
-          splay: pose.earR.splay + 0.12 * cr,
-        },
-        legFL: {
-          ...pose.legFL,
-          z: pose.legFL.z + 3.2 * cr,
-          y: pose.legFL.y * (1 - cr * 0.7),
-        },
-        legFR: {
-          ...pose.legFR,
-          z: pose.legFR.z + 3.2 * cr,
-          y: pose.legFR.y * (1 - cr * 0.7),
-        },
-        legBL: {
-          ...pose.legBL,
-          z: pose.legBL.z - 3.6 * cr,
-        },
-        legBR: {
-          ...pose.legBR,
-          z: pose.legBR.z - 3.6 * cr,
-        },
-        tail: {
-          ...pose.tail,
-          curlUp: pose.tail.curlUp + 0.18 * cr,
-          curlSide: pose.tail.curlSide + 0.45 * wiggle,
-        },
-      };
-    }
-
-    // 2. Airborne parabolic forward pounce & cushioned landing
-    if (this.pounceAir > 0.02 || this.pounceLand > 0.02) {
-      const air = ease(this.pounceAir);
-      const land = Math.sin(this.pounceLand * Math.PI) * this.pounceLand;
-      const yawDelta = CatPose.wrap(leapYaw - pose.root.yaw);
-      pose = {
-        ...pose,
-        root: {
-          ...pose.root,
-          yaw: pose.root.yaw + yawDelta * air * 0.86,
-          y: pose.root.y + air * 22.5 - land * 2.5,
-          pitch: pose.root.pitch - 0.24 * air + 0.08 * land,
-          squash: limit(pose.root.squash + 0.16 * air - 0.14 * land, 0.78, 1.24),
-        },
-        pelvis: {
-          ...pose.pelvis,
-          z: pose.pelvis.z - 4.8 * air,
-          y: pose.pelvis.y + 3.2 * air - 2.6 * land,
-        },
-        chest: {
-          ...pose.chest,
-          z: pose.chest.z + 6.4 * air,
-          y: pose.chest.y + 2.4 * air - 3.6 * land,
-        },
-        head: {
-          ...pose.head,
-          z: pose.head.z + 5.8 * air,
-          y: pose.head.y + 1.8 * air - 2.4 * land,
-          pitch: pose.head.pitch + 0.14 * air - 0.12 * land,
-        },
-        earL: {
-          pitch: pose.earL.pitch + 0.3 * air,
-          splay: pose.earL.splay + 0.12 * air,
-        },
-        earR: {
-          pitch: pose.earR.pitch + 0.3 * air,
-          splay: pose.earR.splay + 0.12 * air,
-        },
-        legFL: {
-          ...pose.legFL,
-          z: pose.legFL.z + 15.5 * air + 4.5 * land,
-          y: pose.legFL.y + 8.5 * air,
-          curl: pose.legFL.curl * (1 - air * 0.7) + 0.16 * air,
-        },
-        legFR: {
-          ...pose.legFR,
-          z: pose.legFR.z + 14.0 * air + 4.5 * land,
-          y: pose.legFR.y + 9.2 * air,
-          curl: pose.legFR.curl * (1 - air * 0.7) + 0.16 * air,
-        },
-        legBL: {
-          ...pose.legBL,
-          z: pose.legBL.z - 16.0 * air,
-          y: pose.legBL.y + 5.5 * air,
-          curl: pose.legBL.curl * (1 - air * 0.8),
-        },
-        legBR: {
-          ...pose.legBR,
-          z: pose.legBR.z - 15.0 * air,
-          y: pose.legBR.y + 5.0 * air,
-          curl: pose.legBR.curl * (1 - air * 0.8),
-        },
-        tail: {
-          ...pose.tail,
-          lift: pose.tail.lift * (1 - air * 0.75) + 0.12 * air,
-          wave: pose.tail.wave * (1 - air * 0.7),
-        },
-      };
-    }
+    pose = applyOrganicPouncePose(pose, {
+      crouch: this.pounceCrouch,
+      air: this.pounceAir,
+      phase: pouncePhase,
+      land: this.pounceLand,
+      dirX: pounceDirX,
+      dirY: pounceDirY,
+      nowMs: now,
+    });
 
     // If 'rest' action is explicitly disabled, wake up instead of sitting/sleeping automatically
     if (restDisabled && !action && (c.state === 'sit' || c.state === 'lieDown' || c.state === 'sleep')) {
@@ -2828,7 +2737,10 @@ export class OverlayChoreography {
       !restDisabled &&
       !this.catchBall &&
       !o.guarding &&
-      (this.idlePlay.isActive || this.idlePlay.pendingForcedSleep || !this.idlePlay.hasDecidedForCurrentIdle);
+      (this.idlePlay.isActive ||
+        this.idlePlay.isInPostPlayRest ||
+        this.idlePlay.pendingForcedSleep ||
+        !this.idlePlay.hasDecidedForCurrentIdle);
 
     if (!this.switchEntrance.isActive && !deferGatherForIdlePlay && ((idleAge >= 0 && idleAge <= 0.08) || this.catchBall)) {
       const settled = walking && o.still > 0.14 && Math.hypot(o.body.vx, o.body.vy) < 15;
@@ -2913,7 +2825,7 @@ export class OverlayChoreography {
           }
         );
 
-    // 3. Probabilistic idle play before sleep (self belly-roll OR side-rolling wool ball -> MUST sleep after!)
+    // 3. Probabilistic idle play before sleep (3.5s stillness -> play -> 2.5s calm rest -> MUST sleep!)
     const idlePlayRes = this.idlePlay.update({
       dt,
       state: c.state,
@@ -2922,7 +2834,7 @@ export class OverlayChoreography {
       petY: cy,
       scale,
       species,
-      idleSleepSec: typeof idleSleepSec === 'number' && Number.isFinite(idleSleepSec) ? idleSleepSec : 3.5,
+      idleSleepSec: typeof idleSleepSec === 'number' && Number.isFinite(idleSleepSec) ? idleSleepSec : 5.0,
       boundsW: viewportWidth,
       boundsH: viewportHeight,
       enabled:
@@ -2946,7 +2858,7 @@ export class OverlayChoreography {
       this.cat.trigger('lieDown');
     }
 
-    // 4. Sitting idle grooming (when not in entrance, speechless, or idle play)
+    // 4. Sitting idle grooming (when not in entrance, speechless, or idle play / post-play rest)
     let groomRes = {
       active: false,
       suspendsSleep: false,
@@ -2954,7 +2866,13 @@ export class OverlayChoreography {
       squintAmount: 0,
       kind: null as 'lickPaw' | 'earScratch' | null,
     };
-    if (entranceActive || speechlessRes.active || idlePlayRes.active || this.idlePlay.pendingForcedSleep) {
+    if (
+      entranceActive ||
+      speechlessRes.active ||
+      idlePlayRes.active ||
+      idlePlayRes.suspendsSleep ||
+      this.idlePlay.pendingForcedSleep
+    ) {
       this.groomScheduler.cancel();
     } else if (
       idleGrooming &&
@@ -3012,6 +2930,36 @@ export class OverlayChoreography {
     } else if (c.state === 'lieDown' || c.state === 'sleep' || c.state === 'wake') {
       pose = sleepRes.pose;
       sourceKey = c.state === 'wake' ? 'sleep:wake' : `sleep:${sleepRes.variant}`;
+    }
+
+    // 6. Living procedural micro-life layer (dynamic breathing, aperiodic blinking, ear radar,
+    //    curious head-tilt, turn banking, braking settle, and secondary spring tail)
+    if (livingMotion && !reducedMotion && !drag && w <= 0.001) {
+      const muteLiving =
+        entranceActive ||
+        speechlessRes.active ||
+        idlePlayRes.active ||
+        groomRes.active ||
+        petRes.active ||
+        Boolean(o.entry) ||
+        Boolean(o.search) ||
+        Boolean(this.catchBall) ||
+        this.pounceAir > 0.12 ||
+        this.pounceCrouch > 0.25;
+      pose = this.livingMotion.apply(pose, {
+        dt,
+        state: c.state,
+        petX: cx,
+        petY: cy,
+        pointerX: hotspotCanvasX,
+        pointerY: hotspotCanvasY,
+        scale: renderScale,
+        species,
+        reducedMotion,
+        suppressed: muteLiving,
+        extraExertion: this.pounceAir > 0.05 ? 0.88 : idlePlayRes.active ? 0.65 : 0,
+        drowsyHint: idlePlayRes.inPostPlayRest ? 0.72 : 0,
+      });
     }
 
     // Unified C2 quintic pose transition smoother across behavioral layers when enhanced behaviors are active

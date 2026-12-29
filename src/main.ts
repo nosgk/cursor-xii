@@ -22,13 +22,16 @@ import {
   SpeechlessTracker,
 } from './engine/idleBehaviors';
 import {
+  applyOrganicPouncePose,
   drawHappyTongueBlep,
   IdlePlayController,
+  LivingMotionLayer,
   PettingVariantController,
   PoseTransitionSmoother,
   SleepVariantController,
   SwitchEntranceController,
 } from './engine/petBehaviors';
+import { SpeedFollower } from './engine/pointerFeedback';
 import { createCursorXIIPublicApi } from './engine/publicApi';
 import { PetAudio } from './engine/audio';
 import { installLocalizedDrawCall } from './engine/pointerMarks';
@@ -226,6 +229,20 @@ const playPetting = new PettingVariantController();
 const playEntrance = new SwitchEntranceController();
 const playIdlePlay = new IdlePlayController();
 const playPoseSmoother = new PoseTransitionSmoother();
+const playLivingMotion = new LivingMotionLayer();
+const playFollower = new SpeedFollower();
+const playRawShake = new CatController.Shake();
+let playRawShakeHardCooldown = 0;
+let playRawShakeSoftCooldown = 0;
+let playPounceCrouch = 0;
+let playPounceAir = 0;
+let playPounceLand = 0;
+let playPouncePhase = 0;
+let playPounceDirX = 1;
+let playPounceDirY = 0;
+let playPointerActive = false;
+let lastFedFollowPos = { x: initX, y: initY };
+playFollower.advance(initX, initY, performance.now() / 1000, 1.0, false, false);
 let lastKnownSpecies: SpeciesId = config.species;
 let initialHydrationDone = false;
 let pendingSwitchEntrance = false;
@@ -681,6 +698,13 @@ function syncRoute(): void {
     playSleep.reset();
     playPetting.reset();
     playPoseSmoother.reset();
+    playLivingMotion.reset();
+    playFollower.reset();
+    playRawShake.reset();
+    playPounceCrouch = 0;
+    playPounceAir = 0;
+    playPounceLand = 0;
+    playPointerActive = false;
   }
   if (currentView !== 'play' && currentView !== 'square') {
     playEntrance.cancel();
@@ -910,12 +934,44 @@ window.addEventListener(
       playIdlePlay.onUserInterrupt();
     }
 
+    playPointerActive = true;
+    const reduced = isReducedMotion();
     eachCoalesced(e, (q) => {
       const qt = eventTime(q);
       if (currentView === 'play') {
         playSpeechless.recordPointer(q.clientX, q.clientY, qt);
       }
-      catCtrl.pointerMove(q.clientX, q.clientY, qt);
+      if (!reduced && !config.paused && playRawShake.add(q.clientX, q.clientY, qt)) {
+        const rd = playRawShake.read(qt);
+        if (
+          rd.kind === 'hard' &&
+          !config.disabledActions.includes('shake') &&
+          qt >= playRawShakeHardCooldown &&
+          catCtrl.state !== 'spinFall'
+        ) {
+          playRawShake.reset();
+          playRawShakeHardCooldown = qt + 1800;
+          playPounceCrouch = 0;
+          playPounceAir = 0;
+          catCtrl.trigger('spinFall');
+        } else if (
+          rd.kind === 'soft' &&
+          !config.disabledActions.includes('purr') &&
+          qt >= playRawShakeSoftCooldown &&
+          catCtrl.state !== 'spinFall' &&
+          catCtrl.state !== 'purr360'
+        ) {
+          playRawShake.reset();
+          playRawShakeSoftCooldown = qt + 1600;
+          playPounceCrouch = 0;
+          playPounceAir = 0;
+          catCtrl.trigger('purr360');
+        }
+      }
+      // On sprite-sheet view or reducedMotion, pass straight through; on Play/Square, SpeedFollower drives smooth pursuit + pounce in tick()
+      if (currentView === 'sheet' || reduced) {
+        catCtrl.pointerMove(q.clientX, q.clientY, qt);
+      }
     });
   },
   { passive: true }
@@ -1423,7 +1479,74 @@ function tick(now: number): void {
       catCtrl.setScale(getBaseLiveScale() * (1 - 0.42 * menuShrinkBlend));
       updateDragYarnDemo(dt, now, lastCatFrame);
 
-      // Respect user-configured sleep delay & suspend sleep during grooming / idle play / entrance
+      // Drive smooth anti-teleport organic pursuit + predatory stalking-crouch/pounce on Play/Square
+      const directControlBusy =
+        yarn.dragging ||
+        dragDemoLocked ||
+        fileDragging ||
+        loadLocked ||
+        playView.isVolumeDragging ||
+        isTouchPointer ||
+        Boolean(suppressStageHoverAnchor) ||
+        currentView === 'sheet';
+      const inShakeNow =
+        lastCatFrame?.state === 'spinFall' || lastCatFrame?.state === 'purr360';
+      if (playPointerActive && !directControlBusy && !reduced && isLiveStageView(currentView)) {
+        const followed = playFollower.advance(
+          lastPointerClient.x,
+          lastPointerClient.y,
+          now / 1000,
+          config.followSpeed,
+          false,
+          config.pounceCatchup !== false && !inShakeNow && !playEntrance.isActive
+        );
+        const stepMoved = Math.hypot(
+          followed.x - lastFedFollowPos.x,
+          followed.y - lastFedFollowPos.y
+        );
+        if (stepMoved > 0.25) {
+          lastFedFollowPos = { x: followed.x, y: followed.y };
+          catCtrl.pointerMove(followed.x, followed.y, now);
+        }
+        const pounceEligible =
+          !inShakeNow &&
+          !playEntrance.isActive &&
+          lastCatFrame?.state !== 'sleep' &&
+          lastCatFrame?.state !== 'lieDown';
+        const targetCrouch =
+          pounceEligible && followed.pounceCharge > 0.02 ? clamp(followed.pounceCharge, 0, 1) : 0;
+        playPounceCrouch +=
+          (targetCrouch - playPounceCrouch) *
+          (1 - Math.exp(-dt / (targetCrouch > playPounceCrouch ? 0.048 : 0.075)));
+        if (playPounceCrouch < 0.008) playPounceCrouch = 0;
+
+        const prevAir = playPounceAir;
+        const targetAir =
+          pounceEligible && followed.pounceIntensity > 0.02
+            ? clamp(followed.pounceIntensity, 0, 1)
+            : 0;
+        playPounceAir +=
+          (targetAir - playPounceAir) *
+          (1 - Math.exp(-dt / (targetAir > playPounceAir ? 0.036 : 0.085)));
+        if (playPounceAir < 0.008) playPounceAir = 0;
+        playPouncePhase = followed.pouncePhase ?? 0;
+        playPounceDirX = followed.pounceDirX;
+        playPounceDirY = followed.pounceDirY;
+
+        if (prevAir > 0.25 && playPounceAir <= 0.25 && targetAir < 0.15) {
+          playPounceLand = Math.max(playPounceLand, clamp(prevAir * 1.15, 0.35, 1.0));
+        }
+      } else {
+        playPounceCrouch *= Math.exp(-dt / 0.06);
+        playPounceAir *= Math.exp(-dt / 0.06);
+        if (playPounceCrouch < 0.008) playPounceCrouch = 0;
+        if (playPounceAir < 0.008) playPounceAir = 0;
+      }
+      if (playPounceLand > 0) {
+        playPounceLand = Math.max(0, playPounceLand - dt * 5.2);
+      }
+
+      // Respect user-configured sleep delay & suspend sleep during grooming / idle play / post-play rest / entrance
       const tune = catCtrl._.TUNE as { sleepAfter?: number };
       const savedSleepAfter = tune.sleepAfter;
       const desiredSleep = clamp(config.idleSleepSec ?? 5, 1.5, 60);
@@ -1484,6 +1607,8 @@ function tick(now: number): void {
 
         let rawPose: CatFrame['pose'] = lastCatFrame.pose;
         let sourceKey = 'ctrl';
+        let idlePlayInPostPlayRest = false;
+        let idlePlayActiveNow = false;
 
         if (entranceFrame.active && entranceFrame.pose) {
           rawPose = entranceFrame.pose;
@@ -1516,7 +1641,7 @@ function tick(now: number): void {
               lastCatFrame.state,
               lastCatFrame.pose,
               {
-                enabled: config.speechlessReaction !== false,
+                enabled: config.speechlessReaction !== false && playPounceAir < 0.15 && playPounceCrouch < 0.15,
                 dragging: carryingYarn || fileDragging,
                 interrupted: loadLocked || playView.isVolumeDragging,
               }
@@ -1529,7 +1654,7 @@ function tick(now: number): void {
               playGroom.cancel();
               playIdlePlay.onUserInterrupt();
             } else {
-              // Probabilistic idle play before sleep (self belly-roll OR side-rolling wool ball)
+              // Probabilistic idle play before sleep (3.5s stillness -> play -> 2.5s rest -> MUST sleep!)
               const idleRes = playIdlePlay.update({
                 dt,
                 state: lastCatFrame.state,
@@ -1548,6 +1673,8 @@ function tick(now: number): void {
               idlePlayBall = idleRes.ball;
               idlePlayBallAlpha = idleRes.ballAlpha;
               idlePlayKind = idleRes.kind;
+              idlePlayInPostPlayRest = Boolean(idleRes.inPostPlayRest);
+              idlePlayActiveNow = idleRes.active;
 
               if (idleRes.batHitSide && !localYielded) {
                 audio.paw(idleRes.batHitSide, coatKey);
@@ -1562,7 +1689,7 @@ function tick(now: number): void {
               }
 
               if (idleRes.requestImmediateSleep) {
-                // Guarantee: always go straight to rest/sleep after completing idle play!
+                // Guarantee: always go straight to rest/sleep after 2.5s post-play calm rest!
                 playGroom.cancel();
                 catCtrl.trigger('lieDown');
               }
@@ -1573,7 +1700,7 @@ function tick(now: number): void {
                 sourceKey = `idlePlay:${idleRes.kind}`;
                 tongueOut = idleRes.tongueOut;
                 drawClip = idleRes.kind === 'ballBatFly' ? 'pawLeft' : 'sit';
-              } else if (!playIdlePlay.pendingForcedSleep) {
+              } else if (!idleRes.suspendsSleep && !playIdlePlay.pendingForcedSleep) {
                 const grFrame = playGroom.update(
                   now,
                   lastCatFrame.state,
@@ -1586,6 +1713,8 @@ function tick(now: number): void {
                   groomPose = grFrame.pose;
                   groomSquint = grFrame.squintAmount;
                 }
+              } else {
+                playGroom.cancel();
               }
             }
 
@@ -1681,6 +1810,45 @@ function tick(now: number): void {
           } else {
             rawPose = lastCatFrame.pose;
             sourceKey = 'ctrl';
+            if (!reduced && (playPounceCrouch > 0.015 || playPounceAir > 0.015 || playPounceLand > 0.015)) {
+              rawPose = applyOrganicPouncePose(rawPose, {
+                crouch: playPounceCrouch,
+                air: playPounceAir,
+                phase: playPouncePhase,
+                land: playPounceLand,
+                dirX: playPounceDirX,
+                dirY: playPounceDirY,
+                nowMs: now,
+              });
+            }
+          }
+
+          // Apply living procedural micro-life layer (breathing, aperiodic blinking, ear radar,
+          // curious head tilt, turn banking, braking follow-through, and secondary spring tail)
+          if (!reduced) {
+            const muteLiving =
+              Boolean(speechlessPose) ||
+              idlePlayActiveNow ||
+              Boolean(groomPose) ||
+              petRes.active ||
+              yarn.dragging ||
+              fileDragging ||
+              playPounceAir > 0.12 ||
+              playPounceCrouch > 0.25;
+            rawPose = playLivingMotion.apply(rawPose, {
+              dt,
+              state: lastCatFrame.state,
+              petX: drawX,
+              petY: drawY,
+              pointerX: lastPointerClient.x,
+              pointerY: lastPointerClient.y,
+              scale: drawScale,
+              species: config.species,
+              reducedMotion: reduced,
+              suppressed: muteLiving,
+              extraExertion: playPounceAir > 0.05 ? 0.88 : idlePlayActiveNow ? 0.65 : 0,
+              drowsyHint: idlePlayInPostPlayRest ? 0.72 : 0,
+            });
           }
         }
 

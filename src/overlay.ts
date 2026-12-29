@@ -1199,15 +1199,15 @@ function tick(nowMs: number): void {
       targetY,
       timeSec,
       config.followSpeed,
-      petDragPose || inShakeReaction,
-      pounceEnabled
+      petDragPose,
+      pounceEnabled && !inShakeReaction
     );
     const isPouncingNow = followed.pounceIntensity > 0.02;
     const chased = chase.sample(
       followed.x,
       followed.y,
       timeSec,
-      petDragPose || buttonsMask !== 0 || isPouncingNow,
+      petDragPose || isPouncingNow,
       pounceEnabled
     );
 
@@ -1347,6 +1347,7 @@ function tick(nowMs: number): void {
         keepOnTextCursor: config.keepOnTextCursor,
         pounceCharge: followed.pounceCharge,
         pounceIntensity: followed.pounceIntensity,
+        pouncePhase: followed.pouncePhase ?? 0,
         pounceDirX: followed.pounceDirX,
         pounceDirY: followed.pounceDirY,
         disabledActions: config.disabledActions,
@@ -1355,6 +1356,7 @@ function tick(nowMs: number): void {
         sleepVariants: true,
         pettingVariants: true,
         idlePlay: !config.disabledActions.includes('rest'),
+        livingMotion: true,
         appearance: {
           renderLook: config.renderLook,
           outlineWidth: config.outlineWidth,
