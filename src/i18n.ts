@@ -210,6 +210,16 @@ export interface LocaleStrings {
     aiStep2: string;
     aiStep3: string;
     aiModeSteps: Record<'rig3d-json' | 'blender-mesh' | 'coat-quick', [string, string, string]>;
+    promptPreviewAria: string;
+    extraActionsTitle: string;
+    extraActionsSub: string;
+    extraActionsSummary: string;
+    extraActions: Array<{
+      badge: string;
+      title: string;
+      desc: string;
+      tip: string;
+    }>;
     builtinTitle: (importedCount: number) => string;
     builtinSub: string;
     categoryAll: string;
@@ -471,9 +481,9 @@ const ZH: LocaleStrings = {
     label: '玛利喀斯 · 黑剑大狗狗',
     shortName: '玛利喀斯',
     description:
-      '艾尔登法环玛利喀斯 — WebGL2 片元内 2×2 SSAA 高清立体建模：黑金尖狼耳战盔与眉际眼缝、蓬松白鬃与三瓣白毛大尾巴、多道金边臂甲与弧形臀甲短甲条、手绘黑边轮廓与专属单个 Q 版死根。',
+      '艾尔登法环玛利喀斯 — WebGL2 片元内 2×2 SSAA 高清立体建模：黑金尖狼耳战盔与眉际眼缝、自然张嘴弯曲吐舌动画、蓬松白鬃与三瓣白毛大尾巴、手绘黑边轮廓与专属单个 Q 版死根。',
     badge: '艾尔登法环 · 黑剑 3D',
-    subText: 'WebGL2 2×2 SSAA · 手绘黑边 · 专属 Q 版死根',
+    subText: 'WebGL2 2×2 SSAA · 自然张嘴吐舌 · 专属 Q 版死根',
   },
   dock: {
     move: { label: '移动', touchLabel: '行走' },
@@ -595,39 +605,39 @@ const ZH: LocaleStrings = {
     },
   },
   pets: {
-    eyebrow: '开放 3D 宠物生态 · Open Pet Spec v2',
+    eyebrow: '开放 3D 宠物生态 · Open Pet Spec v2.1',
     title: '宠物工坊与开放生态',
     subtitle:
-      '不仅内置 25 只 3D 骨骼宠物，更全面开放创作与分享标准：复制提示词让 AI 直出 JSON 粘贴秒运行，或直接拖入 Blender / Tripo / Meshy 导出的 .glb / .obj 3D 模型，也可一键导出 .zip 分享给社区二创。',
+      '内置 25 只 3D 骨骼宠物，并全面开放创作与分享标准：导入自定义 JSON / .glb / .obj / .zip 即自动继承 16 组基础骨骼动画 + 熟睡防误触拖拽、4 种睡姿、4 种抚摸吐舌、Z 字登场与闲置玩球等全部额外动作。',
     ecoPills: [
-      'Open Pet Spec v2 开放标准',
-      '22 根 3D 骨骼 · 自动驱动 16 组动画',
+      'Open Pet Spec v2.1 开放标准',
+      '22 根 3D 骨骼 · 16 组基础 + 全套额外动作',
+      '熟睡 4 连点/抚摸唤醒 · 任意位置自由拖拽',
       '免打包直拖 .zip / .json / .glb / .obj',
-      '支持作者署名 · 开源协议 · 一键导出分享',
     ],
     importTitle: '多格式开放导入工作台',
     importSub:
-      '与内置 3D 宠物同源的<strong>真 3D 骨骼引擎</strong>：无需手动压缩，支持直接拖入 <code>.zip</code> 宠物包、<code>manifest.json</code>（<code>rig3d</code> / <code>coat</code>）、外部 <code>.glb</code> 或 <code>.obj + .mtl</code> 3D 模型，也支持把 AI 回复的 JSON 代码直接粘贴进来一键校验并生效。',
-    downloadTemplate: '下载创作模板包 .zip',
+      '与内置 3D 宠物同源的<strong>真 3D 骨骼与行为引擎</strong>：无需手动压缩，支持直接拖入 <code>.zip</code> 宠物包、<code>manifest.json</code>（<code>rig3d</code> / <code>coat</code>）、外部 <code>.glb</code> 或 <code>.obj + .mtl</code> 3D 模型，或粘贴 AI 回复 JSON 立即校验生效，自动拥有自然张嘴吐舌与全套互动动作。',
+    downloadTemplate: '下载 v2.1 创作模板包 .zip',
     pasteJsonOpen: '粘贴 AI JSON 导入',
     pasteJsonClose: '收起 JSON 粘贴区',
     chooseZip: '选择文件导入',
     dropzoneAria: '拖拽或点击导入 .zip / .json / .glb / .obj 3D 宠物文件',
     dropzoneStrong: '直接拖入 .zip / .json / .glb / .obj（可多选附带 .mtl 与音效），或点击选择',
-    dropzoneSpan: '自动容错识别骨骼别名与材质，并自动封装为标准 <code>.zip</code> 持久化与随时导出分享',
+    dropzoneSpan: '自动容错识别骨骼别名与嘴舌配色，封装为标准 <code>.zip</code> 持久化并自动继承全部额外动作',
     pasteJsonTitle: '直接粘贴 AI 生成的整段回复或 manifest.json',
     pasteJsonHint: '无需删掉多余文字或 ```json 代码块，也不必手动打 zip — 点击导入即可自动提取、校验并激活新宠物。',
     pasteJsonPlaceholder: '将 AI 输出的整段回复或 { "format": "cursor-xii-animal", ... } 粘贴到这里...',
     pasteJsonSubmit: '校验并一键导入',
     pasteJsonClear: '清空',
     emptyImported:
-      '尚未导入自定义宠物。点击上方「粘贴 AI JSON 导入」或直接拖入 <code>.zip / .json / .glb / .obj</code> 即可体验；也可以下载「创作模板包 .zip」（内含 <code>.obj</code> 示例、Blender 一键导出脚本与三套 AI 提示词）。',
+      '尚未导入自定义宠物。点击上方「粘贴 AI JSON 导入」或直接拖入 <code>.zip / .json / .glb / .obj</code> 即可体验；也可下载「v2.1 创作模板包 .zip」（内含 <code>.obj</code> 金冠示例、翻肚皮/张嘴吐舌模板、Blender 导出脚本、<code>OPEN_SPEC.json</code> 与三套已同步额外动作的 AI 提示词）。',
     apiHintLabel: '开放 SDK：',
-    copySchemaBtn: '复制开放规范 JSON',
+    copySchemaBtn: '复制开放规范 v2.1',
     copiedSchemaBtn: '已复制规范 ✓',
-    aiTitle: 'AI 宠物创作提示词工坊（3 种创作路径）',
+    aiTitle: 'AI 宠物创作提示词工坊（3 种路径 · 已同步额外动作）',
     aiSub:
-      '按你的工具偏好切换提示词，复制给任意 AI（ChatGPT / Claude / Gemini / DeepSeek 等），末尾填上想要的宠物设定即可产出符合 <code>Open Pet Spec v2</code> 的标准宠物。',
+      '三套提示词均已同步 <code>Open Pet Spec v2.1</code> 嘴舌配色（<code>mouthColor / tongueColor</code>）、翻肚皮腹部细节、翻滚防穿模与全部额外互动动作说明，复制给任意 AI 即可产出高完成度 3D 宠物。',
     aiModeRig3d: '⚡ 零工具直出 3D JSON（推荐）',
     aiModeBlender: '🧊 Blender · GLB 建模脚本',
     aiModeCoat: '🎨 极速品种换色涂装',
@@ -640,21 +650,64 @@ const ZH: LocaleStrings = {
     aiStep3: '复制 AI 回复，直接贴进上方「粘贴 AI JSON 导入」即可秒变桌面宠物',
     aiModeSteps: {
       'rig3d-json': [
-        '点击「一键复制当前提示词」发给任意 AI 助手',
-        '把末尾【】替换成你想创作的 3D 宠物形象与配饰',
+        '点击「一键复制当前提示词」发给任意 AI 助手（已含额外动作与吐舌/翻肚皮规范）',
+        '把末尾【】替换成你想创作的 3D 宠物形象、肚皮毛色与配饰',
         '把 AI 输出整段粘贴进上方「粘贴 AI JSON 导入」即可秒运行（免打包）',
       ],
       'blender-mesh': [
-        '复制 Blender 建模提示词，让 AI 生成可运行的 Blender <code>.py</code> 脚本',
-        '在 Blender 中运行脚本自动建模并导出带骨骼命名的 <code>.glb</code> 或 <code>.zip</code>',
-        '把导出的 <code>.glb</code>（或 <code>.obj + .mtl</code> / <code>.zip</code>）直接拖入上方自动绑骨',
+        '复制 Blender 建模提示词，让 AI 生成含完整 360° 与腹部细节的 <code>.py</code> 脚本',
+        '在 Blender 中运行脚本自动建模并导出带 22 骨骼命名的 <code>.glb</code> 或 <code>.zip</code>',
+        '把导出的 <code>.glb</code>（或 <code>.obj + .mtl</code> / <code>.zip</code>）直接拖入上方自动绑骨并继承全套动作',
       ],
       'coat-quick': [
-        '复制极速涂装提示词发给 AI，只需 25 行 JSON 即可定制全新毛色品种',
-        '自定义主毛色、条纹、肚皮、瞳色、耳朵粉度与 12 套内置宠物音色',
-        '把 AI 生成的 JSON 粘贴进上方「粘贴 AI JSON 导入」立刻生效并可导出分享',
+        '复制极速涂装提示词发给 AI，只需 25 行 JSON 即可定制全新毛色品种与玩具偏好',
+        '自定义主毛色、条纹、翻肚皮毛色（<code>belly</code>）、瞳色与 12 套内置宠物音色',
+        '把 AI 生成的 JSON 粘贴进上方「粘贴 AI JSON 导入」立刻拥有全部互动动作并可导出分享',
       ],
     },
+    promptPreviewAria: 'AI 宠物提示词预览代码区',
+    extraActionsTitle: '导入宠物自动继承的额外动作与模板规范',
+    extraActionsSub:
+      '无论是 AI 生成的 <code>rig3d</code> JSON、Blender 导出的 <code>.glb/.obj</code> 还是 <code>coat</code> 涂装，导入后均自动驱动以下 6 大扩展行为模块，无需手写任何关键帧。',
+    extraActionsSummary: '展开 / 收起 6 大额外动作与模板适配清单',
+    extraActions: [
+      {
+        badge: '熟睡守护 + 拖拽',
+        title: '4 种随机睡姿 · 熟睡防误触与任意拖拽',
+        desc: '入睡轮换「团成毛球 / 四脚朝天 / 摊平大字 / 趴睡」；熟睡（出现 Zzz）后正常滑过鼠标不打扰，需点击宠物 4 次或持续抚摸才原地醒来，且可直接拖拽到屏幕任意角落。',
+        tip: '模板建议：给 chest / pelvis 腹部留浅色毛或花纹，四脚朝天睡姿更可爱。',
+      },
+      {
+        badge: '抚摸 + 自然吐舌',
+        title: '4 种抚摸变体 · 先张嘴再弯曲吐舌',
+        desc: '抚摸随机触发「吐舌摇身 / 翻肚皮蹬腿 / 拱手踩奶 / 转圈撒娇」；张嘴吐舌采用两段式自然动力学（下颌先张开 → 弯曲粉舌滑出微颤 → 闭嘴前收回），彻底告别僵硬闪舌头。',
+        tip: '模板字段：face.mouth: true + mouthColor / tongueColor / blushColor / fangs。',
+      },
+      {
+        badge: '登场 + 自娱自乐',
+        title: '切宠 Z 字奔跑登场 · 闲置玩球后必入睡',
+        desc: '切换宠物时由远及近 Z 字小跑打招呼；静止 3.5 秒后概率触发拍球追球、抱球翻滚或追尾巴，玩耍结束后乖乖歇息 2.5 秒再必然进入睡眠。',
+        tip: '模板字段：顶层 toyBall 支持 "yarn"（毛线球）或 "deathroot"（Q 版死根）。',
+      },
+      {
+        badge: '敏捷跟鼠 + 翻滚',
+        title: '蓄力扭屁股前扑 · 晕晕摔倒与滚轮翻滚',
+        desc: '疾速甩鼠自动压低重心扭屁股蓄力并抛物线前扑落地缓冲；猛晃鼠标触发眩晕转倒，滚轮/双指滑动缩成球翻滚。',
+        tip: '模板防穿模：长披风/翅膀加 hiddenWhen: ["roll"]，武器加 hideOnRoll: true。',
+      },
+      {
+        badge: '理毛 + 无语 + 微动态',
+        title: '坐姿舔爪挠耳 · 无语 (...) 与 6 层有机生命感',
+        desc: '待机自动穿插舔爪与眨眼挠耳、追不上鼠标时坐下弹出 ... 无语反应，叠加动态呼吸、非周期眨眼、耳雷达、好奇歪头、转向倾斜与弹簧尾巴。',
+        tip: '骨骼适配：按 earL / earR / head / tail 标准命名即可自动获得微动态。',
+      },
+      {
+        badge: 'v2.1 示范模板包',
+        title: '一键下载模板包 · 含 .obj 与 Blender 脚本',
+        desc: '「柴犬小骑士 v2.1」模板包内已完整配置嘴舌配色、腹部毛色、翻滚隐藏披风、外挂 .obj 金冠、OPEN_SPEC.json、BLENDER_EXPORT_GUIDE.py 与三套最新 AI 提示词。',
+        tip: '参考包：内置「玛利喀斯」也支持一键导出参考 .zip 对照学习。',
+      },
+    ],
     builtinTitle: (importedCount) =>
       `内置 25 只 3D 宠物图鉴${importedCount > 0 ? ` · 已导入 ${importedCount} 只社区/自建宠物` : ''}`,
     builtinSub:
@@ -933,9 +986,9 @@ const EN: LocaleStrings = {
     label: 'Maliketh, the Black Blade',
     shortName: 'Maliketh',
     description:
-      'Elden Ring Maliketh — WebGL2 in-shader 2×2 SSAA 3D model with black-gold pointed wolf ears, gothic visor slit, lush white mane & fluffy tail plume, multi-band arm/leg armor, comic ink outline, and a single chibi Deathroot toy.',
+      'Elden Ring Maliketh — WebGL2 in-shader 2×2 SSAA 3D model with black-gold pointed wolf ears, gothic visor slit, natural open-mouth drooping tongue animation, lush white mane & fluffy tail plume, comic ink outline, and a single chibi Deathroot toy.',
     badge: 'Elden Ring · 3D Rig',
-    subText: 'WebGL2 2×2 SSAA · Comic Black Ink · Chibi Deathroot',
+    subText: 'WebGL2 2×2 SSAA · Natural Open-Mouth Tongue · Chibi Deathroot',
   },
   dock: {
     move: { label: 'Move', touchLabel: 'Walk' },
@@ -1058,39 +1111,39 @@ To do
     },
   },
   pets: {
-    eyebrow: 'Open 3D Pet Ecosystem · Spec v2',
+    eyebrow: 'Open 3D Pet Ecosystem · Spec v2.1',
     title: 'Pet Workshop & Open Ecosystem',
     subtitle:
-      'Switch among 25 built-in 3D skeletal pets or build & share your own: paste AI-generated JSON straight into the app, drop .glb / .obj meshes from Blender/Tripo/Meshy, or export .zip packs for the community.',
+      'Switch among 25 built-in 3D skeletal pets or import your own JSON / .glb / .obj / .zip — every imported companion automatically inherits all 16 core skeletal clips plus deep-sleep drag & guard, 4 sleep poses, 4 petting tongue expressions, Z-run entrance, and idle toy-ball play.',
     ecoPills: [
-      'Open Pet Spec v2 Standard',
-      '22 3D Bones · 16 Auto Animations',
+      'Open Pet Spec v2.1 Standard',
+      '22 3D Bones · 16 Core + Full Extra Actions',
+      'Deep-Sleep 4-Click / Pet Wake · Drag Anywhere',
       'Direct .zip / .json / .glb / .obj Drop',
-      'Author Attribution · License · Shareable .zip',
     ],
     importTitle: 'Open Multi-Format Import Studio',
     importSub:
-      'Powered by the same <strong>true 3D skeletal engine</strong> as the built-in pets: drop <code>.zip</code> packs, raw <code>manifest.json</code> (<code>rig3d</code> / <code>coat</code>), external <code>.glb</code> or <code>.obj + .mtl</code> meshes directly without zipping — or paste raw AI replies for instant validation & playback.',
-    downloadTemplate: 'Download Starter Kit .zip',
+      'Powered by the same <strong>true 3D skeletal & behavior engine</strong> as the built-in pets: drop <code>.zip</code> packs, raw <code>manifest.json</code> (<code>rig3d</code> / <code>coat</code>), external <code>.glb</code> or <code>.obj + .mtl</code> meshes directly without zipping — or paste raw AI replies for instant validation, natural open-mouth tongue expression, and full extra actions.',
+    downloadTemplate: 'Download v2.1 Starter Kit .zip',
     pasteJsonOpen: 'Paste AI JSON',
     pasteJsonClose: 'Hide JSON Paste',
     chooseZip: 'Choose Files',
     dropzoneAria: 'Drag and drop or click to import .zip / .json / .glb / .obj 3D pet files',
     dropzoneStrong: 'Drop .zip, .json, .glb, or .obj (+ .mtl & audio) here, or click to browse',
-    dropzoneSpan: 'Auto-repairs common bone/material aliases and packs cleanly into a shareable <code>.zip</code>',
+    dropzoneSpan: 'Auto-repairs bone aliases & mouth/tongue colors, packs cleanly into a shareable <code>.zip</code>, and inherits all extra behaviors',
     pasteJsonTitle: 'Paste a full AI reply or manifest.json directly',
     pasteJsonHint: 'No need to strip prose, remove ```json fences, or create a zip manually — click Import to validate & activate immediately.',
     pasteJsonPlaceholder: 'Paste raw AI output or { "format": "cursor-xii-animal", ... } here...',
     pasteJsonSubmit: 'Validate & Import',
     pasteJsonClear: 'Clear',
     emptyImported:
-      'No custom pets imported yet. Click "Paste AI JSON" above, drop any <code>.zip / .json / .glb / .obj</code> file here, or download the Starter Kit .zip (includes <code>.obj</code> demo, Blender export script, and 3 AI prompt modes).',
+      'No custom pets imported yet. Click "Paste AI JSON" above, drop any <code>.zip / .json / .glb / .obj</code> file here, or download the v2.1 Starter Kit .zip (includes <code>.obj</code> crown demo, belly-up & open-mouth tongue template, Blender export script, <code>OPEN_SPEC.json</code>, and 3 synced AI prompt modes).',
     apiHintLabel: 'Open SDK:',
-    copySchemaBtn: 'Copy Open Spec JSON',
+    copySchemaBtn: 'Copy Open Spec v2.1',
     copiedSchemaBtn: 'Spec Copied ✓',
-    aiTitle: 'AI Pet Creator Prompt Studio (3 Paths)',
+    aiTitle: 'AI Pet Creator Prompt Studio (3 Paths · Extra Actions Synced)',
     aiSub:
-      'Choose a creation path and paste the prompt into any AI assistant (ChatGPT, Claude, Gemini, DeepSeek, etc.) with your pet concept at the end to generate an <code>Open Pet Spec v2</code> companion.',
+      'All three prompts are synced with <code>Open Pet Spec v2.1</code> — including <code>mouthColor / tongueColor</code>, belly-up anatomy tips, roll anti-clipping, and all automatically inherited extra pet behaviors.',
     aiModeRig3d: '⚡ Zero-Tool 3D JSON (Recommended)',
     aiModeBlender: '🧊 Blender · GLB Script',
     aiModeCoat: '🎨 Quick Breed Coat',
@@ -1103,21 +1156,64 @@ To do
     aiStep3: 'Paste the AI reply straight into "Paste AI JSON" above — no zipping needed',
     aiModeSteps: {
       'rig3d-json': [
-        'Click "Copy Active Prompt" and send it to any AI assistant',
-        'Replace the bracketed concept at the end with your 3D pet & gear',
+        'Click "Copy Active Prompt" and send it to any AI assistant (includes extra actions, tongue & belly-up guide)',
+        'Replace the bracketed concept at the end with your 3D pet, belly fur & signature gear',
         'Paste the raw AI reply into "Paste AI JSON" above to play instantly (no zip required)',
       ],
       'blender-mesh': [
-        'Copy the Blender prompt to generate a runnable Blender <code>.py</code> modeling script',
-        'Run it in Blender to export a bone-named <code>.glb</code> or shareable <code>.zip</code>',
-        'Drop the exported <code>.glb</code> (or <code>.obj + .mtl</code> / <code>.zip</code>) above for auto-rigging',
+        'Copy the Blender prompt to generate a runnable <code>.py</code> modeling script with full 360° & belly detail',
+        'Run it in Blender to export a 22-bone-named <code>.glb</code> or shareable <code>.zip</code>',
+        'Drop the exported <code>.glb</code> (or <code>.obj + .mtl</code> / <code>.zip</code>) above for auto-rigging & all extra actions',
       ],
       'coat-quick': [
-        'Copy the Quick Coat prompt — just 25 lines of JSON define a brand-new breed',
-        'Customize fur, stripes, belly, eyes, ears, and pick from 12 built-in voice banks',
-        'Paste the JSON into "Paste AI JSON" above to activate and export for sharing',
+        'Copy the Quick Coat prompt — just 25 lines of JSON define a new breed & toy preference',
+        'Customize fur, stripes, belly-up fur (<code>belly</code>), eyes, and pick from 12 built-in voice banks',
+        'Paste the JSON into "Paste AI JSON" above to unlock all extra interactions and export for sharing',
       ],
     },
+    promptPreviewAria: 'AI pet creator prompt preview code block',
+    extraActionsTitle: 'Automatically Inherited Extra Actions & Template Sync',
+    extraActionsSub:
+      'Every imported <code>rig3d</code> JSON, Blender <code>.glb/.obj</code> mesh, or <code>coat</code> pack automatically drives all 6 extra behavior modules below — zero manual keyframing required.',
+    extraActionsSummary: 'Expand / collapse 6 extra action modules & template tips',
+    extraActions: [
+      {
+        badge: 'Deep Sleep + Drag',
+        title: '4 Sleep Poses · Deep-Sleep Guard & Drag Anywhere',
+        desc: 'Cycles curled ball, belly-up, sprawl flat, and classic loaf. Once in deep sleep (ZZZ active), normal mouse movement does not wake the pet — wake in place via 4 clicks on the pet or continuous petting, and freely drag the sleeping pet anywhere.',
+        tip: 'Template tip: add contrasting fur on chest/pelvis belly so belly-up naps look adorable.',
+      },
+      {
+        badge: 'Petting + Tongue',
+        title: '4 Petting Variants · Natural Open-Mouth Tongue',
+        desc: 'Randomly plays open-mouth drooping tongue wiggle, belly-up kick rub, nuzzle-knead, or joyful spin. Mouth kinetics hinge the jaw open first before smoothly gliding out a curved pink tongue and retracting before closing.',
+        tip: 'Template fields: face.mouth: true + mouthColor / tongueColor / blushColor / fangs.',
+      },
+      {
+        badge: 'Entrance + Play',
+        title: 'Switch Z-Run Greeting · Idle Toy-Ball Play -> Sleep',
+        desc: 'Sprints in from afar along a Z-curve with a greeting when switched. After 3.5s idle, probabilistically bats & chases its toy ball, hug-rolls, or chases its tail, rests calmly for 2.5s, then always falls asleep.',
+        tip: 'Template field: top-level toyBall supports "yarn" or "deathroot".',
+      },
+      {
+        badge: 'Pounce + Roll',
+        title: 'Stalking Crouch-Wiggle Pounce · Dizzy & Scroll Roll',
+        desc: 'Fast mouse flicks trigger a stalking butt-wiggle crouch, parabolic forward leap, and cushioned landing; hard shakes trigger dizzy spin-fall; scroll & touchpad swipes curl into a rolling ball.',
+        tip: 'Anti-clip tip: set hiddenWhen: ["roll"] on long capes/wings and hideOnRoll: true on weapons.',
+      },
+      {
+        badge: 'Groom + Living',
+        title: 'Idle Grooming · Speechless (...) & 6-Layer Micro-Life',
+        desc: 'Mixes sitting paw-licks and winking ear-scratches, deadpan (...) pauses when outrun, plus dynamic breathing, aperiodic blinking, ear radar, head tilt, turn banking, and secondary spring tail.',
+        tip: 'Bone sync: standard earL / earR / head / tail names receive micro-life automatically.',
+      },
+      {
+        badge: 'v2.1 Starter Kit',
+        title: 'One-Click Starter Template · .obj + Blender Script',
+        desc: 'Starter Shiba Knight v2.1 ships with mouth/tongue colors, belly patch, roll-hidden cape, external .obj crown, OPEN_SPEC.json, BLENDER_EXPORT_GUIDE.py, and all 3 updated AI prompts.',
+        tip: 'Reference pack: built-in Maliketh can also be exported as a reference .zip anytime.',
+      },
+    ],
     builtinTitle: (importedCount) =>
       `25 Built-in 3D Pets${importedCount > 0 ? ` · ${importedCount} Custom Imported` : ''}`,
     builtinSub:

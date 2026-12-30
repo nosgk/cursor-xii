@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it, afterEach } from 'vitest';
 import { strToU8, zipSync } from 'fflate';
 import {
+  ANIMAL_PACK_SCHEMA_INFO,
   AnimalPackError,
   buildAnimalZip,
   createMaliketh3DZip,
@@ -14,6 +15,7 @@ import {
   parseAnimalZip,
   type AnimalPackManifest,
 } from '../engine/animalPack';
+import { getAiPetCreatorPrompt, type AiPetPromptMode } from '../engine/aiPetPrompt';
 import {
   animalRegistry,
   BUILTIN_PET_ORDER,
@@ -342,11 +344,40 @@ describe('Open Custom 3D Animal ZIP Pack parser, 3D Maliketh, & OBJ/GLB loaders'
     expect(picked).toBe('starlight-fox');
     expect(getPetToyBallVariant('starlight-fox')).toBe('deathroot');
     expect(getPetToyBallVariant('orange-cat')).toBe('yarn');
-    expect(api.getAiPrompt('zh', 'rig3d-json')).toContain('Open Pet Spec v2');
+    expect(api.getAiPrompt('zh', 'rig3d-json')).toContain('Open Pet Spec v2.1');
     expect(api.getAiPrompt('zh', 'blender-mesh')).toContain('export_scene.gltf');
     expect(api.getAiPrompt('zh', 'coat-quick')).toContain('"kind": "coat"');
     expect(api.getAiPrompt('en', 'blender-mesh')).toContain('Auto-Rigging Bone Node');
     expect(api.getSchemaInfo().directImportExtensions).toContain('.glb');
     expect(api.getSchemaInfo().audioPresets).toHaveLength(12);
+
+    // 5. Open Pet Spec v2.1 extra-action sync & starter template v2.1 fields
+    expect(ANIMAL_PACK_SCHEMA_INFO.specName).toContain('v2.1');
+    expect(ANIMAL_PACK_SCHEMA_INFO.baseAnimations).toHaveLength(16);
+    expect(ANIMAL_PACK_SCHEMA_INFO.extraBehaviors.deepSleepInteraction.wakeByClicksOnPet).toBe(4);
+    expect(ANIMAL_PACK_SCHEMA_INFO.extraBehaviors.deepSleepInteraction.freeDragAnywhere).toBe(true);
+    expect(ANIMAL_PACK_SCHEMA_INFO.extraBehaviors.sleepVariants).toHaveLength(4);
+    expect(ANIMAL_PACK_SCHEMA_INFO.extraBehaviors.pettingVariants).toHaveLength(4);
+    expect(ANIMAL_PACK_SCHEMA_INFO.faceFields).toContain('mouthColor');
+    expect(ANIMAL_PACK_SCHEMA_INFO.faceFields).toContain('tongueColor');
+
+    expect(tpl.manifest.packVersion).toBe('2.1.0');
+    expect(tpl.manifest.rig3d?.face?.mouthColor).toBe('#691D2E');
+    expect(tpl.manifest.rig3d?.face?.tongueColor).toBe('#F38A9C');
+    const readmeText = new TextDecoder().decode(tpl.files['README.txt']);
+    const promptMdText = new TextDecoder().decode(tpl.files['AI_PROMPT.md']);
+    expect(readmeText).toContain('4');
+    expect(readmeText).toContain('mouthColor');
+    expect(promptMdText).toContain('Open Pet Spec v2.1');
+    expect(promptMdText).toContain('tongueColor');
+
+    const modes: AiPetPromptMode[] = ['rig3d-json', 'blender-mesh', 'coat-quick'];
+    for (const mode of modes) {
+      const enPrompt = getAiPetCreatorPrompt('en', mode);
+      expect(/[\u4e00-\u9fff]/.test(enPrompt), `EN ${mode} prompt must not contain CJK`).toBe(false);
+      expect(enPrompt).toContain('v2.1');
+      const zhPrompt = getAiPetCreatorPrompt('zh', mode);
+      expect(zhPrompt).toContain('v2.1');
+    }
   });
 });

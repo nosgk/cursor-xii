@@ -2700,3 +2700,624 @@ export function applyOrganicPouncePose(
   return pose;
 }
 
+// ============================================================================
+// 9. DEEP-SLEEP INTERACTION CONTROLLER
+//    (Ignore Normal Mouse Move -> Wake via 4 Clicks or Continuous Petting,
+//     AND Freely Drag Sleeping Pet to Any Screen / Stage Position!)
+// ============================================================================
+
+export const DEEP_SLEEP_WAKE_CLICKS = 4;
+export const DEEP_SLEEP_CLICK_WINDOW_MS = 8500;
+export const DEEP_SLEEP_DRAG_SLOP_PX = 6;
+export const DEEP_SLEEP_PET_DURATION_SEC = 1.2;
+export const DEEP_SLEEP_PET_MIN_REVERSALS = 2;
+export const DEEP_SLEEP_PET_MIN_PATH_PX = 160;
+
+export type DeepSleepWakeReason = 'clicks' | 'petting' | null;
+
+export interface DeepSleepStepInput {
+  /** Whether the pet is currently in deep sleep (ZZZ active). */
+  active: boolean;
+  /** Frame delta time in seconds. */
+  dt: number;
+  /** Current monotonic timestamp in ms. */
+  nowMs: number;
+  /** Initial / fallback pet anchor position when entering deep sleep. */
+  petX: number;
+  petY: number;
+  /** Current raw cursor/pointer position in the same coordinate space as petX/petY. */
+  pointerX: number;
+  pointerY: number;
+  /** Whether primary mouse button (or touch) is currently held down. */
+  pointerPressed: boolean;
+  /** True on the exact frame a primary click/press happened (covers fast down+up within 1 frame). */
+  pointerClick?: boolean;
+  /** Current visual pet scale. */
+  scale: number;
+  /** Viewport bounds for clamping dragged position (<= 0 disables clamping). */
+  boundsW?: number;
+  boundsH?: number;
+}
+
+export interface DeepSleepStepResult {
+  /** True while deep sleep lock is actively guarding the pet against normal mouse moves. */
+  locked: boolean;
+  /** Current anchored pet position (updated live while dragging the sleeping pet). */
+  x: number;
+  y: number;
+  /** Non-null on the exact frame the pet wakes via 4 clicks or continuous petting. */
+  wakeReason: DeepSleepWakeReason;
+  /** True while the user is actively dragging the deeply sleeping pet. */
+  dragging: boolean;
+  /** True while the user is hovering the sleeping pet (useful for grab cursor affordance). */
+  hoveringPet: boolean;
+  /** True on the single frame a poke click (1..3) landed on the sleeping pet. */
+  pokeTriggered: boolean;
+  /** Current accumulated poke click count (0..4). */
+  clickCount: number;
+  /** Continuous petting progress toward waking (0..1). */
+  petProgress: number;
+  /** True while drag, poke stir, drop settle, or petting visual feedback needs smooth high-FPS rendering. */
+  animatingFeedback: boolean;
+}
+
+/**
+ * Manages all interactions during deep sleep (`熟睡状态`):
+ * - Normal mouse movement, off-pet clicks, and off-pet drags do NOT wake the pet.
+ * - Clicking ON the pet 4 times wakes it up in place (clicks 1..3 give cute drowsy stirs).
+ * - Continuously petting (back-and-forth / circular rubbing) ON the pet wakes it happily in place.
+ * - Pressing and dragging ON the pet moves the sleeping pet smoothly to ANY position without waking it!
+ */
+export class DeepSleepInteractionController {
+  private active = false;
+  private posX = 0;
+  private posY = 0;
+
+  private clickCount = 0;
+  private lastClickMs = -1e9;
+  private pokePulse = 0;
+  private pokeSide: 1 | -1 = 1;
+  private settlePulse = 0;
+
+  private prevPressed = false;
+  private pressPending = false;
+  private dragging = false;
+  private downX = 0;
+  private downY = 0;
+  private downMs = 0;
+  private grabOffsetX = 0;
+  private grabOffsetY = 0;
+  private dragLift = 0;
+  private dragVelX = 0;
+  private dragVelY = 0;
+
+  private petProgress = 0;
+  private petActiveTime = 0;
+  private petPath = 0;
+  private petReversals = 0;
+  private petIdleTime = 0;
+  private lastPtrX = Number.NaN;
+  private lastPtrY = Number.NaN;
+  private strokeStartX = Number.NaN;
+  private strokeStartY = Number.NaN;
+  private lastStrokeUx = 0;
+  private lastStrokeUy = 0;
+  private hoveringPet = false;
+  private feedbackClock = 0;
+
+  reset(): void {
+    this.active = false;
+    this.clickCount = 0;
+    this.lastClickMs = -1e9;
+    this.pokePulse = 0;
+    this.settlePulse = 0;
+    this.prevPressed = false;
+    this.pressPending = false;
+    this.dragging = false;
+    this.dragLift = 0;
+    this.dragVelX = 0;
+    this.dragVelY = 0;
+    this.resetPetting();
+    this.hoveringPet = false;
+    this.lastPtrX = Number.NaN;
+    this.lastPtrY = Number.NaN;
+  }
+
+  private resetPetting(): void {
+    this.petProgress = 0;
+    this.petActiveTime = 0;
+    this.petPath = 0;
+    this.petReversals = 0;
+    this.petIdleTime = 0;
+    this.strokeStartX = Number.NaN;
+    this.strokeStartY = Number.NaN;
+    this.lastStrokeUx = 0;
+    this.lastStrokeUy = 0;
+  }
+
+  get isLocked(): boolean {
+    return this.active;
+  }
+
+  get isDragging(): boolean {
+    return this.active && this.dragging;
+  }
+
+  get isHoveringPet(): boolean {
+    return this.active && this.hoveringPet;
+  }
+
+  get currentClickCount(): number {
+    return this.clickCount;
+  }
+
+  get currentPetProgress(): number {
+    return this.petProgress;
+  }
+
+  get position(): { x: number; y: number } {
+    return { x: this.posX, y: this.posY };
+  }
+
+  /** Generous elliptical hit-test centered on the sleeping pet's visual body. */
+  hitTest(px: number, py: number, scale: number, marginMul = 1.0): boolean {
+    const sc = Math.max(0.45, scale || 1);
+    const cx = this.posX;
+    const cy = this.posY - 14 * sc;
+    const rx = Math.max(46, 56 * sc) * marginMul;
+    const ry = Math.max(38, 46 * sc) * marginMul;
+    const nx = (px - cx) / rx;
+    const ny = (py - cy) / ry;
+    return nx * nx + ny * ny <= 1;
+  }
+
+  private clampPos(x: number, y: number, scale: number, boundsW = 0, boundsH = 0): { x: number; y: number } {
+    if (boundsW <= 0 || boundsH <= 0) return { x, y };
+    const sc = Math.max(0.45, scale || 1);
+    const padX = clamp(24 * sc, 16, Math.max(16, boundsW * 0.25));
+    const padTop = clamp(32 * sc, 20, Math.max(20, boundsH * 0.25));
+    const padBot = clamp(14 * sc, 10, Math.max(10, boundsH * 0.25));
+    return {
+      x: clamp(x, padX, Math.max(padX, boundsW - padX)),
+      y: clamp(y, padTop, Math.max(padTop, boundsH - padBot)),
+    };
+  }
+
+  private registerPoke(nowMs: number, px: number): { woke: boolean } {
+    if (nowMs - this.lastClickMs > DEEP_SLEEP_CLICK_WINDOW_MS) {
+      this.clickCount = 0;
+    }
+    this.clickCount += 1;
+    this.lastClickMs = nowMs;
+    this.pokePulse = 1.0;
+    this.pokeSide = px >= this.posX ? -1 : 1;
+    if (this.clickCount >= DEEP_SLEEP_WAKE_CLICKS) {
+      return { woke: true };
+    }
+    return { woke: false };
+  }
+
+  /**
+   * Direct DOM-event helper for Playground (`main.ts`) pointerdown.
+   * Returns `true` if the press hit the deeply sleeping pet (and should be consumed by sleep drag/poke).
+   */
+  handlePointerDown(
+    x: number,
+    y: number,
+    nowMs: number,
+    scale: number
+  ): boolean {
+    if (!this.active) return false;
+    this.lastPtrX = x;
+    this.lastPtrY = y;
+    if (!this.hitTest(x, y, scale, 1.05)) {
+      return false;
+    }
+    this.pressPending = true;
+    this.dragging = false;
+    this.downX = x;
+    this.downY = y;
+    this.downMs = nowMs;
+    this.grabOffsetX = this.posX - x;
+    this.grabOffsetY = this.posY - y;
+    this.prevPressed = true;
+    return true;
+  }
+
+  /**
+   * Direct DOM-event helper for Playground (`main.ts`) pointerup.
+   * Returns `{ consumed, woke, pokeTriggered, dropped }`.
+   */
+  handlePointerUp(
+    x: number,
+    y: number,
+    nowMs: number
+  ): { consumed: boolean; woke: boolean; pokeTriggered: boolean; dropped: boolean } {
+    this.prevPressed = false;
+    if (!this.active || !this.pressPending) {
+      this.pressPending = false;
+      this.dragging = false;
+      return { consumed: false, woke: false, pokeTriggered: false, dropped: false };
+    }
+    this.pressPending = false;
+    if (this.dragging) {
+      this.dragging = false;
+      this.settlePulse = 1.0;
+      return { consumed: true, woke: false, pokeTriggered: false, dropped: true };
+    }
+    const heldMs = nowMs - this.downMs;
+    const moveDist = Math.hypot(x - this.downX, y - this.downY);
+    if (heldMs <= 650 && moveDist <= DEEP_SLEEP_DRAG_SLOP_PX * 3) {
+      const { woke } = this.registerPoke(nowMs, x);
+      if (woke) {
+        this.active = false;
+        return { consumed: true, woke: true, pokeTriggered: true, dropped: false };
+      }
+      return { consumed: true, woke: false, pokeTriggered: true, dropped: false };
+    }
+    return { consumed: true, woke: false, pokeTriggered: false, dropped: false };
+  }
+
+  /**
+   * Advances deep-sleep lock, drag-to-any-position, 4-click wake, and continuous petting wake.
+   * Safe to call every frame in both OverlayChoreography and Playground!
+   */
+  step(input: DeepSleepStepInput): DeepSleepStepResult {
+    const dt = clamp(input.dt, 0.001, 0.05);
+    const {
+      active,
+      nowMs,
+      petX,
+      petY,
+      pointerX,
+      pointerY,
+      pointerPressed,
+      pointerClick = false,
+      scale,
+      boundsW = 0,
+      boundsH = 0,
+    } = input;
+
+    this.feedbackClock += dt;
+
+    if (!active) {
+      if (this.active) {
+        this.reset();
+      }
+      this.posX = petX;
+      this.posY = petY;
+      return {
+        locked: false,
+        x: petX,
+        y: petY,
+        wakeReason: null,
+        dragging: false,
+        hoveringPet: false,
+        pokeTriggered: false,
+        clickCount: 0,
+        petProgress: 0,
+        animatingFeedback: false,
+      };
+    }
+
+    if (!this.active) {
+      this.active = true;
+      this.posX = petX;
+      this.posY = petY;
+      this.clickCount = 0;
+      this.lastClickMs = -1e9;
+      this.pokePulse = 0;
+      this.settlePulse = 0;
+      this.pressPending = false;
+      this.dragging = false;
+      this.dragLift = 0;
+      this.dragVelX = 0;
+      this.dragVelY = 0;
+      this.resetPetting();
+      this.prevPressed = pointerPressed;
+      this.lastPtrX = pointerX;
+      this.lastPtrY = pointerY;
+    }
+
+    // Expire stale poke counter cleanly after quiet window
+    if (this.clickCount > 0 && nowMs - this.lastClickMs > DEEP_SLEEP_CLICK_WINDOW_MS) {
+      this.clickCount = 0;
+    }
+
+    // Decay transient stir & settle pulses
+    if (this.pokePulse > 0) {
+      this.pokePulse = Math.max(0, this.pokePulse - dt / 0.34);
+    }
+    if (this.settlePulse > 0) {
+      this.settlePulse = Math.max(0, this.settlePulse - dt / 0.28);
+    }
+
+    let wakeReason: DeepSleepWakeReason = null;
+    let pokeTriggered = false;
+
+    // 1. Handle primary press / drag / click-release transitions
+    const justPressed = pointerPressed && !this.prevPressed;
+    const justReleased = !pointerPressed && this.prevPressed;
+    const quickOneFrameClick = pointerClick && !pointerPressed && !this.pressPending;
+
+    if (quickOneFrameClick) {
+      if (this.hitTest(pointerX, pointerY, scale, 1.05)) {
+        pokeTriggered = true;
+        const { woke } = this.registerPoke(nowMs, pointerX);
+        if (woke) {
+          wakeReason = 'clicks';
+        }
+      }
+    } else if (justPressed) {
+      if (this.hitTest(pointerX, pointerY, scale, 1.05)) {
+        this.pressPending = true;
+        this.dragging = false;
+        this.downX = pointerX;
+        this.downY = pointerY;
+        this.downMs = nowMs;
+        this.grabOffsetX = this.posX - pointerX;
+        this.grabOffsetY = this.posY - pointerY;
+      }
+    }
+
+    if (this.pressPending && pointerPressed) {
+      const moveFromDown = Math.hypot(pointerX - this.downX, pointerY - this.downY);
+      if (!this.dragging && moveFromDown >= DEEP_SLEEP_DRAG_SLOP_PX) {
+        this.dragging = true;
+        this.resetPetting();
+      }
+      if (this.dragging) {
+        const clamped = this.clampPos(
+          pointerX + this.grabOffsetX,
+          pointerY + this.grabOffsetY,
+          scale,
+          boundsW,
+          boundsH
+        );
+        const vx = (clamped.x - this.posX) / dt;
+        const vy = (clamped.y - this.posY) / dt;
+        const vAlpha = 1 - Math.exp(-dt / 0.045);
+        this.dragVelX += (clamp(vx, -2400, 2400) - this.dragVelX) * vAlpha;
+        this.dragVelY += (clamp(vy, -2400, 2400) - this.dragVelY) * vAlpha;
+        this.posX = clamped.x;
+        this.posY = clamped.y;
+      }
+    } else {
+      const vDecay = Math.exp(-dt / 0.06);
+      this.dragVelX *= vDecay;
+      this.dragVelY *= vDecay;
+    }
+
+    if (justReleased && this.pressPending) {
+      this.pressPending = false;
+      if (this.dragging) {
+        this.dragging = false;
+        this.settlePulse = 1.0;
+      } else if (nowMs - this.downMs <= 650) {
+        pokeTriggered = true;
+        const { woke } = this.registerPoke(nowMs, pointerX);
+        if (woke) {
+          wakeReason = 'clicks';
+        }
+      }
+    }
+    this.prevPressed = pointerPressed;
+
+    // Smooth lift blend while carrying/dragging the sleeping pet
+    const liftTarget = this.dragging ? 1 : 0;
+    this.dragLift += (liftTarget - this.dragLift) * (1 - Math.exp(-dt / (this.dragging ? 0.055 : 0.075)));
+    if (this.dragLift < 0.004) this.dragLift = 0;
+
+    // 2. Continuous petting detection ON the pet (only when not dragging/pressing and not already woken)
+    const onPet = this.hitTest(pointerX, pointerY, scale, this.petProgress > 0.05 ? 1.24 : 1.06);
+    this.hoveringPet = onPet || this.dragging;
+
+    if (!wakeReason && !this.dragging && !this.pressPending) {
+      const hasLast = Number.isFinite(this.lastPtrX) && Number.isFinite(this.lastPtrY);
+      const dx = hasLast ? pointerX - this.lastPtrX : 0;
+      const dy = hasLast ? pointerY - this.lastPtrY : 0;
+      const stepDist = Math.hypot(dx, dy);
+      const instSpeed = stepDist / dt;
+
+      if (onPet && stepDist >= 0.7 && instSpeed >= 18 && instSpeed <= 2400) {
+        this.petIdleTime = 0;
+        this.petPath += stepDist;
+        this.petActiveTime += dt;
+
+        if (!Number.isFinite(this.strokeStartX) || !Number.isFinite(this.strokeStartY)) {
+          this.strokeStartX = pointerX;
+          this.strokeStartY = pointerY;
+        } else {
+          const sx = pointerX - this.strokeStartX;
+          const sy = pointerY - this.strokeStartY;
+          const sLen = Math.hypot(sx, sy);
+          const minStroke = Math.max(10, 12 * Math.max(0.55, scale));
+          if (sLen >= minStroke) {
+            const ux = sx / sLen;
+            const uy = sy / sLen;
+            if (this.lastStrokeUx !== 0 || this.lastStrokeUy !== 0) {
+              const dot = ux * this.lastStrokeUx + uy * this.lastStrokeUy;
+              if (dot < 0.35) {
+                this.petReversals += 1;
+                this.lastStrokeUx = ux;
+                this.lastStrokeUy = uy;
+                this.strokeStartX = pointerX;
+                this.strokeStartY = pointerY;
+              } else if (sLen >= minStroke * 2.2) {
+                this.lastStrokeUx = ux;
+                this.lastStrokeUy = uy;
+                this.strokeStartX = pointerX;
+                this.strokeStartY = pointerY;
+              }
+            } else {
+              this.lastStrokeUx = ux;
+              this.lastStrokeUy = uy;
+              this.strokeStartX = pointerX;
+              this.strokeStartY = pointerY;
+            }
+          }
+        }
+
+        const minPath = DEEP_SLEEP_PET_MIN_PATH_PX * Math.max(0.75, scale);
+        const timeNorm = clamp01(this.petActiveTime / DEEP_SLEEP_PET_DURATION_SEC);
+        const pathNorm = clamp01(this.petPath / minPath);
+        const revNorm = clamp01(this.petReversals / DEEP_SLEEP_PET_MIN_REVERSALS);
+
+        if (this.petReversals === 0) {
+          // Single straight pass over the pet gives only a gentle stir and NEVER wakes it!
+          const cap = Math.min(0.18, Math.min(timeNorm, pathNorm) * 0.45);
+          this.petProgress = Math.max(this.petProgress, cap);
+        } else {
+          const target = clamp01(timeNorm * 0.45 + pathNorm * 0.35 + revNorm * 0.2);
+          this.petProgress = Math.max(this.petProgress, target);
+          if (
+            this.petReversals >= DEEP_SLEEP_PET_MIN_REVERSALS &&
+            this.petActiveTime >= DEEP_SLEEP_PET_DURATION_SEC * 0.85 &&
+            this.petPath >= minPath
+          ) {
+            this.petProgress = 1;
+            wakeReason = 'petting';
+          }
+        }
+      } else {
+        this.petIdleTime += dt;
+        const graceSec = onPet ? 0.45 : 0.25;
+        if (!onPet) {
+          this.strokeStartX = Number.NaN;
+          this.strokeStartY = Number.NaN;
+        }
+        if (this.petIdleTime > graceSec && this.petProgress > 0) {
+          const decayRate = onPet ? 0.42 : 0.68;
+          this.petProgress = Math.max(0, this.petProgress - dt * decayRate);
+          if (this.petProgress <= 0.01) {
+            this.resetPetting();
+          }
+        }
+      }
+    }
+
+    this.lastPtrX = pointerX;
+    this.lastPtrY = pointerY;
+
+    const outX = this.posX;
+    const outY = this.posY;
+    const outClickCount = this.clickCount;
+    const outPetProgress = this.petProgress;
+    const animatingFeedback =
+      this.dragging ||
+      this.dragLift > 0.01 ||
+      this.pokePulse > 0.01 ||
+      this.settlePulse > 0.01 ||
+      this.petProgress > 0.01;
+
+    if (wakeReason) {
+      this.reset();
+      this.posX = outX;
+      this.posY = outY;
+      return {
+        locked: false,
+        x: outX,
+        y: outY,
+        wakeReason,
+        dragging: false,
+        hoveringPet: false,
+        pokeTriggered,
+        clickCount: outClickCount,
+        petProgress: outPetProgress,
+        animatingFeedback: true,
+      };
+    }
+
+    return {
+      locked: true,
+      x: outX,
+      y: outY,
+      wakeReason: null,
+      dragging: this.dragging,
+      hoveringPet: this.hoveringPet,
+      pokeTriggered,
+      clickCount: outClickCount,
+      petProgress: outPetProgress,
+      animatingFeedback,
+    };
+  }
+
+  /**
+   * Applies cute drowsy feedback (drag carry lift/sway, drop settle cushion, poke stir,
+   * click-3 half-cracked peek, and continuous petting blissful purr/hearts) onto the sleep pose.
+   */
+  applyPoseFeedback(basePose: CatPoseData, species?: string): CatPoseData {
+    if (
+      this.dragLift <= 0.005 &&
+      this.settlePulse <= 0.005 &&
+      this.pokePulse <= 0.005 &&
+      this.petProgress <= 0.02
+    ) {
+      return basePose;
+    }
+
+    const pose = clonePose(basePose);
+    const crab = isCrabAnimal(species);
+    const spider = isSpiderAnimal(species);
+
+    // 1. Gentle sleepy carry lift & drag-velocity sway while moving the sleeping pet
+    if (this.dragLift > 0.005) {
+      const l = smooth01(this.dragLift);
+      pose.root.y += 5.5 * l;
+      const sway = clamp(this.dragVelX * 0.00018, -0.14, 0.14) * l;
+      pose.root.roll += sway;
+      pose.head.roll -= sway * 0.45;
+      if (!spider) {
+        pose.tail.curlSide += clamp(-this.dragVelX * 0.00055, -0.35, 0.35) * l;
+      }
+      pose.shadow.scale *= 1 - 0.06 * l;
+      pose.shadow.alpha *= 1 - 0.22 * l;
+    }
+
+    // 2. Soft cushioned drop settle when released at the new position
+    if (this.settlePulse > 0.005) {
+      const s = Math.sin(this.settlePulse * Math.PI) * this.settlePulse;
+      pose.root.squash = clamp(pose.root.squash + 0.06 * s, 0.84, 1.2);
+    }
+
+    // 3. Cute drowsy stir on clicks 1..3 (click 3 gives a brief half-open sleepy eye peek!)
+    if (this.pokePulse > 0.005) {
+      const stir = Math.sin(this.pokePulse * Math.PI) * this.pokePulse;
+      const intensity = 0.65 + 0.2 * Math.min(3, this.clickCount);
+      pose.root.squash = clamp(pose.root.squash + 0.05 * stir * intensity, 0.84, 1.22);
+      if (!crab) {
+        pose.head.roll += this.pokeSide * 10 * DEG * stir * intensity;
+        pose.head.y += 1.2 * stir * intensity;
+      }
+      pose.earL.splay += 24 * DEG * stir * intensity;
+      pose.earR.splay += 16 * DEG * stir * intensity;
+      if (!spider) {
+        pose.tail.curlSide += this.pokeSide * 22 * DEG * stir * intensity;
+      }
+      if (this.clickCount >= DEEP_SLEEP_WAKE_CLICKS - 1) {
+        pose.eyes.open = Math.max(pose.eyes.open, 0.26 * stir);
+      }
+    }
+
+    // 4. Blissful purr, happy smile, tiny hearts & fading ZZZ while being continuously petted
+    if (this.petProgress > 0.02) {
+      const p = smooth01(this.petProgress);
+      const purrWave = Math.sin(this.feedbackClock * 9.5);
+      pose.eyes.happy = Math.max(pose.eyes.happy, 0.78 * p);
+      if (!crab) {
+        pose.head.roll += purrWave * 7.5 * DEG * p;
+        pose.chest.y += 0.7 * (0.5 + 0.5 * purrWave) * p;
+      }
+      if (!spider) {
+        pose.tail.curlSide += Math.sin(this.feedbackClock * 10.5) * 18 * DEG * p;
+      }
+      pose.fx.purr = Math.max(pose.fx.purr, 0.82 * p);
+      pose.fx.hearts = Math.max(pose.fx.hearts, smooth01((this.petProgress - 0.22) / 0.55) * 0.88);
+      pose.fx.zzz *= 1 - 0.85 * smooth01((this.petProgress - 0.35) / 0.65);
+    }
+
+    return pose;
+  }
+}
+
+

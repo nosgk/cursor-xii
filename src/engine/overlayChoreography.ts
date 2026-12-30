@@ -19,6 +19,7 @@ import {
   drawSpeechlessOverlay,
 } from './idleBehaviors';
 import {
+  DeepSleepInteractionController,
   IdlePlayController,
   LivingMotionLayer,
   PettingVariantController,
@@ -385,6 +386,10 @@ export interface OverlayPaintInput {
   idlePlay?: boolean;
   /** Enable lifelike organic breathing, blinking, ear radar, turn banking & spring tail (defaults true). */
   livingMotion?: boolean;
+  /** Raw primary mouse button state (used to drag a deeply sleeping pet or detect clicks even when paw-slap is muted). */
+  pointerPressed?: boolean;
+  /** True on the frame a primary button down occurred (covers fast single-frame click pulses in deep sleep). */
+  pointerClick?: boolean;
 }
 
 export interface OverlayPaintResult {
@@ -397,6 +402,11 @@ export interface OverlayPaintResult {
   sleepMarks: SleepMarksPlacement;
   sleeping: boolean;
   deepSleeping: boolean;
+  deepSleepDragging?: boolean;
+  deepSleepHovering?: boolean;
+  deepSleepAnimating?: boolean;
+  deepSleepClickCount?: number;
+  deepSleepPetProgress?: number;
   ballActive: boolean;
   groomingActive: boolean;
   speechlessActive: boolean;
@@ -582,8 +592,11 @@ export class OverlayChoreography {
   private readonly idlePlay = new IdlePlayController();
   private readonly poseSmoother = new PoseTransitionSmoother();
   private readonly livingMotion = new LivingMotionLayer();
+  private readonly deepSleep = new DeepSleepInteractionController();
   private wakeAnchor: { x: number; y: number } | null = null;
   private wakeReleaseTimer = 0;
+  private lastDrawX = Number.NaN;
+  private lastDrawY = Number.NaN;
 
   constructor(private audioCallbacks: OverlayAudioCallbacks = {}) {}
 
@@ -614,8 +627,11 @@ export class OverlayChoreography {
     this.idlePlay.reset();
     this.poseSmoother.reset();
     this.livingMotion.reset();
+    this.deepSleep.reset();
     this.wakeAnchor = null;
     this.wakeReleaseTimer = 0;
+    this.lastDrawX = Number.NaN;
+    this.lastDrawY = Number.NaN;
   }
 
   /** Starts the far-to-near Z-shaped pet-switch entrance & affectionate greeting. */
@@ -633,6 +649,7 @@ export class OverlayChoreography {
     this.sleepVariants.reset();
     this.pettingVariants.reset();
     this.poseSmoother.reset();
+    this.deepSleep.reset();
     this.catchBall = null;
     this.releasePaw = null;
     this.wakeAnchor = null;
@@ -1882,17 +1899,17 @@ export class OverlayChoreography {
     const {
       screenX,
       screenY,
-      hit = 0,
+      hit: rawHit = 0,
       reset = false,
       species,
       coatKey,
       customColors,
       scale,
       distance,
-      drag,
-      scrollX = 0,
-      scrollY = 0,
-      action = '',
+      drag: rawDrag,
+      scrollX: rawScrollX = 0,
+      scrollY: rawScrollY = 0,
+      action: rawAction = '',
       edge = 0,
       margins = null,
       clear = false,
@@ -1926,7 +1943,15 @@ export class OverlayChoreography {
       pettingVariants = true,
       idlePlay = false,
       livingMotion = true,
+      pointerPressed = false,
+      pointerClick,
     } = input;
+
+    let hit = rawHit;
+    let drag = rawDrag;
+    let scrollX = rawScrollX;
+    let scrollY = rawScrollY;
+    let action = rawAction;
 
     syncActiveAnimal(species, customColors, appearance);
     const moveDisabled = disabledActions.includes('move');
@@ -1960,8 +1985,11 @@ export class OverlayChoreography {
       this.idlePlay.reset();
       this.poseSmoother.reset();
       this.livingMotion.reset();
+      this.deepSleep.reset();
       this.wakeAnchor = null;
       this.wakeReleaseTimer = 0;
+      this.lastDrawX = Number.NaN;
+      this.lastDrawY = Number.NaN;
       this.rawShake.reset();
       this.lastRawShakeX = hotspotCanvasX;
       this.lastRawShakeY = hotspotCanvasY;
@@ -1976,11 +2004,97 @@ export class OverlayChoreography {
     }
     this.lastNow = now;
 
-    const mx = screenX - this.px;
-    const my = screenY - this.py;
+    // Deep-sleep interaction guard: normal mouse movement/scroll/off-pet clicks do NOT wake the pet;
+    // requires 4 clicks ON the pet or continuous petting ON the pet, and allows free drag to ANY position!
+    const wasDeepSleeping =
+      !reset &&
+      !action &&
+      !restDisabled &&
+      !this.switchEntrance.isActive &&
+      this.cat.state === 'sleep' &&
+      this.sleepVariants.isDeepSleeping;
+    const sleepPetX = Number.isFinite(this.lastDrawX)
+      ? this.lastDrawX
+      : (this.orbit?.body.x ?? anchorCanvasX);
+    const sleepPetY = Number.isFinite(this.lastDrawY)
+      ? this.lastDrawY
+      : (this.orbit?.body.y ?? anchorCanvasY);
+    const deepSleepRes = wasDeepSleeping
+      ? this.deepSleep.step({
+          active: true,
+          dt,
+          nowMs: now,
+          petX: sleepPetX,
+          petY: sleepPetY,
+          pointerX: hotspotCanvasX,
+          pointerY: hotspotCanvasY,
+          pointerPressed,
+          pointerClick: pointerClick ?? hit === 1,
+          scale,
+          boundsW: viewportWidth,
+          boundsH: viewportHeight,
+        })
+      : (this.deepSleep.isLocked && this.deepSleep.reset(), null);
+
+    const deepSleepLocked = Boolean(deepSleepRes?.locked);
+    const deepSleepWakeReason = deepSleepRes?.wakeReason ?? null;
+    if (deepSleepRes?.pokeTriggered && deepSleepLocked) {
+      this.audioCallbacks.onHit?.({ side: 'left', x: deepSleepRes.x, y: deepSleepRes.y });
+    }
+
+    let mx = screenX - this.px;
+    let my = screenY - this.py;
     this.px = screenX;
     this.py = screenY;
-    const travel = Math.hypot(mx, my);
+    let travel = Math.hypot(mx, my);
+
+    if (deepSleepLocked || deepSleepWakeReason !== null) {
+      mx = 0;
+      my = 0;
+      travel = 0;
+      drag = false;
+      hit = 0;
+      scrollX = 0;
+      scrollY = 0;
+      action = '';
+      this.rawShake.reset();
+      this.lastRawShakeX = hotspotCanvasX;
+      this.lastRawShakeY = hotspotCanvasY;
+      this.pounceCrouch = 0;
+      this.pounceAir = 0;
+      if (this.dragging) {
+        this.cat.drop();
+        this.dragging = false;
+      }
+      if (deepSleepRes) {
+        const wakeBodyX = screenX + (deepSleepRes.x - anchorCanvasX);
+        const wakeBodyY = screenY + (deepSleepRes.y - anchorCanvasY);
+        this.wakeAnchor = { x: wakeBodyX, y: wakeBodyY };
+        if (this.orbit) {
+          this.orbit.body.x = wakeBodyX;
+          this.orbit.body.y = wakeBodyY;
+          this.orbit.body.vx = 0;
+          this.orbit.body.vy = 0;
+          this.orbit.body.stepX = 0;
+          this.orbit.body.stepY = 0;
+          if (deepSleepRes.dragging || deepSleepWakeReason !== null) {
+            this.orbit.guarding = false;
+            this.orbit.search = null;
+          }
+        }
+        if (deepSleepRes.dragging || deepSleepWakeReason !== null) {
+          this.catchBall = null;
+          this.releasePaw = null;
+        }
+      }
+      if (deepSleepWakeReason !== null) {
+        this.cat.trigger('wake');
+        if (deepSleepWakeReason === 'petting') {
+          this.audioCallbacks.onMeow?.({ loud: 0.26 });
+        }
+      }
+    }
+
     if (speechlessReaction && travel > 0.01) {
       this.speechless.recordPointer(screenX, screenY, now);
     }
@@ -2023,7 +2137,7 @@ export class OverlayChoreography {
     // back-and-forth shaking or circular spinning ALWAYS triggers spinFall (晕晕) and purr360 (抚摸)
     // even when SpeedFollower is in pause/pounce or slow follow mode!
     let triggeredShakeClip: CatClipName | '' = '';
-    if (!drag && !hit && !action && !reducedMotion) {
+    if (!deepSleepLocked && deepSleepWakeReason === null && !drag && !hit && !action && !reducedMotion) {
       if (hotspotCanvasX !== this.lastRawShakeX || hotspotCanvasY !== this.lastRawShakeY) {
         this.lastRawShakeX = hotspotCanvasX;
         this.lastRawShakeY = hotspotCanvasY;
@@ -2374,14 +2488,19 @@ export class OverlayChoreography {
       cancel || !walking || w > 0 || rail > 0.12
     );
     if (coasting && !o.coast) o.recover = 0.12;
-    if (c.state === 'sleep' || c.state === 'lieDown') {
-      if (!this.wakeAnchor) {
-        this.wakeAnchor = { x: o.body.x, y: o.body.y };
-      }
+    if (deepSleepLocked && deepSleepRes) {
+      const lockBodyX = screenX + (deepSleepRes.x - anchorCanvasX);
+      const lockBodyY = screenY + (deepSleepRes.y - anchorCanvasY);
+      this.wakeAnchor = { x: lockBodyX, y: lockBodyY };
       this.wakeReleaseTimer = 0;
-    }
-
-    if (c.state === 'wake' && !drag && !reducedMotion) {
+      o.body.x = lockBodyX;
+      o.body.y = lockBodyY;
+      o.body.vx = 0;
+      o.body.vy = 0;
+      o.body.stepX = 0;
+      o.body.stepY = 0;
+      o.body.rise = 0;
+    } else if (c.state === 'wake' && !drag) {
       if (!this.wakeAnchor) {
         this.wakeAnchor = { x: o.body.x, y: o.body.y };
       }
@@ -2394,7 +2513,12 @@ export class OverlayChoreography {
       o.body.rise = 0;
       this.wakeReleaseTimer = 0.38;
     } else {
-      if (c.state !== 'sleep' && c.state !== 'lieDown') {
+      if (c.state === 'sleep' || c.state === 'lieDown') {
+        if (!this.wakeAnchor) {
+          this.wakeAnchor = { x: o.body.x, y: o.body.y };
+        }
+        this.wakeReleaseTimer = 0;
+      } else {
         this.wakeAnchor = null;
       }
       if (this.wakeReleaseTimer > 0) {
@@ -2649,12 +2773,29 @@ export class OverlayChoreography {
     }
     cy += o.textShift || 0;
 
+    // During deep sleep (including free drag to any corner/edge) or in-place wake from a dragged spot,
+    // honor the exact anchored position without margin/corner/top-strip avoidance snaps!
+    if (deepSleepLocked && deepSleepRes) {
+      cx = deepSleepRes.x;
+      cy = deepSleepRes.y;
+      o.topStripShiftX = 0;
+      o.topStripShiftY = 0;
+      o.textShift = 0;
+    } else if (c.state === 'wake' && this.wakeAnchor && !drag) {
+      cx = anchorCanvasX + (this.wakeAnchor.x - screenX);
+      cy = anchorCanvasY + (this.wakeAnchor.y - screenY);
+      o.topStripShiftX = 0;
+      o.topStripShiftY = 0;
+      o.textShift = 0;
+    }
+
     // Fast-mouse Anticipation Crouch (brief pause locking onto mouse) -> Parabolic Forward Pounce!
     const pounceEligible =
       !reducedMotion &&
       !drag &&
       !interaction &&
       !moveDisabled &&
+      !deepSleepLocked &&
       (walking || c.state === 'sit' || c.state === 'wake');
 
     const targetCrouch = pounceEligible && pounceCharge > 0.02 ? limit(pounceCharge, 0, 1) : 0;
@@ -2697,7 +2838,7 @@ export class OverlayChoreography {
     this.oldBall = null;
 
     // Smooth release when a dot catch is interrupted by a gentle nudge
-    if (this.catchBall && idleAge < 0) {
+    if (this.catchBall && idleAge < 0 && !deepSleepLocked) {
       this.releasePaw = { start: now, ...this.catchBall };
     }
     if (this.releasePaw) {
@@ -2742,7 +2883,12 @@ export class OverlayChoreography {
         this.idlePlay.pendingForcedSleep ||
         !this.idlePlay.hasDecidedForCurrentIdle);
 
-    if (!this.switchEntrance.isActive && !deferGatherForIdlePlay && ((idleAge >= 0 && idleAge <= 0.08) || this.catchBall)) {
+    if (
+      !deepSleepLocked &&
+      !this.switchEntrance.isActive &&
+      !deferGatherForIdlePlay &&
+      ((idleAge >= 0 && idleAge <= 0.08) || this.catchBall)
+    ) {
       const settled = walking && o.still > 0.14 && Math.hypot(o.body.vx, o.body.vy) < 15;
       const resting = c.state === 'sit' || c.state === 'idle' || Boolean(this.catchBall && c.state === 'lieDown');
       const blocked =
@@ -2768,10 +2914,10 @@ export class OverlayChoreography {
       }
     }
 
-    if (o.guarding && idleAge >= 0 && !cancel) {
+    if (!deepSleepRes?.dragging && o.guarding && idleAge >= 0 && !cancel) {
       pose = this.settleWithBall(o, pose, idleAge, c.state);
     }
-    if (o.guarding || o.search) {
+    if (!deepSleepLocked && (o.guarding || o.search)) {
       pose = this.findBall(o, pose, c.state, now, dx, dy, scale, moving, travel, idleAge, cancel);
     }
 
@@ -2929,6 +3075,9 @@ export class OverlayChoreography {
       sourceKey = `petting:${petRes.variant}`;
     } else if (c.state === 'lieDown' || c.state === 'sleep' || c.state === 'wake') {
       pose = sleepRes.pose;
+      if (deepSleepLocked && c.state === 'sleep') {
+        pose = this.deepSleep.applyPoseFeedback(pose, species);
+      }
       sourceKey = c.state === 'wake' ? 'sleep:wake' : `sleep:${sleepRes.variant}`;
     }
 
@@ -2941,6 +3090,7 @@ export class OverlayChoreography {
         idlePlayRes.active ||
         groomRes.active ||
         petRes.active ||
+        Boolean(deepSleepRes?.dragging) ||
         Boolean(o.entry) ||
         Boolean(o.search) ||
         Boolean(this.catchBall) ||
@@ -3103,6 +3253,9 @@ export class OverlayChoreography {
       ctx.restore();
     }
 
+    this.lastDrawX = cx;
+    this.lastDrawY = cy;
+
     return {
       state: drag ? 'stretch' : entranceActive ? drawClip : speechlessRes.active ? 'sit' : c.state,
       rawState: c.state,
@@ -3124,6 +3277,11 @@ export class OverlayChoreography {
         !speechlessRes.active &&
         !idlePlayRes.active &&
         !groomRes.active,
+      deepSleepDragging: Boolean(deepSleepRes?.dragging),
+      deepSleepHovering: Boolean(deepSleepRes?.hoveringPet),
+      deepSleepAnimating: Boolean(deepSleepRes?.animatingFeedback),
+      deepSleepClickCount: deepSleepRes?.clickCount ?? 0,
+      deepSleepPetProgress: deepSleepRes?.petProgress ?? 0,
       ballActive: Boolean(this.catchBall) || Boolean(idleBall && idleBallAlpha > 0.01),
       groomingActive: groomRes.active,
       speechlessActive: speechlessRes.active,

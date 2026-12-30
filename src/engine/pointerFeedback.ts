@@ -537,6 +537,14 @@ export class ChasePosition {
     this.lastTime = 0;
   }
 
+  snapTo(x: number, y: number, timeSec?: number): void {
+    this.prevX = x;
+    this.prevY = y;
+    if (timeSec !== undefined && Number.isFinite(timeSec)) {
+      this.lastTime = timeSec;
+    }
+  }
+
   sample(
     targetX: number,
     targetY: number,
@@ -655,6 +663,27 @@ export class SpeedFollower {
     this.flickDirY = 0;
     this.reversalTimes.length = 0;
     this.shakeBypassUntil = -1;
+  }
+
+  snapTo(x: number, y: number, timeSec?: number): void {
+    this.curX = x;
+    this.curY = y;
+    this.velX = 0;
+    this.velY = 0;
+    this.lastTargetX = x;
+    this.lastTargetY = y;
+    this.smoothPtrSpeed = 0;
+    this.calmElapsed = 0.2;
+    this.mode = 'follow';
+    this.waitElapsed = 0;
+    this.settleElapsed = 0;
+    this.pounceCharge = 0;
+    this.pounceLevel = 0;
+    this.pouncePhase = 0;
+    this.reversalTimes.length = 0;
+    if (timeSec !== undefined && Number.isFinite(timeSec)) {
+      this.lastTime = timeSec;
+    }
   }
 
   private stepOrganicToward(

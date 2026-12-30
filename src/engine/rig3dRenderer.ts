@@ -216,8 +216,9 @@ export function inferRig3DState(pose: CatPoseData, explicitClip?: string): Rig3D
   if ((fx.zzz || 0) > 0.08) return 'sleep';
   if ((pose.spinner?.alpha || 0) > 0.12) return 'loading';
   if ((pose.eyes?.dizzy || 0) > 0.25 || (fx.stars || 0) > 0.12) return 'spinFall';
-  if ((fx.meow || 0) > 0.08 || (pose.mouth?.open || 0) > 0.18) return 'meow';
+  if ((fx.meow || 0) > 0.08) return 'meow';
   if ((fx.hearts || 0) > 0.1 || (fx.purr || 0) > 0.12 || (pose.eyes?.happy || 0) > 0.4) return 'purr360';
+  if ((pose.mouth?.open || 0) > 0.32) return 'meow';
 
   const impL = fx.impactL || 0;
   const impR = fx.impactR || 0;
@@ -1619,7 +1620,21 @@ function drawRig3DFace(
       ctx.restore();
     }
 
-    const mo = clamp(pose.mouth?.open || 0, 0, 1.15);
+    const rawMo = clamp(pose.mouth?.open || 0, 0, 1.15);
+    const happyMouth = clamp(
+      Math.max(pose.eyes?.happy || 0, (pose.fx?.purr || 0) * 0.92, (pose.fx?.hearts || 0) * 0.92),
+      0,
+      1
+    );
+    const isMeowOpen = (pose.fx?.meow || 0) > 0.08;
+    const mo = isMeowOpen ? rawMo : clamp(Math.max(rawMo, smooth(happyMouth, 0.28, 0.78) * 0.50), 0, 1.0);
+    const tongueExt = isMeowOpen
+      ? 0
+      : clamp(
+          Math.max(smooth(happyMouth, 0.32, 0.80), smooth(rawMo, 0.26, 0.72) * 0.85) * smooth(mo, 0.18, 0.48),
+          0,
+          1
+        );
     const mouthAnchor = framePoint(headF, [
       snout.offset[0],
       snout.offset[1] - snout.radius[1] * 0.42,
@@ -1631,47 +1646,72 @@ function drawRig3DFace(
     if (mVis > 0.05 && face.mouth !== false) {
       ctx.save();
       ctx.globalAlpha *= mVis;
-      if (mo > 0.06) {
-        const mw = mix(3.4, 8.8, Math.sqrt(Math.min(1, mo)));
-        const mh = mix(2.5, 11.2, Math.min(1, mo));
-        // Dark mouth interior
+      if (mo > 0.04) {
+        const cav = smooth(mo, 0.04, 0.92);
+        const mw = mix(2.6, 8.6, Math.sqrt(cav));
+        const mh = mix(1.4, 10.8, cav);
+        // Smoothly scaling dark mouth interior
         ctx.fillStyle = face.mouthColor ?? '#5A1B27';
         ctx.strokeStyle = outlineColor;
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 1.55;
         ctx.beginPath();
-        ctx.ellipse(mq.u, mq.v + mh * 0.28, mw, mh * 0.75, 0, 0, TAU);
+        ctx.ellipse(mq.u, mq.v + mh * 0.32, mw, mh * 0.72, 0, 0, TAU);
         ctx.fill();
         ctx.stroke();
 
-        // Pink tongue
-        ctx.fillStyle = face.tongueColor ?? '#EC8693';
-        ctx.beginPath();
-        ctx.ellipse(mq.u, mq.v + mh * 0.62, mw * 0.62, mh * 0.34, 0, 0, TAU);
-        ctx.fill();
+        // Natural pink tongue: rests inside mouth when slightly open, glides out & droops over lip when happy/panting!
+        if (mo > 0.10) {
+          const tVis = smooth(mo, 0.10, 0.32);
+          const tW = mw * mix(0.50, 0.62, tongueExt) * tVis;
+          const tTopY = mq.v + mh * mix(0.45, 0.32, tongueExt);
+          const tDropY = mq.v + mh * 0.85 + 4.8 * tongueExt;
+          ctx.fillStyle = face.tongueColor ?? '#EC8693';
+          ctx.beginPath();
+          ctx.moveTo(mq.u - tW, tTopY);
+          ctx.quadraticCurveTo(mq.u - tW * 1.05, tDropY, mq.u, tDropY + 1.4 * tongueExt);
+          ctx.quadraticCurveTo(mq.u + tW * 1.05, tDropY, mq.u + tW, tTopY);
+          ctx.quadraticCurveTo(mq.u, tTopY - 1.2 * tVis, mq.u - tW, tTopY);
+          ctx.closePath();
+          ctx.fill();
+          if (tongueExt > 0.18) {
+            ctx.strokeStyle = outlineColor;
+            ctx.lineWidth = 1.2 * smooth(tongueExt, 0.18, 0.55);
+            ctx.stroke();
+            ctx.strokeStyle = 'rgba(165, 58, 82, 0.40)';
+            ctx.lineWidth = 1.05;
+            ctx.beginPath();
+            ctx.moveTo(mq.u, mix(tTopY, tDropY, 0.18));
+            ctx.lineTo(mq.u, mix(tTopY, tDropY, 0.76));
+            ctx.stroke();
+          }
+        }
 
-        // Cute canine fangs!
-        if (face.fangs !== false && mo > 0.25) {
+        // Smoothly scaled canine fangs (prominent on meow, gentle hint on happy smile)
+        const fangFac = isMeowOpen ? smooth(mo, 0.22, 0.60) : smooth(mo, 0.42, 0.88) * 0.42;
+        if (face.fangs !== false && fangFac > 0.08) {
           ctx.fillStyle = '#FFFFFF';
           for (const s of [-1, 1]) {
             ctx.beginPath();
-            ctx.moveTo(mq.u + s * mw * 0.62, mq.v - mh * 0.16);
-            ctx.lineTo(mq.u + s * mw * 0.28, mq.v - mh * 0.22);
-            ctx.lineTo(mq.u + s * mw * 0.44, mq.v + mh * 0.28);
+            ctx.moveTo(mq.u + s * mw * 0.62, mq.v - mh * 0.14);
+            ctx.lineTo(mq.u + s * mw * 0.28, mq.v - mh * 0.20);
+            ctx.lineTo(mq.u + s * mw * 0.44, mq.v + mix(-mh * 0.14, mh * 0.28, fangFac));
             ctx.closePath();
             ctx.fill();
           }
         }
-      } else {
-        // Subtle cute closed puppy 'w' smile
-        ctx.strokeStyle = outlineColor;
-        ctx.lineWidth = 1.5;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(mq.u - 3.6, mq.v - 0.5);
-        ctx.quadraticCurveTo(mq.u - 1.8, mq.v + 2.0, mq.u, mq.v);
-        ctx.quadraticCurveTo(mq.u + 1.8, mq.v + 2.0, mq.u + 3.6, mq.v - 0.5);
-        ctx.stroke();
       }
+      // Continuous cute puppy 'ω' upper lip line
+      const lipPart = smooth(mo, 0.04, 0.52);
+      const wSpan = mix(3.6, 4.4, lipPart);
+      const wDip = mix(2.0, 0.65, lipPart);
+      ctx.strokeStyle = outlineColor;
+      ctx.lineWidth = 1.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(mq.u - wSpan, mq.v - 0.5 - lipPart * 0.6);
+      ctx.quadraticCurveTo(mq.u - wSpan * 0.5, mq.v + wDip, mq.u, mq.v - lipPart * 0.35);
+      ctx.quadraticCurveTo(mq.u + wSpan * 0.5, mq.v + wDip, mq.u + wSpan, mq.v - 0.5 - lipPart * 0.6);
+      ctx.stroke();
       ctx.restore();
     }
   }

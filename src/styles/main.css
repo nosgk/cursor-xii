@@ -2585,6 +2585,125 @@ html:not(.play) #topbar {
   animation: promptReveal 260ms var(--ease-out) both;
 }
 
+.ai-prompt-pre code {
+  display: block;
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  font: inherit;
+  color: inherit;
+}
+
+.eco-actions-details {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.eco-actions-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--ground);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  list-style: none;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+
+.eco-actions-summary::-webkit-details-marker {
+  display: none;
+}
+
+.eco-actions-summary::before {
+  content: '▸';
+  font-size: 11px;
+  color: var(--text);
+  transition: transform 180ms var(--ease-out);
+}
+
+.eco-actions-details[open] > .eco-actions-summary::before {
+  transform: rotate(90deg);
+}
+
+.eco-actions-summary:hover {
+  background: var(--dim);
+  border-color: rgba(233, 181, 58, 0.55);
+}
+
+.eco-actions-summary:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
+.eco-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+  padding-top: 2px;
+}
+
+.eco-action-item {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--ground);
+  border: 1px solid var(--line);
+}
+
+.eco-action-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.eco-action-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(233, 181, 58, 0.2);
+  color: #6e4e05;
+  font-size: 11px;
+  font-weight: 700;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.eco-action-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.eco-action-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.eco-action-tip {
+  margin: auto 0 0;
+  padding-top: 7px;
+  border-top: 1px dashed var(--line);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #5f5e5a;
+}
+
 .global-zip-drop {
   position: fixed;
   inset: 0;

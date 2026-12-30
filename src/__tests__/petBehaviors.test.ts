@@ -9,6 +9,8 @@ import {
 } from '../engine/catRuntime';
 import {
   DEEP_SLEEP_THRESHOLD_SEC,
+  DEEP_SLEEP_WAKE_CLICKS,
+  DeepSleepInteractionController,
   ENTRANCE_GREET_SEC,
   ENTRANCE_RUN_SEC,
   IDLE_PLAY_STILL_SEC,
@@ -27,6 +29,7 @@ import {
   type PettingVariantId,
   type SleepVariantId,
 } from '../engine/petBehaviors';
+import { computeMalikethMouthTargets, gateTongueByJaw } from '../engine/webglMalikethRenderer';
 import { SpeedFollower } from '../engine/pointerFeedback';
 import { OverlayChoreography } from '../engine/overlayChoreography';
 import { DEFAULT_PET_CONFIG } from '../engine/types';
@@ -167,99 +170,214 @@ describe('Sleep variants, deep-sleep ZZZ gating & in-place wake-up', () => {
     expect(frame.x).toBeGreaterThan(sleepX + 40);
   });
 
-  it('wakes up in place in OverlayChoreography and gates external sleepMarks on deep sleep', () => {
-    const choreo = new OverlayChoreography();
-    let now = 10000;
-    let res = choreo.paint(null, {
-      screenX: 500,
-      screenY: 400,
-      reset: true,
+  it('wakes in place on mouse move during light sleep, and enforces deep-sleep guard (4 clicks / continuous petting / free drag) once ZZZ is active', () => {
+    const paintOpts = (
+      now: number,
+      screenX: number,
+      screenY: number,
+      extra: Partial<Parameters<OverlayChoreography['paint']>[1]> = {}
+    ): Parameters<OverlayChoreography['paint']>[1] => ({
+      screenX,
+      screenY,
+      anchorCanvasX: screenX,
+      anchorCanvasY: screenY,
+      hotspotCanvasX: screenX,
+      hotspotCanvasY: screenY,
       species: 'golden',
-      coatKey: getActiveCoatKey({ ...DEFAULT_PET_CONFIG, species: 'golden' }),
+      coatKey: 'golden',
       scale: 0.9,
       distance: 0,
       drag: false,
       nowMs: now,
+      viewportWidth: 1280,
+      viewportHeight: 800,
       useExternalSleepMarks: true,
       sleepVariants: true,
       idlePlay: false,
+      ...extra,
     });
 
-    // Advance until sleeping
-    for (let i = 0; i < 450 && !res.sleeping; i++) {
-      now += 16;
-      res = choreo.paint(null, {
-        screenX: 500,
-        screenY: 400,
-        species: 'golden',
-        coatKey: 'golden',
-        scale: 0.9,
-        distance: 0,
-        drag: false,
-        nowMs: now,
-        useExternalSleepMarks: true,
-        sleepVariants: true,
-        idlePlay: false,
-      });
-    }
-    expect(res.sleeping).toBe(true);
-    // Light sleep: external ZZZ marks must NOT be visible yet!
-    expect(res.deepSleeping).toBe(false);
-    expect(res.sleepMarks.visible).toBe(false);
-
-    // Sleep for 8s more -> enters deep sleep & shows external ZZZ marks!
-    for (let i = 0; i < 75; i++) {
-      now += 120;
-      res = choreo.paint(null, {
-        screenX: 500,
-        screenY: 400,
-        species: 'golden',
-        coatKey: 'golden',
-        scale: 0.9,
-        distance: 0,
-        drag: false,
-        nowMs: now,
-        useExternalSleepMarks: true,
-        sleepVariants: true,
-        idlePlay: false,
-      });
-    }
-    expect(res.deepSleeping).toBe(true);
-    expect(res.sleepMarks.visible).toBe(true);
-    expect(res.sleepMarks.opacity).toBeGreaterThan(0.9);
-
-    const bedX = res.x;
-    const bedY = res.y;
-
-    // Move mouse far away -> pet must stand up IN PLACE while rawState === 'wake'
-    let wakeSeen = 0;
-    let maxWakeDrift = 0;
-    let mx = 500;
-    for (let i = 0; i < 50; i++) {
-      now += 16;
-      mx += 18;
-      res = choreo.paint(null, {
-        screenX: mx,
-        screenY: 400,
-        species: 'golden',
-        coatKey: 'golden',
-        scale: 0.9,
-        distance: 0,
-        drag: false,
-        nowMs: now,
-        useExternalSleepMarks: true,
-        sleepVariants: true,
-        idlePlay: false,
-      });
-      if (res.rawState === 'wake') {
-        wakeSeen += 1;
-        maxWakeDrift = Math.max(maxWakeDrift, Math.hypot(res.x - bedX, res.y - bedY));
-      } else if (wakeSeen > 0) {
-        break;
+    const sleepUntil = (
+      choreo: OverlayChoreography,
+      startNow: number,
+      x: number,
+      y: number,
+      deep: boolean
+    ) => {
+      let now = startNow;
+      let res = choreo.paint(
+        null,
+        paintOpts(now, x, y, {
+          reset: true,
+          coatKey: getActiveCoatKey({ ...DEFAULT_PET_CONFIG, species: 'golden' }),
+        })
+      );
+      for (let i = 0; i < 450 && !res.sleeping; i++) {
+        now += 16;
+        res = choreo.paint(null, paintOpts(now, x, y));
       }
+      expect(res.sleeping).toBe(true);
+      expect(res.deepSleeping).toBe(false);
+      expect(res.sleepMarks.visible).toBe(false);
+
+      if (deep) {
+        for (let i = 0; i < 75; i++) {
+          now += 120;
+          res = choreo.paint(null, paintOpts(now, x, y));
+        }
+        expect(res.deepSleeping).toBe(true);
+        expect(res.sleepMarks.visible).toBe(true);
+        expect(res.sleepMarks.opacity).toBeGreaterThan(0.9);
+      }
+      return { now, res };
+    };
+
+    // 1. Light sleep (< 6.5s, no ZZZ): normal mouse move wakes pet in place!
+    {
+      const choreo = new OverlayChoreography();
+      let { now, res } = sleepUntil(choreo, 10000, 500, 400, false);
+      const bedX = res.x;
+      const bedY = res.y;
+      let wakeSeen = 0;
+      let maxWakeDrift = 0;
+      let mx = 500;
+      for (let i = 0; i < 50; i++) {
+        now += 16;
+        mx += 18;
+        res = choreo.paint(null, paintOpts(now, mx, 400));
+        if (res.rawState === 'wake') {
+          wakeSeen += 1;
+          maxWakeDrift = Math.max(maxWakeDrift, Math.hypot(res.x - bedX, res.y - bedY));
+        } else if (wakeSeen > 0) {
+          break;
+        }
+      }
+      expect(wakeSeen).toBeGreaterThanOrEqual(4);
+      expect(maxWakeDrift).toBeLessThan(1.0);
     }
-    expect(wakeSeen).toBeGreaterThanOrEqual(4);
-    expect(maxWakeDrift).toBeLessThan(1.0);
+
+    // 2. Deep sleep (>= 6.5s, ZZZ active): normal mouse movement & off-pet clicks do NOT wake;
+    //    free drag moves sleeping pet anywhere without waking; 4th click on pet wakes IN PLACE at dragged spot!
+    {
+      const choreo = new OverlayChoreography();
+      let { now, res } = sleepUntil(choreo, 30000, 500, 400, true);
+      const origX = res.x;
+      const origY = res.y;
+
+      // Move mouse briskly across the screen + click far away + scroll -> must stay deeply asleep at origX/Y!
+      for (let i = 0; i < 30; i++) {
+        now += 16;
+        res = choreo.paint(
+          null,
+          paintOpts(now, 150 + i * 28, 120 + i * 8, {
+            hit: i === 10 ? 1 : 0,
+            pointerClick: i === 10,
+            scrollY: i === 15 ? 120 : 0,
+          })
+        );
+        expect(res.sleeping).toBe(true);
+        expect(res.deepSleeping).toBe(true);
+        expect(Math.hypot(res.x - origX, res.y - origY)).toBeLessThan(1.0);
+      }
+
+      // Free-drag the deep-sleeping pet to a new corner (160, 140) without waking it!
+      now += 16;
+      res = choreo.paint(
+        null,
+        paintOpts(now, origX, origY - 8, { pointerPressed: true, pointerClick: true, drag: true })
+      );
+      for (let i = 1; i <= 15; i++) {
+        now += 16;
+        const t = i / 15;
+        const px = origX + (160 - origX) * t;
+        const py = origY - 8 + (140 - (origY - 8)) * t;
+        res = choreo.paint(null, paintOpts(now, px, py, { pointerPressed: true, drag: true }));
+        expect(res.sleeping).toBe(true);
+        expect(res.deepSleeping).toBe(true);
+      }
+      expect(res.deepSleepDragging).toBe(true);
+      // Release drop
+      now += 16;
+      res = choreo.paint(null, paintOpts(now, 160, 140, { pointerPressed: false, drag: false }));
+      expect(res.sleeping).toBe(true);
+      expect(res.deepSleeping).toBe(true);
+      expect(res.deepSleepDragging).toBe(false);
+      const draggedX = res.x;
+      const draggedY = res.y;
+      expect(Math.hypot(draggedX - 160, draggedY - 148)).toBeLessThan(16);
+
+      // Click ON the dragged sleeping pet 3 times -> stays asleep with clickCount 1..3
+      for (let click = 1; click < DEEP_SLEEP_WAKE_CLICKS; click++) {
+        now += 40;
+        res = choreo.paint(
+          null,
+          paintOpts(now, draggedX, draggedY - 10, { pointerPressed: true, pointerClick: true })
+        );
+        now += 40;
+        res = choreo.paint(
+          null,
+          paintOpts(now, draggedX, draggedY - 10, { pointerPressed: false })
+        );
+        expect(res.sleeping).toBe(true);
+        expect(res.deepSleepClickCount).toBe(click);
+      }
+
+      // 4th click wakes pet IN PLACE at the dragged coordinates!
+      now += 40;
+      res = choreo.paint(
+        null,
+        paintOpts(now, draggedX, draggedY - 10, { pointerPressed: true, pointerClick: true })
+      );
+      now += 40;
+      res = choreo.paint(
+        null,
+        paintOpts(now, draggedX, draggedY - 10, { pointerPressed: false })
+      );
+      let wakeSeen = res.rawState === 'wake' ? 1 : 0;
+      let maxWakeDrift = wakeSeen ? Math.hypot(res.x - draggedX, res.y - draggedY) : 0;
+      for (let i = 0; i < 30; i++) {
+        now += 16;
+        res = choreo.paint(null, paintOpts(now, draggedX, draggedY - 10));
+        if (res.rawState === 'wake') {
+          wakeSeen += 1;
+          maxWakeDrift = Math.max(maxWakeDrift, Math.hypot(res.x - draggedX, res.y - draggedY));
+        } else if (wakeSeen > 0) {
+          break;
+        }
+      }
+      expect(wakeSeen).toBeGreaterThanOrEqual(4);
+      expect(maxWakeDrift).toBeLessThan(1.5);
+    }
+
+    // 3. Deep sleep petting wake: single straight pass does NOT wake; continuous back-and-forth petting ON pet wakes!
+    {
+      const choreo = new OverlayChoreography();
+      let { now, res } = sleepUntil(choreo, 80000, 620, 420, true);
+      const bedX = res.x;
+      const bedY = res.y;
+
+      // Single straight pass over the sleeping pet -> must stay asleep!
+      for (let i = 0; i <= 20; i++) {
+        now += 16;
+        res = choreo.paint(null, paintOpts(now, bedX - 180 + i * 18, bedY - 12));
+        expect(res.sleeping).toBe(true);
+      }
+
+      // Sustained back-and-forth rubbing ON the sleeping pet -> wakes happily in place!
+      let wokeByPetting = false;
+      for (let i = 0; i < 140; i++) {
+        now += 20;
+        const offsetX = Math.sin(i * 0.42) * 26;
+        const offsetY = Math.cos(i * 0.25) * 8 - 12;
+        res = choreo.paint(null, paintOpts(now, bedX + offsetX, bedY + offsetY));
+        if (res.rawState === 'wake') {
+          wokeByPetting = true;
+          expect(Math.hypot(res.x - bedX, res.y - bedY)).toBeLessThan(2.0);
+          break;
+        }
+      }
+      expect(wokeByPetting).toBe(true);
+    }
   });
 });
 
@@ -800,3 +918,157 @@ describe('Renamed UI labels (抚摸 / 晕晕)', () => {
     expect(en.dock.hard.label).toBe('Dizzy');
   });
 });
+
+describe('DeepSleepInteractionController (Playground direct drag, 4-click wake, petting & pose feedback)', () => {
+  it('supports free dragging without waking, click-window reset, drowsy stir feedback, and 4th click wake', () => {
+    const ctrl = new DeepSleepInteractionController();
+    let now = 1000;
+    // Activate at (400, 320)
+    const init = ctrl.step({
+      active: true,
+      dt: 0.016,
+      nowMs: now,
+      petX: 400,
+      petY: 320,
+      pointerX: 100,
+      pointerY: 100,
+      pointerPressed: false,
+      scale: 1,
+      boundsW: 1200,
+      boundsH: 800,
+    });
+    expect(init.locked).toBe(true);
+    expect(init.x).toBe(400);
+    expect(init.y).toBe(320);
+
+    // Off-pet press is NOT consumed
+    expect(ctrl.handlePointerDown(50, 50, now + 10, 1)).toBe(false);
+
+    // On-pet press & drag beyond slop moves sleeping pet freely to top-left corner without waking
+    now += 20;
+    expect(ctrl.handlePointerDown(402, 312, now, 1)).toBe(true);
+    let dragRes = init;
+    for (let i = 1; i <= 10; i++) {
+      now += 16;
+      const px = 402 + (80 - 402) * (i / 10);
+      const py = 312 + (70 - 312) * (i / 10);
+      dragRes = ctrl.step({
+        active: true,
+        dt: 0.016,
+        nowMs: now,
+        petX: dragRes.x,
+        petY: dragRes.y,
+        pointerX: px,
+        pointerY: py,
+        pointerPressed: true,
+        scale: 1,
+        boundsW: 1200,
+        boundsH: 800,
+      });
+    }
+    expect(dragRes.dragging).toBe(true);
+    expect(dragRes.wakeReason).toBeNull();
+    expect(dragRes.x).toBeLessThan(120);
+    expect(dragRes.y).toBeLessThan(120);
+
+    // Dropping commits dragged position without counting as a wake click
+    now += 16;
+    const drop = ctrl.handlePointerUp(80, 70, now);
+    expect(drop.consumed).toBe(true);
+    expect(drop.dropped).toBe(true);
+    expect(drop.woke).toBe(false);
+    expect(ctrl.currentClickCount).toBe(0);
+
+    // Clicks 1..3 give drowsy stir feedback (and click 3 gives brief eye crack) without waking
+    const baseSleep = CatClips.clips.sleep.pose(0.25);
+    const pos = ctrl.position;
+    for (let c = 1; c <= 3; c++) {
+      now += 120;
+      expect(ctrl.handlePointerDown(pos.x, pos.y - 10, now, 1)).toBe(true);
+      now += 60;
+      const up = ctrl.handlePointerUp(pos.x, pos.y - 10, now);
+      expect(up.consumed).toBe(true);
+      expect(up.pokeTriggered).toBe(true);
+      expect(up.woke).toBe(false);
+      expect(ctrl.currentClickCount).toBe(c);
+      // Advance ~120ms so smooth sin(pokePulse * PI) bell curve reaches peak drowsy stir / eye peek
+      let peakEyes = 0;
+      for (let f = 0; f < 8; f++) {
+        now += 16;
+        ctrl.step({
+          active: true,
+          dt: 0.016,
+          nowMs: now,
+          petX: pos.x,
+          petY: pos.y,
+          pointerX: pos.x,
+          pointerY: pos.y - 10,
+          pointerPressed: false,
+          scale: 1,
+          boundsW: 1200,
+          boundsH: 800,
+        });
+        const fbPose = ctrl.applyPoseFeedback(baseSleep, 'golden');
+        assertFiniteSkeleton(fbPose);
+        peakEyes = Math.max(peakEyes, fbPose.eyes.open);
+      }
+      if (c === 3) {
+        expect(peakEyes).toBeGreaterThan(0.15);
+      }
+    }
+
+    // 4th click wakes the pet!
+    now += 120;
+    expect(ctrl.handlePointerDown(pos.x, pos.y - 10, now, 1)).toBe(true);
+    now += 60;
+    const fourth = ctrl.handlePointerUp(pos.x, pos.y - 10, now);
+    expect(fourth.consumed).toBe(true);
+    expect(fourth.woke).toBe(true);
+    expect(ctrl.isLocked).toBe(false);
+  });
+});
+
+describe('Maliketh natural two-stage mouth-open & drooping tongue kinematics', () => {
+  it('enforces jaw-opens-before-tongue gating and suppresses tongue when closed, sleeping, or howling', () => {
+    const baseSleep = CatClips.clips.sleep.pose(0.3);
+    const sleepTargets = computeMalikethMouthTargets(baseSleep, 'sleep');
+    expect(sleepTargets.jawTarget).toBe(0);
+    expect(sleepTargets.tongueDesire).toBe(0);
+    expect(gateTongueByJaw(sleepTargets.jawTarget, sleepTargets.tongueDesire)).toBe(0);
+
+    // Closed mouth: even if tongueDesire were positive, jaw gate strictly yields 0!
+    expect(gateTongueByJaw(0, 1)).toBe(0);
+    expect(gateTongueByJaw(0.15, 1)).toBe(0);
+    // Partially opened jaw smoothly reveals tongue; fully opened jaw lets tongue extend cleanly
+    const midTongue = gateTongueByJaw(0.32, 0.9);
+    const fullTongue = gateTongueByJaw(0.55, 0.9);
+    expect(midTongue).toBeGreaterThan(0.1);
+    expect(midTongue).toBeLessThan(fullTongue);
+    expect(fullTongue).toBeCloseTo(0.9, 3);
+
+    // Fierce howl ('meow'): opens jaw wide with fangs, zero drooping happy tongue
+    const howlPose = CatClips.clips.meow.pose(0.45);
+    const howlTargets = computeMalikethMouthTargets(howlPose, 'meow');
+    expect(howlTargets.isHowl).toBe(true);
+    expect(howlTargets.jawTarget).toBeGreaterThan(0.35);
+    expect(howlTargets.tongueDesire).toBe(0);
+    expect(howlTargets.fangFactor).toBeGreaterThan(0.2);
+
+    // Happy petting ('purr360'): jaw smoothly opens AND tongue smoothly extends
+    const purrPose = CatClips.clips.purr360.pose(0.4);
+    const purrTargets = computeMalikethMouthTargets(purrPose, 'purr360');
+    expect(purrTargets.isHowl).toBe(false);
+    expect(purrTargets.jawTarget).toBeGreaterThan(0.35);
+    expect(purrTargets.tongueDesire).toBeGreaterThan(0.6);
+    expect(gateTongueByJaw(purrTargets.jawTarget, purrTargets.tongueDesire)).toBeGreaterThan(0.4);
+
+    // Relaxed sitting panting (maliketh trait): jaw opens naturally instead of flashing at closed mouth
+    syncActiveAnimal('maliketh-black-blade', DEFAULT_PET_CONFIG.customColors);
+    const sitMid = CatClips.clips.sit.pose(0.4);
+    const sitTargets = computeMalikethMouthTargets(sitMid, 'sit');
+    expect(sitTargets.isHowl).toBe(false);
+    expect(sitTargets.jawTarget).toBeGreaterThan(0.3);
+    expect(gateTongueByJaw(sitTargets.jawTarget, sitTargets.tongueDesire)).toBeGreaterThan(0.15);
+  });
+});
+

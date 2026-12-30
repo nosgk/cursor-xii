@@ -83,6 +83,7 @@ export class PetsView {
   private pasteDraft = '';
   private aiMode: AiPetPromptMode = 'rig3d-json';
   private promptExpanded = false;
+  private extraActionsOpen = true;
   private copySuccess = false;
   private copySchemaSuccess = false;
   private copyTimer = 0;
@@ -248,7 +249,7 @@ export class PetsView {
     }).join('');
 
     const statusHtml = this.statusMessage
-      ? `<div class="pack-status ${this.statusMessage.ok ? 'ok' : 'err'}">
+      ? `<div class="pack-status ${this.statusMessage.ok ? 'ok' : 'err'}" role="status" aria-live="polite">
           <div>${escapeHtml(this.statusMessage.text)}</div>
           ${
             this.statusMessage.warnings && this.statusMessage.warnings.length > 0
@@ -260,6 +261,21 @@ export class PetsView {
           }
         </div>`
       : '';
+
+    const extraActionsHtml = p.extraActions
+      .map(
+        (item) => `
+          <article class="eco-action-item">
+            <div class="eco-action-head">
+              <span class="eco-action-badge">${escapeHtml(item.badge)}</span>
+              <strong class="eco-action-title">${escapeHtml(item.title)}</strong>
+            </div>
+            <p class="eco-action-desc">${escapeHtml(item.desc)}</p>
+            <p class="eco-action-tip">${escapeHtml(item.tip)}</p>
+          </article>
+        `,
+      )
+      .join('');
 
     this.root.innerHTML = `
       <header class="view-intro">
@@ -345,7 +361,7 @@ export class PetsView {
 
         ${
           this.promptExpanded
-            ? `<pre class="ai-prompt-pre prompt-reveal">${escapeHtml(aiPrompt)}</pre>`
+            ? `<pre class="ai-prompt-pre prompt-reveal" role="region" tabindex="0" aria-label="${escapeHtml(p.promptPreviewAria)}"><code>${escapeHtml(aiPrompt)}</code></pre>`
             : `<div class="ai-prompt-steps">
                 <span><strong>1.</strong> ${aiSteps[0]}</span>
                 <span><strong>2.</strong> ${aiSteps[1]}</span>
@@ -354,7 +370,23 @@ export class PetsView {
         }
       </section>
 
-      <section class="desk-card stagger-card" style="--stagger: 2" id="builtin-pets-card">
+      <section class="desk-card stagger-card" style="--stagger: 2" id="pets-actions-card">
+        <div class="desk-card-head">
+          <div>
+            <h3>${escapeHtml(p.extraActionsTitle)}</h3>
+            <p class="desk-sub">${p.extraActionsSub}</p>
+          </div>
+        </div>
+
+        <details class="eco-actions-details" id="pets-extra-actions-details" ${this.extraActionsOpen ? 'open' : ''}>
+          <summary class="eco-actions-summary">${escapeHtml(p.extraActionsSummary)}</summary>
+          <div class="eco-actions-grid">
+            ${extraActionsHtml}
+          </div>
+        </details>
+      </section>
+
+      <section class="desk-card stagger-card" style="--stagger: 3" id="builtin-pets-card">
         <div class="desk-card-head">
           <div>
             <h3>${escapeHtml(p.builtinTitle(importedCount))}</h3>
@@ -476,6 +508,10 @@ export class PetsView {
     this.root.querySelector('#pets-btn-toggle-prompt')?.addEventListener('click', () => {
       this.promptExpanded = !this.promptExpanded;
       if (this.lastConfig) this.renderDom(this.lastConfig);
+    });
+    const extraActionsDetails = this.root.querySelector<HTMLDetailsElement>('#pets-extra-actions-details');
+    extraActionsDetails?.addEventListener('toggle', () => {
+      this.extraActionsOpen = extraActionsDetails.open;
     });
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-ai-mode]').forEach((btn) => {

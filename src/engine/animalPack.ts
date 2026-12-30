@@ -109,7 +109,7 @@ const MESH_EXT_RE = /\.(obj|glb)$/i;
 const MTL_EXT_RE = /\.mtl$/i;
 
 export const ANIMAL_PACK_SCHEMA_INFO = {
-  specName: 'Cursor XII Open 3D Pet Spec v2',
+  specName: 'Cursor XII Open 3D Pet Spec v2.1',
   format: 'cursor-xii-animal',
   version: 2,
   supportedKinds: ['rig3d', 'coat'] as const,
@@ -127,6 +127,41 @@ export const ANIMAL_PACK_SCHEMA_INFO = {
     'legBL_upper', 'legBL_lower', 'legBL_paw',
     'legBR_upper', 'legBR_lower', 'legBR_paw',
     'tail', 'weapon',
+  ] as const,
+  baseAnimations: [
+    'idle', 'walk', 'run', 'sit', 'lieDown', 'sleep', 'wake',
+    'pawLeft', 'pawRight', 'pawBoth', 'stretch', 'loading', 'roll',
+    'meow', 'purr360', 'spinFall',
+  ] as const,
+  extraBehaviors: {
+    sleepVariants: ['curledBall', 'bellyUp', 'sprawlFlat', 'classicLoaf'] as const,
+    deepSleepInteraction: {
+      thresholdSec: 6.5,
+      ignoreNormalMouseMove: true,
+      wakeByClicksOnPet: 4,
+      wakeByContinuousPetting: true,
+      freeDragAnywhere: true,
+    },
+    pettingVariants: ['tongueWiggle', 'bellyRub', 'nuzzleKnead', 'classicSpin'] as const,
+    naturalOpenMouthTongue: 'Two-stage jaw-first opening -> curved drooping tongue -> smooth retract before jaw closes',
+    switchEntrance: 'Far-to-near Z-shaped sprint entrance with affectionate greeting on pet switch',
+    idleSelfPlay: '3.5s stillness -> probabilistic toy-ball bat/hug-roll/tail-chase -> 2.5s calm rest -> mandatory sleep',
+    agilePounce: 'Fast-mouse stalking crouch butt-wiggle -> 3-phase parabolic forward leap -> cushioned landing',
+    idleGrooming: ['lickPaw', 'earScratch'] as const,
+    speechlessReaction: 'Deadpan sitting ellipsis (...) when outrun by rapid cursor sweeps',
+    livingMotionLayer: [
+      'dynamicBreathing',
+      'aperiodicBlinking',
+      'earRadar',
+      'curiousHeadTilt',
+      'turnBankingAndBrakeSettle',
+      'secondarySpringTail',
+    ] as const,
+  },
+  faceFields: [
+    'eyes', 'eyeColor', 'pupilColor', 'blushColor',
+    'mouth', 'mouthColor', 'tongueColor', 'fangs',
+    'spinnerColors', 'speech',
   ] as const,
   audioPresets: [
     'cat', 'dog', 'pug', 'dachshund', 'golden',
@@ -858,11 +893,11 @@ export function createMaliketh3DZip(): Uint8Array {
     name: '玛利喀斯 · 黑剑大狗狗 (Maliketh)',
     shortName: '玛利喀斯',
     author: 'Cursor XII 3D Rig',
-    packVersion: '2.1.0',
+    packVersion: '2.2.0',
     license: 'MIT',
     tags: ['elden-ring', 'wolf', 'knight', '3d'],
     description:
-      '艾尔登法环玛利喀斯 — WebGL2 片元内 2×2 SSAA 立体建模：黑金尖狼耳战盔与眉际眼缝、蓬松白鬃与三瓣白毛大尾巴、多道金边臂甲与弧形臀甲短甲条、手绘黑边轮廓与专属 Q 版死根玩具。',
+      '艾尔登法环玛利喀斯 — WebGL2 片元内 2×2 SSAA 立体建模：黑金尖狼耳战盔与眉际眼缝、自然张嘴弯曲吐舌动画、蓬松白鬃与三瓣白毛大尾巴、手绘黑边轮廓、专属 Q 版死根玩具，完整适配全部额外互动动作与熟睡自由拖拽。',
     toyBall: 'deathroot',
     kind: 'rig3d',
     rig3d: MALIKETH_3D_MODEL,
@@ -873,9 +908,13 @@ export function createMaliketh3DZip(): Uint8Array {
   };
 
   const readme = [
-    'Cursor XII — 玛利喀斯 · 黑剑大狗狗 (Maliketh 3D Rig Pack)',
-    '==========================================================',
-    '这是一个标准的 Cursor XII Open Pet Spec v2 真 3D 骨骼宠物包。',
+    'Cursor XII — 玛利喀斯 · 黑剑大狗狗 (Maliketh 3D Rig Pack · Open Pet Spec v2.1)',
+    '===============================================================================',
+    '这是一个标准的 Cursor XII Open Pet Spec v2.1 真 3D 骨骼宠物包，已全面同步所有额外动作生态：',
+    '- 4 种随机睡姿（团成球 / 四脚朝天 / 摊平大字 / 趴睡）+ 熟睡防误触（点击 4 次或持续抚摸唤醒，且可拖拽至屏幕任意位置）',
+    '- 4 种抚摸变体（含自然先张嘴再弯曲吐舌动画、翻肚皮蹬腿、拱手踩奶、转圈撒娇）',
+    '- 切宠 Z 字奔跑登场打招呼、3.5s 静止自娱自乐玩专属死根玩具后自动入睡、蓄力扭屁股前扑、理毛、无语 (...) 与 6 层有机微动态',
+    '',
     '你可以直接参考或修改 manifest.json 进行二创，',
     '或者将 AI_PROMPT.md 发给任意 AI，复制生成的 JSON 粘贴进「导入宠物」页即可秒创建新 3D 宠物！',
   ].join('\n');
@@ -890,7 +929,7 @@ export function createMaliketh3DZip(): Uint8Array {
 /**
  * Build a ready-to-import 3D Pet Starter Template `.zip` (`starter-shiba-knight.zip`)
  * showcasing BOTH procedural `rig3d` parts AND an external `.obj`/`.mtl` 3D accessory mesh,
- * plus `AI_PROMPT.md` so users can immediately generate their own custom 3D pets with AI.
+ * full open-mouth/tongue & belly-up anatomy adaptation, plus `AI_PROMPT.md` & `OPEN_SPEC.json`.
  */
 export function createStarterTemplateZip(): Uint8Array {
   const crownObj = [
@@ -927,11 +966,11 @@ export function createStarterTemplateZip(): Uint8Array {
     name: '柴犬小骑士模板 · Shiba Knight (3D)',
     shortName: '柴犬模板',
     author: 'Cursor XII Open Ecosystem',
-    packVersion: '2.0.0',
+    packVersion: '2.1.0',
     license: 'CC-BY-4.0',
     tags: ['starter', 'shiba', 'knight', 'obj', '3d'],
     description:
-      '可直接导入与二创的 3D 骨骼宠物示范包：包含程序化 3D 柴犬身体、红披风飘带、背负小木剑、外部 .obj 3D 金冠挂件，以及 Blender 导出脚本与三套 AI 提示词。',
+      '可直接导入与二创的 Open Pet Spec v2.1 示范包：含程序化 3D 柴犬骨架、翻肚皮浅色肚皮毛、自然张嘴吐舌嘴型配色、翻滚自动隐藏红披风、背负小木剑、外部 .obj 3D 金冠挂件，以及同步升级的 Blender 导出脚本与三套 AI 提示词。',
     toyBall: 'yarn',
     kind: 'rig3d',
     audio: { preset: 'dog', voicePitch: 1.05 },
@@ -978,6 +1017,8 @@ export function createStarterTemplateZip(): Uint8Array {
         pupilColor: '#120E0C',
         blushColor: '#F396A5',
         mouth: true,
+        mouthColor: '#691D2E',
+        tongueColor: '#F38A9C',
         fangs: false,
         speech: { loud: 'WOOF!', soft: 'YIP' },
       },
@@ -1057,10 +1098,16 @@ export function createStarterTemplateZip(): Uint8Array {
   };
 
   const readme = [
-    'Cursor XII — 开放 3D 宠物生态创作模板包 (Open Pet Spec v2)',
-    '==========================================================',
+    'Cursor XII — 开放 3D 宠物生态创作模板包 (Open Pet Spec v2.1)',
+    '============================================================',
     '1. 本模板可以直接原样拖入 Cursor XII「导入宠物」页面立即试玩，也支持导出分享给社区！',
-    '2. 支持四种零门槛创作与导入方式：',
+    '2. 导入后自动继承 16 组基础骨骼动画 + 全套宠物额外动作与交互（无需额外手写动画）：',
+    '   - 4 种随机睡姿（团成球 / 四脚朝天翻肚皮 / 摊平大字 / 趴睡）与熟睡防误触保护：',
+    '     熟睡后正常移动鼠标不会唤醒，需点击宠物 4 次或持续抚摸才会原地醒来，且支持按住自由拖拽到任意位置；',
+    '   - 4 种抚摸变体：自然先张嘴再弯曲吐舌摇身、翻肚皮蹬腿、拱手踩奶、转圈撒娇（通过 face.mouthColor / tongueColor 自定义）；',
+    '   - 切宠 Z 字奔跑登场打招呼 + 静止 3.5 秒概率自娱自乐玩毛线球/死根、追尾巴，休息 2.5 秒后必然入睡；',
+    '   - 疾速跟鼠蓄力扭屁股前扑、坐姿舔爪与眨眼挠耳、无语 (...) 反应与 6 层有机呼吸/眨眼/耳雷达/弹簧尾微动态。',
+    '3. 支持四种零门槛创作与导入方式：',
     '   - 方式 A（最快）：复制 AI_PROMPT.md 发给任意 AI，直接把 AI 输出粘贴进「粘贴 AI JSON 导入」秒运行；',
     '   - 方式 B（直拖 .json）：编辑 manifest.json（kind: "rig3d" 或 "coat"）后直接拖入，无需手动打 zip；',
     '   - 方式 C（3D 建模）：用 Blender / Blockbench / Tripo3D / Meshy 导出 .glb 或 .obj(+.mtl) 直接拖入自动绑骨（附 BLENDER_EXPORT_GUIDE.py）；',
@@ -1068,7 +1115,7 @@ export function createStarterTemplateZip(): Uint8Array {
   ].join('\n');
 
   const combinedPrompts = [
-    '# Cursor XII Open 3D Pet Ecosystem — AI 提示词合集',
+    '# Cursor XII Open 3D Pet Ecosystem (Spec v2.1) — AI 提示词合集',
     '',
     '## 模式 1：零工具直出 3D 骨骼 JSON（推荐）',
     AI_PET_CREATOR_PROMPT,

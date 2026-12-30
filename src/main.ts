@@ -23,6 +23,7 @@ import {
 } from './engine/idleBehaviors';
 import {
   applyOrganicPouncePose,
+  DeepSleepInteractionController,
   drawHappyTongueBlep,
   IdlePlayController,
   LivingMotionLayer,
@@ -230,6 +231,9 @@ const playEntrance = new SwitchEntranceController();
 const playIdlePlay = new IdlePlayController();
 const playPoseSmoother = new PoseTransitionSmoother();
 const playLivingMotion = new LivingMotionLayer();
+const playDeepSleep = new DeepSleepInteractionController();
+let playDeepSleepPointerId: number | null = null;
+let playWakeAnchor: { x: number; y: number } | null = null;
 const playFollower = new SpeedFollower();
 const playRawShake = new CatController.Shake();
 let playRawShakeHardCooldown = 0;
@@ -249,6 +253,73 @@ let pendingSwitchEntrance = false;
 let playUserInterrupted = false;
 let lastPointerInterruptPos = { x: initX, y: initY };
 
+function isPlayDeepSleepLocked(): boolean {
+  return (
+    !config.paused &&
+    isLiveStageView(currentView) &&
+    !playEntrance.isActive &&
+    lastCatFrame?.state === 'sleep' &&
+    playSleep.isDeepSleeping
+  );
+}
+
+function resetPlayDeepSleep(): void {
+  playDeepSleep.reset();
+  playDeepSleepPointerId = null;
+  playWakeAnchor = null;
+  if (document.body.style.cursor === 'grab' || document.body.style.cursor === 'grabbing') {
+    document.body.style.cursor = '';
+  }
+}
+
+function relocatePlayCatTo(targetX: number, targetY: number, scale: number): void {
+  const sc = Math.max(0.25, scale || getBaseLiveScale());
+  const root = catCtrl._.root as { x: number; z: number } | undefined;
+  const feet = catCtrl._.feet as
+    | Record<string, { x: number; z: number; step?: { x: number; z: number; tx?: number; tz?: number } | null }>
+    | undefined;
+  if (root) {
+    const newMx = targetX / sc;
+    const newMz = targetY / (sc * SE);
+    const dMx = newMx - root.x;
+    const dMz = newMz - root.z;
+    root.x = newMx;
+    root.z = newMz;
+    if (feet) {
+      for (const leg of Object.values(feet)) {
+        if (!leg) continue;
+        leg.x += dMx;
+        leg.z += dMz;
+        if (leg.step) {
+          leg.step.x += dMx;
+          leg.step.z += dMz;
+          if (typeof leg.step.tx === 'number') leg.step.tx += dMx;
+          if (typeof leg.step.tz === 'number') leg.step.tz += dMz;
+        }
+      }
+    }
+  }
+  prevCatFloor = { x: targetX, z: targetY / SE };
+}
+
+function wakePlayFromDeepSleep(x: number, y: number, now: number, reason: 'clicks' | 'petting'): void {
+  const sc = lastCatFrame?.scale ?? getBaseLiveScale();
+  relocatePlayCatTo(x, y, sc);
+  playFollower.snapTo(x, y, now / 1000);
+  lastFedFollowPos = { x, y };
+  playRawShake.reset();
+  playDeepSleepPointerId = null;
+  playWakeAnchor = { x, y };
+  if (document.body.style.cursor === 'grab' || document.body.style.cursor === 'grabbing') {
+    document.body.style.cursor = '';
+  }
+  catCtrl.pointerMove(x, y, now);
+  catCtrl.trigger('wake');
+  if (reason === 'petting' && !isLocalPetYieldedToOverlay()) {
+    audio.meow(0.26, getActiveCoatKey(config));
+  }
+}
+
 function startSwitchEntranceAtStage(): void {
   const tx = clamp(
     lastCatFrame?.x ?? lastPointerClient.x ?? window.innerWidth * 0.48,
@@ -266,6 +337,7 @@ function startSwitchEntranceAtStage(): void {
   playSleep.reset();
   playPetting.reset();
   playPoseSmoother.reset();
+  resetPlayDeepSleep();
   suppressStageHoverAnchor = { ...lastPointerClient };
   playEntrance.start(tx, ty, window.innerWidth, window.innerHeight, getBaseLiveScale(), isReducedMotion());
 }
@@ -348,6 +420,7 @@ function handleDockAction(action: ActionId): void {
   playGroom.cancel();
   playIdlePlay.onUserInterrupt();
   playEntrance.cancel();
+  resetPlayDeepSleep();
   playUserInterrupted = true;
   playSpeechless.requestExit(performance.now());
   if (action === 'load') {
@@ -491,6 +564,14 @@ const header = new HeaderController({
 
 const desktopFiles = new DesktopFileLayer((ev) => {
   const now = performance.now();
+  if (ev.kind === 'drag-end') {
+    fileDragging = false;
+    if (!yarn.dragging && !dragDemoLocked && !isPlayDeepSleepLocked()) {
+      catCtrl.drop();
+    }
+    return;
+  }
+  if (isPlayDeepSleepLocked()) return;
   if (ev.kind === 'click') {
     stopDragDemo(true);
     suppressStageHoverAnchor = null;
@@ -508,11 +589,6 @@ const desktopFiles = new DesktopFileLayer((ev) => {
     catCtrl.grab({ height: 2, dy: 0 });
   } else if (ev.kind === 'drag-move') {
     catCtrl.pointerMove(ev.x, cy, now);
-  } else if (ev.kind === 'drag-end') {
-    fileDragging = false;
-    if (!yarn.dragging && !dragDemoLocked) {
-      catCtrl.drop();
-    }
   }
 });
 
@@ -699,6 +775,7 @@ function syncRoute(): void {
     playPetting.reset();
     playPoseSmoother.reset();
     playLivingMotion.reset();
+    resetPlayDeepSleep();
     playFollower.reset();
     playRawShake.reset();
     playPounceCrouch = 0;
@@ -866,6 +943,17 @@ window.addEventListener(
     if (fileDragging || playView.isVolumeDragging) return;
     if (currentView === 'desktop' || currentView === 'pets') return;
 
+    // 1.5 Deep-sleep interaction guard: normal mouse moves do NOT wake the sleeping pet;
+    // track pointer coordinates for free drag & continuous petting in tick()!
+    if (isPlayDeepSleepLocked()) {
+      lastPointerClient = { x: e.clientX, y: e.clientY };
+      if (!isTouch && !mainStagePointerInside && isLiveStageView(currentView)) {
+        mainStagePointerInside = true;
+        void pushMainStageState(true);
+      }
+      return;
+    }
+
     // 2. Touch gestures on Play stage
     if (isTouch) {
       if (currentView !== 'play') return;
@@ -988,6 +1076,35 @@ window.addEventListener('pointerdown', (e) => {
   if (currentView === 'desktop' || currentView === 'pets') return;
   if (isInteractiveUiTarget(e.target)) return;
 
+  // Deep-sleep interaction guard: only clicking ON the pet (4 times to wake) or dragging ON the pet
+  // interacts with it; off-pet clicks must NOT disturb deep sleep!
+  if (isPlayDeepSleepLocked() && lastCatFrame) {
+    lastPointerClient = { x: e.clientX, y: e.clientY };
+    if (isTouch || e.button === 0) {
+      if (!playDeepSleep.isLocked) {
+        playDeepSleep.step({
+          active: true,
+          dt: 0.016,
+          nowMs: t,
+          petX: lastCatFrame.x,
+          petY: lastCatFrame.y,
+          pointerX: e.clientX,
+          pointerY: e.clientY,
+          pointerPressed: false,
+          scale: lastCatFrame.scale,
+          boundsW: window.innerWidth,
+          boundsH: window.innerHeight,
+        });
+      }
+      if (playDeepSleep.handlePointerDown(e.clientX, e.clientY, t, lastCatFrame.scale)) {
+        playDeepSleepPointerId = e.pointerId;
+        stopDragDemo(true);
+        document.body.style.cursor = 'grabbing';
+      }
+    }
+    return;
+  }
+
   playGroom.cancel();
   playIdlePlay.onUserInterrupt();
   playEntrance.cancel();
@@ -1095,6 +1212,28 @@ window.addEventListener('pointerdown', (e) => {
 window.addEventListener('pointerup', (e) => {
   const t = eventTime(e);
 
+  // Resolve deep-sleep drag drop or poke click (4th click wakes in place!)
+  if (playDeepSleepPointerId !== null && e.pointerId === playDeepSleepPointerId) {
+    playDeepSleepPointerId = null;
+    const upRes = playDeepSleep.handlePointerUp(e.clientX, e.clientY, t);
+    if (upRes.woke) {
+      const pos = playDeepSleep.position;
+      wakePlayFromDeepSleep(pos.x, pos.y, t, 'clicks');
+    } else if (upRes.pokeTriggered) {
+      const pos = playDeepSleep.position;
+      if (!isLocalPetYieldedToOverlay()) {
+        audio.paw('left', getActiveCoatKey(config));
+        if (!isReducedMotion()) {
+          ripples.spawn(pos.x, pos.y, (lastCatFrame?.scale ?? getBaseLiveScale()) * 0.68, 'left');
+        }
+      }
+      document.body.style.cursor = playDeepSleep.isHoveringPet ? 'grab' : '';
+    } else {
+      document.body.style.cursor = playDeepSleep.isHoveringPet ? 'grab' : '';
+    }
+    return;
+  }
+
   // Resolve pending Yarn Ball click-vs-drag
   if (pendingYarn && e.pointerId === pendingYarn.pointerId) {
     const p = pendingYarn;
@@ -1141,6 +1280,13 @@ window.addEventListener('pointerup', (e) => {
 });
 
 window.addEventListener('pointercancel', (e) => {
+  if (playDeepSleepPointerId !== null && e.pointerId === playDeepSleepPointerId) {
+    playDeepSleepPointerId = null;
+    playDeepSleep.handlePointerUp(lastPointerClient.x, lastPointerClient.y, performance.now());
+    if (document.body.style.cursor === 'grab' || document.body.style.cursor === 'grabbing') {
+      document.body.style.cursor = '';
+    }
+  }
   if (pendingYarn && e.pointerId === pendingYarn.pointerId) {
     cancelPendingYarn();
   }
@@ -1167,6 +1313,7 @@ window.addEventListener(
   'wheel',
   (e) => {
     if (e.ctrlKey || currentView !== 'play') return;
+    if (isPlayDeepSleepLocked()) return;
     stopDragDemo(true);
     const t = eventTime(e);
     playGroom.cancel();
@@ -1206,7 +1353,9 @@ document.documentElement.addEventListener('pointerenter', (e) => {
       void pushMainStageState(true);
       if (!dragDemoLocked) {
         lastPointerClient = { x: e.clientX, y: e.clientY };
-        catCtrl.pointerMove(e.clientX, e.clientY, eventTime(e));
+        if (!isPlayDeepSleepLocked()) {
+          catCtrl.pointerMove(e.clientX, e.clientY, eventTime(e));
+        }
       }
     }
   }
@@ -1479,8 +1628,48 @@ function tick(now: number): void {
       catCtrl.setScale(getBaseLiveScale() * (1 - 0.42 * menuShrinkBlend));
       updateDragYarnDemo(dt, now, lastCatFrame);
 
+      // Deep-sleep guard & free drag/petting interaction in Playground
+      const deepSleepActiveNow = isPlayDeepSleepLocked();
+      let deepSleepDraggingNow = false;
+      if (deepSleepActiveNow && lastCatFrame) {
+        const ds = playDeepSleep.step({
+          active: true,
+          dt,
+          nowMs: now,
+          petX: lastCatFrame.x,
+          petY: lastCatFrame.y,
+          pointerX: lastPointerClient.x,
+          pointerY: lastPointerClient.y,
+          pointerPressed: playDeepSleepPointerId !== null,
+          scale: lastCatFrame.scale,
+          boundsW: window.innerWidth,
+          boundsH: window.innerHeight,
+        });
+        deepSleepDraggingNow = ds.dragging;
+        if (ds.dragging) {
+          relocatePlayCatTo(ds.x, ds.y, lastCatFrame.scale);
+          playFollower.snapTo(ds.x, ds.y, now / 1000);
+          lastFedFollowPos = { x: ds.x, y: ds.y };
+        }
+        if (ds.wakeReason !== null) {
+          wakePlayFromDeepSleep(ds.x, ds.y, now, ds.wakeReason);
+        } else {
+          const desiredCursor = ds.dragging ? 'grabbing' : ds.hoveringPet ? 'grab' : '';
+          if (document.body.style.cursor !== desiredCursor && (desiredCursor || document.body.style.cursor === 'grab' || document.body.style.cursor === 'grabbing')) {
+            document.body.style.cursor = desiredCursor;
+          }
+        }
+      } else if (playDeepSleep.isLocked) {
+        playDeepSleep.reset();
+        playDeepSleepPointerId = null;
+        if (document.body.style.cursor === 'grab' || document.body.style.cursor === 'grabbing') {
+          document.body.style.cursor = '';
+        }
+      }
+
       // Drive smooth anti-teleport organic pursuit + predatory stalking-crouch/pounce on Play/Square
       const directControlBusy =
+        playDeepSleep.isLocked ||
         yarn.dragging ||
         dragDemoLocked ||
         fileDragging ||
@@ -1572,6 +1761,20 @@ function tick(now: number): void {
         drawY = lastCatFrame.y;
         drawScale = lastCatFrame.scale;
         drawClip = lastCatFrame.state;
+
+        if (playDeepSleep.isLocked && lastCatFrame.state === 'sleep') {
+          drawX = playDeepSleep.position.x;
+          drawY = playDeepSleep.position.y;
+        } else if (lastCatFrame.state === 'wake' && playWakeAnchor) {
+          drawX = playWakeAnchor.x;
+          drawY = playWakeAnchor.y;
+        } else if (
+          lastCatFrame.state !== 'wake' &&
+          lastCatFrame.state !== 'sleep' &&
+          lastCatFrame.state !== 'lieDown'
+        ) {
+          playWakeAnchor = null;
+        }
 
         const entranceFrame =
           currentView === 'play' || currentView === 'square'
@@ -1746,7 +1949,7 @@ function tick(now: number): void {
                 lastCatFrame.hotspot.y,
                 'aim'
               );
-              if (!aimingAtYarn && !fileDragging && !playView.isVolumeDragging) {
+              if (!aimingAtYarn && !fileDragging && !playView.isVolumeDragging && !playDeepSleep.isLocked) {
                 yarn.collideWithCat(
                   lastCatFrame.x,
                   lastCatFrame.y,
@@ -1803,6 +2006,9 @@ function tick(now: number): void {
             lastCatFrame.state === 'wake'
           ) {
             rawPose = sleepRes.pose;
+            if (playDeepSleep.isLocked && lastCatFrame.state === 'sleep') {
+              rawPose = playDeepSleep.applyPoseFeedback(rawPose, config.species);
+            }
             sourceKey =
               lastCatFrame.state === 'wake'
                 ? 'sleep:wake'
@@ -1831,6 +2037,7 @@ function tick(now: number): void {
               idlePlayActiveNow ||
               Boolean(groomPose) ||
               petRes.active ||
+              deepSleepDraggingNow ||
               yarn.dragging ||
               fileDragging ||
               playPounceAir > 0.12 ||
@@ -1894,6 +2101,7 @@ function tick(now: number): void {
         if (
           config.showHotspotDot &&
           !playEntrance.isActive &&
+          !playDeepSleep.isLocked &&
           lastCatFrame.away > 18 &&
           !dragDemoLocked &&
           !yarn.dragging &&

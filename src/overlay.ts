@@ -126,6 +126,7 @@ let lastSampledY = targetY;
 // Button bitmask: 1=left, 2=right, 4=middle
 let buttonsMask = 0;
 let pendingHit: 0 | 1 | 2 | 3 = 0;
+let pendingRawLeftDown = false;
 let pendingScrollX = 0;
 let pendingScrollY = 0;
 let pendingAction: '' | CatClipName = '';
@@ -443,6 +444,7 @@ function stopOverlaySession(): void {
   dragYarnHeld = false;
   dragYarnReleasedSec = -10;
   dragPayloadActive = false;
+  pendingRawLeftDown = false;
   dragRecognizer.reset();
   follower.reset();
   chase.reset();
@@ -654,6 +656,7 @@ function handleGlobalEvent(ev: GlobalInputEvent): void {
       targetX = localX;
       targetY = localY;
       buttonsMask |= 1;
+      pendingRawLeftDown = true;
       lastPressMs = nowMs;
       markInputNow(nowSec);
       if (clicksEnabled) pendingHit = 1;
@@ -792,6 +795,7 @@ if (!isTauriEnv()) {
     targetX = e.clientX;
     targetY = e.clientY;
     buttonsMask |= e.button === 0 ? 1 : e.button === 2 ? 2 : 4;
+    if (e.button === 0) pendingRawLeftDown = true;
     lastPressMs = nowMs;
     markInputNow(nowMs / 1000);
     if (config.reactClicks) pendingHit = e.button === 0 ? 1 : e.button === 2 ? 2 : 3;
@@ -1128,7 +1132,9 @@ function tick(nowMs: number): void {
     }
 
     const leftDown = (buttonsMask & 1) !== 0;
+    const isDeepSleepingNow = Boolean(lastResult?.deepSleeping);
     const rawHeld =
+      !isDeepSleepingNow &&
       !config.disabledActions.includes('drag') &&
       (dragRecognizer.sample(targetX, targetY, leftDown, timeSec) ||
         (leftDown && dragPayloadActive));
@@ -1142,14 +1148,22 @@ function tick(nowMs: number): void {
       rawCursorHint === CursorHint.Vertical ||
       rawCursorHint === CursorHint.Descending ||
       rawCursorHint === CursorHint.Ascending;
-    const showDragYarn = rawHeld && !isRealPayloadDrag;
-    const petDragPose = rawHeld && !isTextOrResizeCursor;
+    const showDragYarn = !isDeepSleepingNow && rawHeld && !isRealPayloadDrag;
+    const petDragPose = !isDeepSleepingNow && rawHeld && !isTextOrResizeCursor;
 
     // 1. Paint compact pointer layer at full display refresh rate
     drawPointerDotLayer(nowMs, timeSec, reduced, showDragYarn);
 
     // 2. High-FPS native VSync pacing (0ms gate in normal mode -> full 120/144/165/240 FPS!)
     const dragYarnActive = Boolean(dragYarnBall);
+    const deepSleepInteractive =
+      isDeepSleepingNow &&
+      (Boolean(lastResult?.deepSleepDragging) ||
+        Boolean(lastResult?.deepSleepAnimating) ||
+        Boolean(lastResult?.deepSleepHovering) ||
+        leftDown ||
+        pendingRawLeftDown ||
+        moved);
     const isSleepingQuiet =
       Boolean(lastResult?.sleeping) &&
       !lastResult?.ballActive &&
@@ -1157,8 +1171,11 @@ function tick(nowMs: number): void {
       !lastResult?.speechlessActive &&
       !lastResult?.idlePlayActive &&
       !lastResult?.entranceActive &&
+      !lastResult?.deepSleepDragging &&
+      !lastResult?.deepSleepAnimating &&
       !dragYarnActive &&
       !hasInput &&
+      !pendingRawLeftDown &&
       buttonsMask === 0 &&
       timeSec - lastInputSec > HIDE_DELAY_SEC &&
       !entrancePending &&
@@ -1184,7 +1201,11 @@ function tick(nowMs: number): void {
     // Only throttle in explicit Low-Power Mode, sleeping, or if GPU frame time EMA exceeds budget
     const adaptiveIntervalMs = drawMsEma > 10.5 ? 24 : 0;
     const activeIntervalMs = config.lowPowerMode ? 33.3 : adaptiveIntervalMs;
-    const minIntervalMs = isSleepingQuiet ? 125 : activeIntervalMs;
+    const minIntervalMs = isSleepingQuiet
+      ? 125
+      : isDeepSleepingNow && !deepSleepInteractive
+        ? Math.max(activeIntervalMs, 66)
+        : activeIntervalMs;
     if (!pendingReset && minIntervalMs > 0 && nowMs - lastCatPaintMs < minIntervalMs) {
       scheduleNextFrame();
       return;
@@ -1194,22 +1215,40 @@ function tick(nowMs: number): void {
     const pounceEnabled = config.pounceCatchup !== false;
     const inShakeReaction =
       lastResult?.rawState === 'spinFall' || lastResult?.rawState === 'purr360';
-    const followed = follower.advance(
-      targetX,
-      targetY,
-      timeSec,
-      config.followSpeed,
-      petDragPose,
-      pounceEnabled && !inShakeReaction
-    );
-    const isPouncingNow = followed.pounceIntensity > 0.02;
-    const chased = chase.sample(
-      followed.x,
-      followed.y,
-      timeSec,
-      petDragPose || isPouncingNow,
-      pounceEnabled
-    );
+    let followed: ReturnType<SpeedFollower['advance']>;
+    let chased: { x: number; y: number };
+    if (isDeepSleepingNow && lastResult && Number.isFinite(lastResult.x) && Number.isFinite(lastResult.y)) {
+      follower.snapTo(lastResult.x, lastResult.y, timeSec);
+      chase.snapTo(lastResult.x, lastResult.y, timeSec);
+      followed = {
+        x: lastResult.x,
+        y: lastResult.y,
+        lagDist: 0,
+        pounceCharge: 0,
+        pounceIntensity: 0,
+        pouncePhase: 0,
+        pounceDirX: 1,
+        pounceDirY: 0,
+      };
+      chased = { x: lastResult.x, y: lastResult.y };
+    } else {
+      followed = follower.advance(
+        targetX,
+        targetY,
+        timeSec,
+        config.followSpeed,
+        petDragPose,
+        pounceEnabled && !inShakeReaction
+      );
+      const isPouncingNow = followed.pounceIntensity > 0.02;
+      chased = chase.sample(
+        followed.x,
+        followed.y,
+        timeSec,
+        petDragPose || isPouncingNow,
+        pounceEnabled
+      );
+    }
 
     const scale = getOverlayScale();
     const gap = clamp(config.pointerGap || 0, 0, 60);
@@ -1267,10 +1306,22 @@ function tick(nowMs: number): void {
     const centerX = lastResult && Number.isFinite(lastResult.x) ? lastResult.x : chased.x;
     const centerY = lastResult && Number.isFinite(lastResult.y) ? lastResult.y : chased.y;
 
-    let minX = Math.min(centerX, chased.x, targetX) - halfPetW;
-    let maxX = Math.max(centerX, chased.x, targetX) + halfPetW;
-    let minY = Math.min(centerY, chased.y, targetY) - topPetH;
-    let maxY = Math.max(centerY, chased.y, targetY) + botPetH;
+    let minX: number;
+    let maxX: number;
+    let minY: number;
+    let maxY: number;
+    if (isDeepSleepingNow && !lastResult?.deepSleepDragging && !leftDown) {
+      // Keep catCanvas compact around the sleeping pet even while the cursor moves across distant monitors
+      minX = centerX - halfPetW;
+      maxX = centerX + halfPetW;
+      minY = centerY - topPetH;
+      maxY = centerY + botPetH;
+    } else {
+      minX = Math.min(centerX, chased.x, targetX) - halfPetW;
+      maxX = Math.max(centerX, chased.x, targetX) + halfPetW;
+      minY = Math.min(centerY, chased.y, targetY) - topPetH;
+      maxY = Math.max(centerY, chased.y, targetY) + botPetH;
+    }
 
     if (lastResult?.entranceActive) {
       const spanX = Math.ceil(320 * Math.max(0.85, scale));
@@ -1357,6 +1408,8 @@ function tick(nowMs: number): void {
         pettingVariants: true,
         idlePlay: !config.disabledActions.includes('rest'),
         livingMotion: true,
+        pointerPressed: leftDown,
+        pointerClick: pendingRawLeftDown,
         appearance: {
           renderLook: config.renderLook,
           outlineWidth: config.outlineWidth,
@@ -1384,6 +1437,10 @@ function tick(nowMs: number): void {
 
       if (Number.isFinite(result.x) && Number.isFinite(result.y)) {
         lastResult = result;
+        if (result.deepSleeping || result.rawState === 'wake') {
+          follower.snapTo(result.x, result.y, timeSec);
+          chase.snapTo(result.x, result.y, timeSec);
+        }
         updateSleepMarks(result.sleepMarks);
         audio.frame(result.rawState, getActiveCoatKey(config));
       } else {
@@ -1395,6 +1452,7 @@ function tick(nowMs: number): void {
     }
 
     pendingHit = 0;
+    pendingRawLeftDown = false;
     pendingScrollX = 0;
     pendingScrollY = 0;
     pendingAction = '';
@@ -1404,6 +1462,7 @@ function tick(nowMs: number): void {
   } catch (err) {
     console.error('[overlay] tick error (recovering):', err);
     pendingHit = 0;
+    pendingRawLeftDown = false;
     pendingScrollX = 0;
     pendingScrollY = 0;
     pendingAction = '';

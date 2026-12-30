@@ -126,6 +126,75 @@ function wrapAngleDelta(a: number, b: number): number {
 
 // ==================== Real-Time Damped Spring Secondary Motion (Per-Canvas Isolated!) ====================
 
+export interface MalikethMouthTargets {
+  jawTarget: number;
+  tongueDesire: number;
+  isHowl: boolean;
+  fangFactor: number;
+}
+
+/**
+ * Pure two-stage mouth & tongue intent solver for Maliketh:
+ * - Never shows a floating tongue under a closed mouth.
+ * - Distinguishes fierce howling (`meow`) from warm joyful open-mouth panting (`sit`/`purr360`/petting).
+ * - Guarantees the lower jaw opens FIRST before the tongue slides out, and the tongue retracts
+ *   cleanly BEFORE the jaw closes.
+ */
+export function computeMalikethMouthTargets(
+  pose: CatPoseData,
+  stateTag: Rig3DStateTag
+): MalikethMouthTargets {
+  const rawOpen = clamp(pose.mouth?.open || 0, 0, 1.15);
+  const happy = clamp(pose.eyes?.happy || 0, 0, 1);
+  const purr = clamp(pose.fx?.purr || 0, 0, 1);
+  const hearts = clamp(pose.fx?.hearts || 0, 0, 1);
+  const meowFx = clamp(pose.fx?.meow || 0, 0, 1);
+
+  const isRestClosed =
+    stateTag === 'sleep' ||
+    stateTag === 'lieDown' ||
+    stateTag === 'roll' ||
+    stateTag === 'spinFall';
+
+  const joySignal = clamp(Math.max(happy, purr * 0.94, hearts * 0.94), 0, 1);
+  const isHowl =
+    meowFx > 0.08 ||
+    (stateTag === 'meow' && joySignal < 0.25);
+
+  if (isRestClosed && rawOpen < 0.35 && meowFx <= 0.05) {
+    return { jawTarget: 0, tongueDesire: 0, isHowl: false, fangFactor: 0 };
+  }
+
+  if (isHowl) {
+    const jawTarget = clamp(Math.max(rawOpen, meowFx * 0.92), 0, 1.05);
+    return {
+      jawTarget,
+      tongueDesire: 0,
+      isHowl: true,
+      fangFactor: smooth(jawTarget, 0.22, 0.62),
+    };
+  }
+
+  const joyOpen = smooth(joySignal, 0.22, 0.72) * 0.54;
+  const jawTarget = clamp(Math.max(rawOpen, joyOpen), 0, 1.0);
+  const pantDesire = smooth(rawOpen, 0.24, 0.72) * 0.84;
+  const joyTongueDesire =
+    smooth(Math.max(joySignal, stateTag === 'purr360' ? 0.78 : 0), 0.28, 0.76) * 0.96;
+  const tongueDesire = clamp(Math.max(joyTongueDesire, pantDesire), 0, 1);
+  // Subtle friendly upper canine hint when smiling wide, full fangs reserved for howling
+  const fangFactor = smooth(jawTarget, 0.38, 0.86) * 0.45;
+  return { jawTarget, tongueDesire, isHowl: false, fangFactor };
+}
+
+/**
+ * Computes the jaw-gated tongue extension ratio so the tongue ONLY glides out once the jaw has opened
+ * past the clearance threshold (`jawOpen > 0.18`), and retracts cleanly before the jaw closes.
+ */
+export function gateTongueByJaw(jawOpen: number, tongueDesire: number): number {
+  const jawGate = smooth(jawOpen, 0.18, 0.48);
+  return clamp(tongueDesire * jawGate, 0, 1);
+}
+
 interface LiveSpringState {
   lastMs: number;
   lastYaw: number;
@@ -140,7 +209,11 @@ interface LiveSpringState {
   wagPhase: number;
   manePhase: number;
   microPhase: number;
+  pantPhase: number;
   emberLevel: number;
+  // Two-stage smooth mouth & tongue springs (jaw opens first -> tongue glides out -> tongue retracts -> jaw closes)
+  jawOpen: number;
+  tongueOut: number;
   timeSec: number;
 }
 
@@ -157,6 +230,11 @@ interface LivingMotion {
   headYawAdd: number;
   weightShift: number;
   jawBreath: number;
+  jawOpen: number;
+  tongueOut: number;
+  pantRad: number;
+  isHowl: boolean;
+  fangFactor: number;
   ember: number;
   timeSec: number;
 }
@@ -182,14 +260,19 @@ function sampleLivingMotion(
     stateTag === 'pawBoth' ||
     stateTag === 'meow';
 
+  const mouthTargets = computeMalikethMouthTargets(pose, stateTag);
+
   let breathRad: number;
   let wagRad: number;
   let maneRad: number;
   let microRad: number;
+  let pantRad: number;
   let turnDrag = 0;
   let bounceDrag = 0;
   let speedDrag = isRun ? 0.65 : isWalk ? 0.25 : 0;
   let ember = isExcited ? 0.92 : isRun ? 0.72 : isSleep ? 0.16 : 0.34;
+  let jawOpen = mouthTargets.jawTarget;
+  let tongueOut = gateTongueByJaw(jawOpen, mouthTargets.tongueDesire);
   let timeSec = 0;
 
   if (isDeterministic) {
@@ -198,6 +281,7 @@ function sampleLivingMotion(
     wagRad = ph * TAU * (isExcited ? 2 : 1);
     maneRad = ph * TAU * (isRun || isWalk ? 2 : 1);
     microRad = ph * TAU;
+    pantRad = ph * TAU * 4;
     bounceDrag = isRun ? Math.sin(ph * TAU * 2 - 0.6) * 0.22 : isWalk ? Math.sin(ph * TAU * 2 - 0.5) * 0.12 : 0;
     timeSec = ph * 2.0;
   } else {
@@ -214,6 +298,7 @@ function sampleLivingMotion(
 
     let st = liveDynamicsMap.get(ctx);
     if (!st || nowMs - st.lastMs > 450) {
+      const initJaw = mouthTargets.jawTarget;
       st = {
         lastMs: nowMs,
         lastYaw: yaw,
@@ -227,7 +312,10 @@ function sampleLivingMotion(
         wagPhase: 0,
         manePhase: 0,
         microPhase: 0,
+        pantPhase: 0,
         emberLevel: targetEmber,
+        jawOpen: initJaw,
+        tongueOut: gateTongueByJaw(initJaw, mouthTargets.tongueDesire),
         timeSec: 0,
       };
       liveDynamicsMap.set(ctx, st);
@@ -252,11 +340,28 @@ function sampleLivingMotion(
       st.speedDrag += (targetSpeed - st.speedDrag) * kSpeed;
       st.emberLevel += (targetEmber - st.emberLevel) * kEmber;
 
+      // Two-stage asymmetric mouth & tongue springs:
+      // 1) Jaw hinges open smoothly; closes slightly more gradually so tongue always tucks in first!
+      const jawTau = mouthTargets.jawTarget > st.jawOpen ? 0.082 : 0.11;
+      // Hold jaw gently propped while tongue is still retracting so teeth never clip through tongue!
+      const effectiveJawTarget = Math.max(mouthTargets.jawTarget, st.tongueOut * 0.34);
+      st.jawOpen += (effectiveJawTarget - st.jawOpen) * (1 - Math.exp(-dt / jawTau));
+      if (st.jawOpen < 0.004 && effectiveJawTarget === 0) st.jawOpen = 0;
+
+      // 2) Tongue slides smoothly out ONLY after jaw opens past clearance, and retracts promptly!
+      const gatedTongueTarget = gateTongueByJaw(st.jawOpen, mouthTargets.tongueDesire);
+      const tongueTau = gatedTongueTarget > st.tongueOut ? 0.095 : 0.048;
+      st.tongueOut += (gatedTongueTarget - st.tongueOut) * (1 - Math.exp(-dt / tongueTau));
+      st.tongueOut = Math.min(st.tongueOut, smooth(st.jawOpen, 0.14, 0.44));
+      if (st.tongueOut < 0.004 && gatedTongueTarget === 0) st.tongueOut = 0;
+
       // C1 continuous phase integration (100% glitch-free transitions!)
+      const pantHz = st.tongueOut > 0.06 ? mix(2.3, 3.4, st.tongueOut) : 1.4;
       st.breathPhase = (st.breathPhase + dt * TAU * breathHz) % (TAU * 64);
       st.wagPhase = (st.wagPhase + dt * TAU * wagHz) % (TAU * 64);
       st.manePhase = (st.manePhase + dt * TAU * maneHz) % (TAU * 64);
       st.microPhase = (st.microPhase + dt * TAU * 0.30) % (TAU * 64);
+      st.pantPhase = (st.pantPhase + dt * TAU * pantHz) % (TAU * 64);
       st.timeSec += dt;
 
       st.lastMs = nowMs;
@@ -273,7 +378,10 @@ function sampleLivingMotion(
     wagRad = st.wagPhase;
     maneRad = st.manePhase;
     microRad = st.microPhase;
+    pantRad = st.pantPhase;
     ember = st.emberLevel;
+    jawOpen = st.jawOpen;
+    tongueOut = st.tongueOut;
     timeSec = st.timeSec;
   }
 
@@ -287,7 +395,10 @@ function sampleLivingMotion(
   const headPitchAdd = calm * (0.015 * breathLag - bounceDrag * 0.02);
   const headYawAdd = calm * (0.024 * Math.sin(microRad * 0.52 + 1.1) - turnDrag * 0.032);
   const weightShift = isLocomoting ? 0 : calm * (isSit ? 0.22 : 0.36) * Math.sin(breathRad * 0.5 + 0.3);
-  const jawBreath = isSleep || isRoll || (pose.mouth?.open || 0) > 0.1 ? 0 : (0.5 + 0.5 * breath) * (isSit || isExcited ? 0.04 : 0.014);
+  const jawBreath =
+    isSleep || isRoll || jawOpen > 0.12
+      ? 0
+      : (0.5 + 0.5 * breath) * (isSit || isExcited ? 0.032 : 0.012);
 
   return {
     breath,
@@ -302,6 +413,11 @@ function sampleLivingMotion(
     headYawAdd,
     weightShift,
     jawBreath,
+    jawOpen,
+    tongueOut,
+    pantRad,
+    isHowl: mouthTargets.isHowl,
+    fangFactor: mouthTargets.fangFactor,
     ember,
     timeSec,
   };
@@ -817,7 +933,7 @@ function solveWolfAnatomy(
     isRoll,
     isSleep,
     activeCanine,
-    jawAngle: clamp(pose.mouth?.open || 0, 0, 1.15) * 0.52 + motion.jawBreath,
+    jawAngle: motion.jawOpen * 0.56 + motion.jawBreath,
     motion,
     frontL: buildFrontLeg(sk.legFL, 1),
     frontR: buildFrontLeg(sk.legFR, -1),
@@ -950,9 +1066,16 @@ function buildMalikethMesh(
     litMode: 0,
     matGroup: 0,
   };
+  const tongueBaseRgb = hexToRgb01(pal.tongue || '#F28A9C');
   const matTongue: MatDef = {
-    base: hexToRgb01(pal.tongue || '#F08A98'),
-    shade: hexToRgb01(pal.tongue || '#F08A98'),
+    base: tongueBaseRgb,
+    shade: [tongueBaseRgb[0] * 0.84, tongueBaseRgb[1] * 0.72, tongueBaseRgb[2] * 0.78],
+    litMode: 1,
+    matGroup: 0,
+  };
+  const matTongueGroove: MatDef = {
+    base: [tongueBaseRgb[0] * 0.74, tongueBaseRgb[1] * 0.56, tongueBaseRgb[2] * 0.64],
+    shade: [tongueBaseRgb[0] * 0.64, tongueBaseRgb[1] * 0.46, tongueBaseRgb[2] * 0.54],
     litMode: 0,
     matGroup: 0,
   };
@@ -1181,8 +1304,9 @@ function buildMalikethMesh(
       const lz = hZ + lp[1] * sj + lp[2] * cj;
       return anat.hp(lp[0], ly, lz);
     };
-    const mOpenVal = clamp(pose.mouth?.open || 0, 0, 1.15);
-    const jawFit = mOpenVal > 0.08 ? 1.0 : 0.88;
+    const jawOpen = motion.jawOpen;
+    const tongueOut = motion.tongueOut;
+    const jawFit = mix(0.87, 1.01, smooth(jawOpen, 0.02, 0.28));
     eng.addEllipsoid(
       jawToW,
       [0, -2.5, 9.8],
@@ -1301,80 +1425,154 @@ function buildMalikethMesh(
     const nR = sdf.snout.noseRadius;
     eng.addEllipsoid(headToW, nPos, [nR * 1.14, nR * 0.80, nR * 0.88], matInk, PID_HEAD, { n: 14 });
 
-    // Expressive Wolf Mouth: Cute `ω` Smile + Happy Pink Blep OR Open Howling Maw + Pink Tongue + 4 White Fangs!
-    const mOpen = clamp(pose.mouth?.open || 0, 0, 1.15);
+    // Expressive Continuous Canine Mouth:
+    // 1) Upper philtrum & `ω` lip lines stay continuous and lift/widen organically as jaw opens (NO flicker!)
     const mSmile = clamp(pose.eyes?.happy || 0, 0, 1);
-    const isHappySit = stateTag === 'sit' || stateTag === 'purr360' || mSmile > 0.28;
+    const lipPart = smooth(jawOpen, 0.04, 0.55);
+    const lipSpread = mix(1.0, 1.24, lipPart);
+    const lipLift = lipPart * 0.75 + mSmile * 0.85;
+    const philtrumEndY = nPos[1] - mix(4.0, 3.25, lipPart);
+    const philtrumEndZ = nPos[2] - mix(1.2, 0.95, lipPart);
 
-    if (mOpen > 0.14) {
+    eng.addTube(
+      [headToW([0, nPos[1] - 1.35, nPos[2] - 0.3]), headToW([0, philtrumEndY, philtrumEndZ])],
+      [0.58, 0.48],
+      matInk,
+      PID_HEAD,
+      6,
+      1
+    );
+    for (const s of [1, -1]) {
+      eng.addTube(
+        [
+          headToW([0, philtrumEndY, philtrumEndZ]),
+          headToW([s * 2.55 * lipSpread, nPos[1] - mix(4.85, 3.85, lipPart), nPos[2] - mix(2.1, 1.85, lipPart)]),
+          headToW([s * 5.0 * lipSpread, nPos[1] - 3.6 + lipLift, nPos[2] - mix(3.6, 3.9, lipPart)]),
+        ],
+        [0.50, 0.54, 0.40],
+        matInk,
+        PID_HEAD,
+        6,
+        2
+      );
+    }
+
+    // 2) Smoothly opening dark inner mouth cavity (scales from zero with jawOpen -> ZERO hard pop!)
+    if (jawOpen > 0.035) {
+      const cavOpen = smooth(jawOpen, 0.035, 0.88);
+      const cavW = mix(1.9, 5.15, Math.pow(cavOpen, 0.72));
+      const cavH = mix(0.65, 4.95, cavOpen);
+      const cavD = mix(2.2, 5.5, Math.pow(cavOpen, 0.8));
       eng.addEllipsoid(
         jawToW,
-        [0, 0.25, 11.2],
-        [4.9, 3.1 + mOpen * 1.9, 5.2],
+        [0, 0.38 - cavOpen * 0.25, mix(10.2, 11.4, cavOpen)],
+        [cavW, cavH, cavD],
         matMouth,
         PID_HEAD,
         { n: 14 }
       );
-      eng.addEllipsoid(
-        jawToW,
-        [0, -0.35, 13.8],
-        [3.4, 1.5, 4.4],
-        matTongue,
-        PID_HEAD,
-        { n: 12 }
-      );
+    }
+
+    // 3) Sculpted 3D Curved Drooping Pink Tongue (ONLY emerges AFTER jaw opens cleanly!)
+    //    Glides forward from the open jaw floor over the lower lip and drapes softly with panting bob.
+    if (jawOpen > 0.10) {
+      const baseVis = smooth(jawOpen, 0.10, 0.34);
+      const ext = tongueOut; // already jaw-gated: 0 while jawOpen < 0.18, smoothly 0..1 when open!
+      const pantBob = Math.sin(motion.pantRad) * 0.62 * ext;
+      const sideSway =
+        clamp(motion.turnDrag * 2.1 + Math.sin(motion.pantRad * 0.5) * 0.42, -1.55, 1.55) * ext;
+
+      const tCount = 8;
+      const ptsW: Vec3[] = [];
+      const rxList: number[] = [];
+      const ryList: number[] = [];
+      const reachZ = mix(3.4, 11.8, ext);
+      const droopY = 5.4 * ext;
+      const widthScale = mix(0.70, 1.0, ext) * baseVis;
+      const thickScale = mix(0.74, 1.0, ext) * baseVis;
+
+      for (let i = 0; i < tCount; i++) {
+        const u = i / (tCount - 1);
+        const uTip = smooth(u, 0.34, 1.0);
+        // Starts deep inside jaw floor (z=9.6), arches gently over lower lip, then droops downward
+        const lx = sideSway * u * u;
+        const archLip = Math.sin(u * PI) * mix(0.45, 1.35, ext);
+        const ly = 0.22 + archLip - droopY * Math.pow(uTip, 1.45) + pantBob * u * u;
+        const lz = 9.6 + reachZ * Math.pow(u, 0.94) - 1.15 * ext * Math.pow(uTip, 2.0);
+        ptsW.push(jawToW([lx, ly, lz]));
+
+        // Natural flat-spoon canine tongue cross-section (wide rounded blade, gently tapered tip)
+        const rx = (2.05 + 1.32 * Math.sin(Math.pow(u, 0.72) * PI * 0.88)) * (1 - 0.36 * u * u * u) * widthScale;
+        const ry = mix(1.06, 0.58, u) * thickScale;
+        rxList.push(Math.max(0.28, rx));
+        ryList.push(Math.max(0.22, ry));
+      }
+
+      const tongueFrames: EllipticalFrame[] = [];
+      const groovePts: Vec3[] = [];
+      for (let i = 0; i < tCount; i++) {
+        const pPrev = ptsW[Math.max(0, i - 1)];
+        const pNext = ptsW[Math.min(tCount - 1, i + 1)];
+        const zDir = v3Nrm(v3Sub(pNext, pPrev), anat.hz);
+        // Keep tongue flat width aligned with head horizontal axis (`anat.hx`)
+        let xDir = v3AddScaled(anat.hx, zDir, -v3Dot(anat.hx, zDir));
+        xDir = v3Nrm(xDir, anat.hx);
+        const yDir = v3Nrm(v3Cross(zDir, xDir), anat.hy);
+        tongueFrames.push({
+          c: ptsW[i],
+          x: xDir,
+          y: yDir,
+          z: zDir,
+          rx: rxList[i],
+          ry: ryList[i],
+          u: i / (tCount - 1),
+        });
+        if (i >= 2 && i <= tCount - 2) {
+          groovePts.push(v3AddScaled(ptsW[i], yDir, ryList[i] * 0.84));
+        }
+      }
+
+      eng.addEllipticalLoft(tongueFrames, matTongue, PID_HEAD, 14, true, true);
+
+      // Subtle rose median crease along the exposed upper surface of the drooping tongue
+      if (ext > 0.22 && groovePts.length >= 3) {
+        const gW = smooth(ext, 0.22, 0.75);
+        eng.addTube(
+          groovePts,
+          groovePts.map((_, idx) => (idx === groovePts.length - 1 ? 0.14 : 0.24) * gW),
+          matTongueGroove,
+          PID_HEAD,
+          5,
+          1
+        );
+      }
+    }
+
+    // 4) Smoothly Scaled White Canine Fangs (full 4 fangs when howling; soft cute upper hints on wide smiles)
+    if (motion.fangFactor > 0.04) {
+      const fSc = motion.fangFactor;
+      const upperLen = 2.4 * fSc;
+      const upperBaseR = 0.92 * mix(0.62, 1.0, fSc);
       for (const s of [1, -1]) {
         eng.addTube(
-          [headToW([s * 3.1, -6.0, 23.2]), headToW([s * 2.9, -8.4, 23.6])],
-          [0.95, 0.20],
+          [headToW([s * 3.15, -5.9, 23.1]), headToW([s * 2.95, -5.9 - upperLen, 23.5])],
+          [upperBaseR, 0.16],
           matFang,
           PID_HEAD,
           6,
           1
         );
-        eng.addTube(
-          [jawToW([s * 2.4, 0.25, 15.6]), jawToW([s * 2.3, 2.05, 16.0])],
-          [0.82, 0.18],
-          matFang,
-          PID_HEAD,
-          6,
-          1
-        );
-      }
-    } else {
-      // Crisp, adorable `ω` puppy muzzle lines
-      eng.addTube(
-        [headToW([0, nPos[1] - 1.4, nPos[2] - 0.3]), headToW([0, nPos[1] - 4.0, nPos[2] - 1.2])],
-        [0.60, 0.54],
-        matInk,
-        PID_HEAD,
-        6,
-        1
-      );
-      for (const s of [1, -1]) {
-        eng.addTube(
-          [
-            headToW([0, nPos[1] - 4.0, nPos[2] - 1.2]),
-            headToW([s * 2.6, nPos[1] - 4.9, nPos[2] - 2.1]),
-            headToW([s * 5.0, nPos[1] - 3.6 + mSmile * 0.9, nPos[2] - 3.6]),
-          ],
-          [0.54, 0.58, 0.44],
-          matInk,
-          PID_HEAD,
-          6,
-          2
-        );
-      }
-      if (isHappySit) {
-        // Adorable readable pink blep tongue peeking cleanly from beneath the `ω` smile when sitting/happy!
-        eng.addEllipsoid(
-          headToW,
-          [0, nPos[1] - 5.5, nPos[2] - 1.1],
-          [2.75, 1.95, 2.35],
-          matTongue,
-          PID_HEAD,
-          { n: 12 }
-        );
+        if (motion.isHowl && fSc > 0.18) {
+          const lowerLen = 1.85 * fSc;
+          eng.addTube(
+            [jawToW([s * 2.4, 0.25, 15.6]), jawToW([s * 2.3, 0.25 + lowerLen, 16.0])],
+            [0.80 * fSc, 0.16],
+            matFang,
+            PID_HEAD,
+            6,
+            1
+          );
+        }
       }
     }
   }

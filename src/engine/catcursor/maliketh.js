@@ -1708,9 +1708,32 @@
         ctx.restore();
       }
 
-      const mo = clamp((pose.mouth ? pose.mouth.open : 0) + anat.motion.jawBreath * 0.5, 0, 1.15);
-      const happy = clamp(pose.eyes && pose.eyes.happy || 0, 0, 1);
-      const showBlep = mo <= 0.12 && (happy > 0.25 || stateTag === 'sit' || stateTag === 'purr360');
+      const rawMo = clamp((pose.mouth ? pose.mouth.open : 0) + anat.motion.jawBreath * 0.4, 0, 1.15);
+      const happy = clamp((pose.eyes && pose.eyes.happy) || 0, 0, 1);
+      const purr = clamp((pose.fx && pose.fx.purr) || 0, 0, 1);
+      const hearts = clamp((pose.fx && pose.fx.hearts) || 0, 0, 1);
+      const meowFx = clamp((pose.fx && pose.fx.meow) || 0, 0, 1);
+      const isRestClosed =
+        stateTag === 'sleep' || stateTag === 'lieDown' || stateTag === 'roll' || stateTag === 'spinFall';
+      const joySignal = clamp(max(happy, purr * 0.94, hearts * 0.94), 0, 1);
+      const isHowl = meowFx > 0.08 || (stateTag === 'meow' && joySignal < 0.25);
+      const mo = isRestClosed && rawMo < 0.35 && meowFx <= 0.05
+        ? 0
+        : isHowl
+          ? clamp(max(rawMo, meowFx * 0.92), 0, 1.05)
+          : clamp(max(rawMo, smooth(joySignal, 0.22, 0.72) * 0.54), 0, 1.0);
+      const tongueDesire = isRestClosed || isHowl
+        ? 0
+        : clamp(
+            max(
+              smooth(max(joySignal, stateTag === 'purr360' ? 0.78 : 0), 0.28, 0.76) * 0.96,
+              smooth(rawMo, 0.24, 0.72) * 0.84
+            ),
+            0,
+            1
+          );
+      const tongueExt = clamp(tongueDesire * smooth(mo, 0.18, 0.48), 0, 1);
+      const fangFac = isHowl ? smooth(mo, 0.22, 0.62) : smooth(mo, 0.38, 0.86) * 0.42;
       const sPos = SPEC.snout.pos;
       const sRad = SPEC.snout.radius;
 
@@ -1731,10 +1754,11 @@
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
 
-        if (mo > 0.12) {
-          const mw = mix(3.4, 7.2, sqrt(min(1, mo)));
-          const mhTop = mix(0.8, 1.6, min(1, mo));
-          const mhBot = mix(2.8, 9.2, min(1, mo));
+        if (mo > 0.04) {
+          const cav = smooth(mo, 0.04, 0.92);
+          const mw = mix(2.8, 7.2, sqrt(cav));
+          const mhTop = mix(0.45, 1.55, cav);
+          const mhBot = mix(0.95, 9.2, cav);
           const segs = 22;
           const rimPts = [];
           for (let i = 0; i < segs; i++) {
@@ -1748,21 +1772,44 @@
           ctx.fillStyle = PAL.hexMouth;
           ctx.fill();
 
-          const tPts = [];
-          for (let i = 0; i < 16; i++) {
-            const a = (i / 16) * TAU;
-            tPts.push(mouth3D(cos(a) * mw * 0.6, -mhBot * 0.56 + sin(a) * mhBot * 0.34, 0.55));
+          if (mo > 0.10) {
+            const tVis = smooth(mo, 0.10, 0.34);
+            const tW = mw * mix(0.48, 0.62, tongueExt) * tVis;
+            const tTop = mix(-mhBot * 0.22, -mhBot * 0.10, tongueExt);
+            const tBot = -mhBot * mix(0.76, 0.88, tongueExt) - 4.4 * tongueExt;
+            const tPts = [];
+            for (let i = 0; i < 18; i++) {
+              const a = (i / 18) * TAU;
+              const ca = cos(a);
+              const sa = sin(a);
+              const u = ca * tW * (sa < 0 ? mix(0.92, 0.82, -sa) : 0.96);
+              const v = sa > 0 ? mix(tTop, (tTop + tBot) * 0.45, 1 - sa) : mix((tTop + tBot) * 0.45, tBot, -sa);
+              tPts.push(mouth3D(u, v, 0.55 + 0.45 * tongueExt * max(0, -sa)));
+            }
+            tracePoly(ctx, tPts, true);
+            ctx.fillStyle = PAL.hexTongue;
+            ctx.fill();
+            if (tongueExt > 0.18) {
+              ctx.strokeStyle = PAL.hexOutline;
+              ctx.lineWidth = 1.25 * smooth(tongueExt, 0.18, 0.55);
+              ctx.stroke();
+              const g0 = mouth3D(0, mix(tTop, tBot, 0.18), 0.72);
+              const g1 = mouth3D(0, mix(tTop, tBot, 0.76), 0.85);
+              ctx.strokeStyle = 'rgba(165, 58, 82, 0.42)';
+              ctx.lineWidth = 1.05;
+              ctx.beginPath();
+              ctx.moveTo(g0.x, g0.y);
+              ctx.lineTo(g1.x, g1.y);
+              ctx.stroke();
+            }
           }
-          tracePoly(ctx, tPts, true);
-          ctx.fillStyle = PAL.hexTongue;
-          ctx.fill();
 
-          if (mo > 0.22) {
+          if (fangFac > 0.06) {
             ctx.fillStyle = '#FFFFFF';
             for (const s of [1, -1]) {
               const f0 = mouth3D(s * mw * 0.64, mhTop * 0.42, 0.6);
               const f1 = mouth3D(s * mw * 0.28, mhTop * 0.62, 0.6);
-              const f2 = mouth3D(s * mw * 0.46, -mhBot * 0.3, 0.6);
+              const f2 = mouth3D(s * mw * 0.46, mix(mhTop * 0.35, -mhBot * 0.32, fangFac), 0.6);
               ctx.beginPath();
               ctx.moveTo(f0.x, f0.y);
               ctx.lineTo(f1.x, f1.y);
@@ -1770,15 +1817,17 @@
               ctx.closePath();
               ctx.fill();
 
-              const lf0 = mouth3D(s * mw * 0.48, -mhBot * 0.82, 0.6);
-              const lf1 = mouth3D(s * mw * 0.22, -mhBot * 0.88, 0.6);
-              const lf2 = mouth3D(s * mw * 0.35, -mhBot * 0.46, 0.6);
-              ctx.beginPath();
-              ctx.moveTo(lf0.x, lf0.y);
-              ctx.lineTo(lf1.x, lf1.y);
-              ctx.lineTo(lf2.x, lf2.y);
-              ctx.closePath();
-              ctx.fill();
+              if (isHowl && fangFac > 0.22) {
+                const lf0 = mouth3D(s * mw * 0.48, -mhBot * 0.82, 0.6);
+                const lf1 = mouth3D(s * mw * 0.22, -mhBot * 0.88, 0.6);
+                const lf2 = mouth3D(s * mw * 0.35, mix(-mhBot * 0.8, -mhBot * 0.44, fangFac), 0.6);
+                ctx.beginPath();
+                ctx.moveTo(lf0.x, lf0.y);
+                ctx.lineTo(lf1.x, lf1.y);
+                ctx.lineTo(lf2.x, lf2.y);
+                ctx.closePath();
+                ctx.fill();
+              }
             }
           }
 
@@ -1786,35 +1835,25 @@
           ctx.strokeStyle = PAL.hexOutline;
           ctx.lineWidth = 1.55;
           ctx.stroke();
-        } else {
-          if (showBlep) {
-            const bPts = [];
-            for (let i = 0; i < 14; i++) {
-              const a = (i / 14) * TAU;
-              bPts.push(mouth3D(cos(a) * 2.6, -3.0 + sin(a) * 2.6, 0.4));
-            }
-            tracePoly(ctx, bPts, true);
-            ctx.fillStyle = PAL.hexTongue;
-            ctx.fill();
-            ctx.strokeStyle = PAL.hexOutline;
-            ctx.lineWidth = 1.35;
-            ctx.stroke();
-          }
-          const mL = mouth3D(4.4, 0.5);
-          const mCL = mouth3D(2.2, -2.0);
-          const mM = mouth3D(0.0, 0.25);
-          const mCR = mouth3D(-2.2, -2.0);
-          const mR = mouth3D(-4.4, 0.5);
-          ctx.strokeStyle = PAL.hexOutline;
-          ctx.lineWidth = 1.55;
-          ctx.beginPath();
-          ctx.moveTo(nq.x, nq.y + SPEC.snout.noseRadius * 0.72);
-          ctx.lineTo(mM.x, mM.y);
-          ctx.moveTo(mL.x, mL.y);
-          ctx.quadraticCurveTo(mCL.x, mCL.y, mM.x, mM.y);
-          ctx.quadraticCurveTo(mCR.x, mCR.y, mR.x, mR.y);
-          ctx.stroke();
         }
+
+        const lipPart = smooth(mo, 0.04, 0.52);
+        const spread = mix(1.0, 1.18, lipPart);
+        const lift = lipPart * 0.95 + happy * 0.5;
+        const mL = mouth3D(4.4 * spread, 0.5 + lift);
+        const mCL = mouth3D(2.2 * spread, mix(-2.0, -0.35, lipPart) + lift * 0.35);
+        const mM = mouth3D(0.0, 0.25 + lift * 0.55);
+        const mCR = mouth3D(-2.2 * spread, mix(-2.0, -0.35, lipPart) + lift * 0.35);
+        const mR = mouth3D(-4.4 * spread, 0.5 + lift);
+        ctx.strokeStyle = PAL.hexOutline;
+        ctx.lineWidth = 1.55;
+        ctx.beginPath();
+        ctx.moveTo(nq.x, nq.y + SPEC.snout.noseRadius * 0.72);
+        ctx.lineTo(mM.x, mM.y);
+        ctx.moveTo(mL.x, mL.y);
+        ctx.quadraticCurveTo(mCL.x, mCL.y, mM.x, mM.y);
+        ctx.quadraticCurveTo(mCR.x, mCR.y, mR.x, mR.y);
+        ctx.stroke();
         ctx.restore();
       }
 
@@ -1999,13 +2038,16 @@
           pose.chest.y += 0.25 * csin(6 * phase);
         } else if (clip === 'sit' && win) {
           const w = win(phase, 0.05, 0.93, 0.05);
-          // Happy gentle canine smile & proud upright posture (without wide panting jaw unless meow!)
-          pose.mouth.open = max(pose.mouth.open * 0.25, 0);
+          const smileW = win(phase, 0.20, 0.86, 0.12);
+          const openW = win(phase, 0.25, 0.81, 0.14);
+          // Warm happy canine smile -> smooth open-mouth panting tongue -> smooth close!
+          pose.mouth.open = max(pose.mouth.open * 0.45, 0.46 * openW);
           pose.head.pitch -= 3.5 * DEG * w;
-          pose.eyes.happy = max(pose.eyes.happy || 0, win(phase, 0.25, 0.85, 0.08));
+          pose.eyes.happy = max(pose.eyes.happy || 0, smileW);
           pose.pelvis.x += 0.4 * csin(9 * phase);
-        } else if (clip === 'purr360') {
-          pose.mouth.open = max(pose.mouth.open * 0.35, 0);
+        } else if (clip === 'purr360' && win) {
+          const openW = win(phase, 0.10, 0.90, 0.14);
+          pose.mouth.open = max(pose.mouth.open * 0.55, 0.56 * openW);
         }
         return pose;
       },
