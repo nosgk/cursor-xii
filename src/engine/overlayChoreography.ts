@@ -167,6 +167,10 @@ interface TrotState {
   mix: number;
   feet: Partial<Record<LegKey, TrotFootState>> | null;
   speed: number;
+  svx?: number;
+  svz?: number;
+  sturn?: number;
+  dragLegs?: Partial<Record<'legBL' | 'legBR', { x: number; z: number; y: number; curl: number }>>;
 }
 
 interface SearchState {
@@ -595,6 +599,8 @@ export class OverlayChoreography {
   private readonly deepSleep = new DeepSleepInteractionController();
   private wakeAnchor: { x: number; y: number } | null = null;
   private wakeReleaseTimer = 0;
+  private dizzyAnchor: { x: number; y: number } | null = null;
+  private dizzyReleaseTimer = 0;
   private lastDrawX = Number.NaN;
   private lastDrawY = Number.NaN;
 
@@ -630,6 +636,8 @@ export class OverlayChoreography {
     this.deepSleep.reset();
     this.wakeAnchor = null;
     this.wakeReleaseTimer = 0;
+    this.dizzyAnchor = null;
+    this.dizzyReleaseTimer = 0;
     this.lastDrawX = Number.NaN;
     this.lastDrawY = Number.NaN;
   }
@@ -654,6 +662,8 @@ export class OverlayChoreography {
     this.releasePaw = null;
     this.wakeAnchor = null;
     this.wakeReleaseTimer = 0;
+    this.dizzyAnchor = null;
+    this.dizzyReleaseTimer = 0;
     this.switchEntrance.start(targetX, targetY, viewW, viewH, scale, reducedMotion);
   }
 
@@ -1289,33 +1299,51 @@ export class OverlayChoreography {
     const s = Math.sin(yaw);
     const lateral = c * dx - s * dz;
     const forward = s * dx + c * dz;
+    const safeDt = Math.max(dt, 1 / 240);
+    const velAlpha = 1 - Math.exp(-safeDt / (drag ? 0.065 : 0.045));
+    const rawLatVel = limit(lateral / safeDt, -1100, 1100);
+    const rawFwdVel = limit(forward / safeDt, -1100, 1100);
+    const rawTurnVel = limit(turn / safeDt, -14, 14);
+    t.svx = (t.svx ?? rawLatVel) + (rawLatVel - (t.svx ?? rawLatVel)) * velAlpha;
+    t.svz = (t.svz ?? rawFwdVel) + (rawFwdVel - (t.svz ?? rawFwdVel)) * velAlpha;
+    t.sturn = (t.sturn ?? rawTurnVel) + (rawTurnVel - (t.sturn ?? rawTurnVel)) * velAlpha;
+
     const distance = Math.hypot(lateral - (drag ? 20 * turn : 0), forward, turn * (drag ? 11 : 19));
-    const speed = distance / dt;
-    const blend = 1 - Math.exp(-dt / (active ? 0.055 : 0.08));
+    const speed = drag
+      ? Math.hypot(t.svx - 20 * t.sturn, t.svz, t.sturn * 11)
+      : distance / safeDt;
+    const blend = 1 - Math.exp(-safeDt / (active ? 0.055 : 0.08));
     t.mix += ((active ? 1 : 0) - t.mix) * blend;
     if (t.mix < 0.01 && !active) {
       t.feet = null;
+      t.dragLegs = undefined;
       t.speed = 0;
       t.mix = 0;
       return p;
     }
 
     t.feet ??= {};
-    t.speed += (Math.min(2000, speed) - t.speed) * (1 - Math.exp(-dt / 0.05));
-    const length = drag ? 36 + 18 * limit(t.speed / 210, 0, 1) : 80;
-    const rate = limit(((t.speed + speed) * 0.5) / length, 0, o.coast?.braking ? 5.5 : 6.1);
-    const step = Math.min(0.23, dt * rate);
+    t.speed += (Math.min(2000, speed) - t.speed) * (1 - Math.exp(-safeDt / 0.055));
+    const length = drag ? 42 + 18 * limit(t.speed / 220, 0, 1) : 80;
+    const rate = drag
+      ? t.speed > 10
+        ? limit(t.speed / length, 0, 4.8)
+        : 0
+      : limit(((t.speed + speed) * 0.5) / length, 0, o.coast?.braking ? 5.5 : 6.1);
+    const step = Math.min(drag ? 0.16 : 0.23, safeDt * rate);
     t.phase = (t.phase + step) % 1;
 
     const stride = limit(Math.max(speed, t.speed) / Math.max(rate, 0.1), 0, 225);
-    const duty = limit(41 / Math.max(1, stride), 0.22, 0.46);
-    const strength = limit(Math.max(t.speed, 0.45 * speed) / 90, 0, 1);
+    const duty = drag ? 0.52 : limit(41 / Math.max(1, stride), 0.22, 0.46);
+    const strength = drag
+      ? ease((t.speed - 12) / 95)
+      : limit(Math.max(t.speed, 0.45 * speed) / 90, 0, 1);
     const weight = t.mix;
 
     const q: CatPoseData = { ...p };
     const pulse = Math.cos((t.phase - duty * 0.5) * TAU);
     const bob = (1 - pulse * pulse) * strength;
-    const bank = limit((-turn / dt) * 0.011, -0.13, 0.13);
+    const bank = limit(-t.sturn * 0.011, -0.13, 0.13);
     const hip = drag ? -21 : -16;
     const hips = p.pelvis;
     q.pelvis = {
@@ -1335,11 +1363,73 @@ export class OverlayChoreography {
       q.root = { ...p.root, y: p.root.y * (1 - weight) };
     }
 
+    // For yarn/payload pushing (`drag`), drive the two hind legs with a strictly C1-continuous
+    // periodic alternating stride from smoothed local velocity (zero discrete state-flip teleports!).
+    if (drag) {
+      t.dragLegs ??= {};
+      const legAlpha = 1 - Math.exp(-safeDt / 0.028);
+      for (const i of [2, 3] as const) {
+        const key = LEGS[i] as 'legBL' | 'legBR';
+        const leg = p[key];
+        const side = i === 2 ? 1 : -1;
+        const ax = side * 9;
+        const az = hip;
+        const legPhase = (t.phase + (i === 3 ? 0.5 : 0)) % 1;
+
+        const lvx = t.svx + t.sturn * az;
+        const lvz = t.svz - t.sturn * ax;
+        const lvLen = Math.hypot(lvx, lvz);
+        const amp = limit(lvLen * 0.085, 0, 15.5) * strength;
+        const leadX = lvLen > 1 ? limit((lvx / lvLen) * amp, -9.5, 9.5) : 0;
+        const leadZ = lvLen > 1 ? limit((lvz / lvLen) * amp, -15.5, 15.5) : 0;
+
+        let targetX: number;
+        let targetZ: number;
+        let targetY: number;
+        let targetCurl: number;
+        if (legPhase < duty) {
+          const u = legPhase / duty;
+          const sweep = 1 - 2 * u;
+          targetX = ax + leadX * sweep;
+          targetZ = az + leadZ * sweep;
+          targetY = 0;
+          targetCurl = 0;
+        } else {
+          const u = limit((legPhase - duty) / (1 - duty), 0, 1);
+          const a = u * u * (3 - 2 * u);
+          const sweep = 2 * a - 1;
+          const wave = Math.sin(Math.PI * u);
+          targetX = ax + leadX * sweep;
+          targetZ = az + leadZ * sweep;
+          targetY = wave * strength * 8.2;
+          targetCurl = 0.52 * wave * strength;
+        }
+
+        const prev = t.dragLegs[key] ?? (t.dragLegs[key] = { x: leg.x, z: leg.z, y: leg.y, curl: leg.curl });
+        prev.x += (targetX - prev.x) * legAlpha;
+        prev.z += (targetZ - prev.z) * legAlpha;
+        prev.y += (targetY - prev.y) * legAlpha;
+        prev.curl += (targetCurl - prev.curl) * legAlpha;
+
+        q[key] = {
+          ...leg,
+          x: leg.x + (prev.x - leg.x) * weight,
+          z: leg.z + (prev.z - leg.z) * weight,
+          y: Math.max(0, leg.y + (prev.y - leg.y) * weight),
+          curl: limit(leg.curl + (prev.curl - leg.curl) * weight, 0, 1),
+        };
+      }
+      return q;
+    }
+
+    t.dragLegs = undefined;
     const cosT = Math.cos(turn);
     const sinT = Math.sin(turn);
-    const stagger = drag ? 0 : limit((Math.abs(turn) / dt) * 0.005, 0, 0.055);
+    const stagger = limit(Math.abs(t.sturn) * 0.005, 0, 0.055);
+    const smoothLat = t.svx * safeDt;
+    const smoothFwd = t.svz * safeDt;
 
-    for (let i = drag ? 2 : 0; i < 4; i++) {
+    for (let i = 0; i < 4; i++) {
       const key = LEGS[i];
       const leg = p[key];
       const side = i % 2 ? -1 : 1;
@@ -1347,8 +1437,8 @@ export class OverlayChoreography {
       const az = i < 2 ? 19 : hip;
       const phase = (t.phase + (i === 0 || i === 3 ? 0.5 : 0) + (i < 2 ? stagger : 0)) % 1;
       const f = t.feet[key] ?? (t.feet[key] = { x: ax, z: az, down: false });
-      const vx = lateral + ax * (1 - cosT) + az * sinT;
-      const vz = forward + az * (1 - cosT) - ax * sinT;
+      const vx = smoothLat + ax * (1 - cosT) + az * sinT;
+      const vz = smoothFwd + az * (1 - cosT) - ax * sinT;
       const cap = Math.min(duty / (2 * Math.max(step, 0.001)), 20 / Math.max(0.01, Math.hypot(vx, vz)));
       const leadX = limit(vx * cap, -12, 12);
       const leadZ = vz * cap;
@@ -1358,7 +1448,7 @@ export class OverlayChoreography {
       let lift = 0;
       let curl = 0;
 
-      if (phase >= duty || !o.coast) f.early = false;
+      if (phase >= duty) f.early = false;
       let onGround = phase < duty && !f.early;
       if (onGround) {
         if (f.down) {
@@ -1366,7 +1456,7 @@ export class OverlayChoreography {
           lz = f.x * sinT + f.z * cosT - forward;
           if (Math.abs(lx - ax) > 14 || Math.abs(lz - az) > 22) {
             onGround = false;
-            f.early = Boolean(o.coast);
+            f.early = true;
             lift = limit(Math.hypot(lx - ax, lz - az) - 18, 1, 5);
             curl = lift * 0.05;
           }
@@ -1388,7 +1478,7 @@ export class OverlayChoreography {
         const carry = limit(1 - u * 2, 0, 1) ** 2;
         lx += (f.offX || 0) * carry;
         lz += (f.offZ || 0) * carry;
-        lift = f.early ? 2 : wave * strength * (drag ? 9 : 12);
+        lift = f.early ? 2 : wave * strength * 12;
         curl = 0.66 * wave * strength;
       }
 
@@ -1988,6 +2078,8 @@ export class OverlayChoreography {
       this.deepSleep.reset();
       this.wakeAnchor = null;
       this.wakeReleaseTimer = 0;
+      this.dizzyAnchor = null;
+      this.dizzyReleaseTimer = 0;
       this.lastDrawX = Number.NaN;
       this.lastDrawY = Number.NaN;
       this.rawShake.reset();
@@ -2095,6 +2187,23 @@ export class OverlayChoreography {
       }
     }
 
+    const wasDizzy = !reset && !action && this.cat.state === 'spinFall';
+    if (wasDizzy) {
+      mx = 0;
+      my = 0;
+      travel = 0;
+      drag = false;
+      hit = 0;
+      scrollX = 0;
+      scrollY = 0;
+      this.pounceCrouch = 0;
+      this.pounceAir = 0;
+      if (this.dragging) {
+        this.cat.drop();
+        this.dragging = false;
+      }
+    }
+
     if (speechlessReaction && travel > 0.01) {
       this.speechless.recordPointer(screenX, screenY, now);
     }
@@ -2137,7 +2246,7 @@ export class OverlayChoreography {
     // back-and-forth shaking or circular spinning ALWAYS triggers spinFall (晕晕) and purr360 (抚摸)
     // even when SpeedFollower is in pause/pounce or slow follow mode!
     let triggeredShakeClip: CatClipName | '' = '';
-    if (!deepSleepLocked && deepSleepWakeReason === null && !drag && !hit && !action && !reducedMotion) {
+    if (!deepSleepLocked && deepSleepWakeReason === null && !wasDizzy && !drag && !hit && !action && !reducedMotion) {
       if (hotspotCanvasX !== this.lastRawShakeX || hotspotCanvasY !== this.lastRawShakeY) {
         this.lastRawShakeX = hotspotCanvasX;
         this.lastRawShakeY = hotspotCanvasY;
@@ -2151,7 +2260,7 @@ export class OverlayChoreography {
           ) {
             triggeredShakeClip = 'spinFall';
             this.rawShake.reset();
-            this.rawShakeHardCooldown = now + 1800;
+            this.rawShakeHardCooldown = now + 4500;
             this.pounceCrouch = 0;
             this.pounceAir = 0;
           } else if (
@@ -2163,13 +2272,13 @@ export class OverlayChoreography {
           ) {
             triggeredShakeClip = 'purr360';
             this.rawShake.reset();
-            this.rawShakeSoftCooldown = now + 1600;
+            this.rawShakeSoftCooldown = now + 1800;
             this.pounceCrouch = 0;
             this.pounceAir = 0;
           }
         }
       }
-    } else if (drag || hit || action) {
+    } else if (drag || hit || action || wasDizzy) {
       this.rawShake.reset();
     }
 
@@ -2493,6 +2602,8 @@ export class OverlayChoreography {
       const lockBodyY = screenY + (deepSleepRes.y - anchorCanvasY);
       this.wakeAnchor = { x: lockBodyX, y: lockBodyY };
       this.wakeReleaseTimer = 0;
+      this.dizzyAnchor = null;
+      this.dizzyReleaseTimer = 0;
       o.body.x = lockBodyX;
       o.body.y = lockBodyY;
       o.body.vx = 0;
@@ -2500,10 +2611,34 @@ export class OverlayChoreography {
       o.body.stepX = 0;
       o.body.stepY = 0;
       o.body.rise = 0;
+    } else if (c.state === 'spinFall') {
+      // Dizzy pet tumbles & recovers strictly IN PLACE — moving the mouse must NEVER drag it along!
+      if (!this.dizzyAnchor) {
+        const curCanvasX = Number.isFinite(this.lastDrawX)
+          ? this.lastDrawX
+          : anchorCanvasX + (o.body.x - screenX);
+        const curCanvasY = Number.isFinite(this.lastDrawY)
+          ? this.lastDrawY
+          : anchorCanvasY + (o.body.y - screenY);
+        this.dizzyAnchor = { x: curCanvasX, y: curCanvasY };
+      }
+      const lockBodyX = screenX + (this.dizzyAnchor.x - anchorCanvasX);
+      const lockBodyY = screenY + (this.dizzyAnchor.y - anchorCanvasY);
+      o.body.x = lockBodyX;
+      o.body.y = lockBodyY;
+      o.body.vx = 0;
+      o.body.vy = 0;
+      o.body.stepX = 0;
+      o.body.stepY = 0;
+      o.body.rise = 0;
+      o.coast = null;
+      o.sprint = null;
+      this.dizzyReleaseTimer = 0.45;
     } else if (c.state === 'wake' && !drag) {
       if (!this.wakeAnchor) {
         this.wakeAnchor = { x: o.body.x, y: o.body.y };
       }
+      this.dizzyAnchor = null;
       o.body.x = this.wakeAnchor.x;
       o.body.y = this.wakeAnchor.y;
       o.body.vx = 0;
@@ -2513,6 +2648,10 @@ export class OverlayChoreography {
       o.body.rise = 0;
       this.wakeReleaseTimer = 0.38;
     } else {
+      this.dizzyAnchor = null;
+      if (this.dizzyReleaseTimer > 0) {
+        this.dizzyReleaseTimer = Math.max(0, this.dizzyReleaseTimer - dt);
+      }
       if (c.state === 'sleep' || c.state === 'lieDown') {
         if (!this.wakeAnchor) {
           this.wakeAnchor = { x: o.body.x, y: o.body.y };
@@ -2535,7 +2674,7 @@ export class OverlayChoreography {
           scale,
           c.state,
           drag || w > 0 || reducedMotion,
-          this.wakeReleaseTimer > 0
+          this.wakeReleaseTimer > 0 || this.dizzyReleaseTimer > 0
         );
       }
     }
@@ -2773,11 +2912,17 @@ export class OverlayChoreography {
     }
     cy += o.textShift || 0;
 
-    // During deep sleep (including free drag to any corner/edge) or in-place wake from a dragged spot,
-    // honor the exact anchored position without margin/corner/top-strip avoidance snaps!
+    // During deep sleep (including free drag to any corner/edge), dizzy tumble (`spinFall`),
+    // or in-place wake from a dragged spot, honor the exact anchored position without margin/corner/top-strip snaps!
     if (deepSleepLocked && deepSleepRes) {
       cx = deepSleepRes.x;
       cy = deepSleepRes.y;
+      o.topStripShiftX = 0;
+      o.topStripShiftY = 0;
+      o.textShift = 0;
+    } else if (c.state === 'spinFall' && this.dizzyAnchor) {
+      cx = this.dizzyAnchor.x;
+      cy = this.dizzyAnchor.y;
       o.topStripShiftX = 0;
       o.topStripShiftY = 0;
       o.textShift = 0;

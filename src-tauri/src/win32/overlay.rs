@@ -7,13 +7,15 @@ use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetSystemMetrics, GetWindowLongPtrW, IsWindowVisible,
+    EnumChildWindows, FindWindowW, GetSystemMetrics, GetWindow, GetWindowLongPtrW, IsWindowVisible,
     SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
-    HWND_TOPMOST, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_LAYERED,
+    GW_HWNDPREV, HWND_TOPMOST, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
+#[cfg(windows)]
+use windows::core::{w, PCWSTR};
 
 #[cfg(windows)]
 unsafe extern "system" fn make_child_transparent_proc(hwnd: HWND, _lparam: LPARAM) -> BOOL {
@@ -223,20 +225,39 @@ pub fn reinforce_topmost(
                 SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING,
             );
             apply_click_through_children(hwnd);
-        } else if (ex_style & (WS_EX_TOPMOST.0 as isize)) == 0 {
-            let _ = SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE
-                    | SWP_NOSIZE
-                    | SWP_NOACTIVATE
-                    | SWP_NOOWNERZORDER
-                    | SWP_NOSENDCHANGING,
-            );
+        } else {
+            let mut needs_raise = (ex_style & (WS_EX_TOPMOST.0 as isize)) == 0;
+            if !needs_raise {
+                if let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) {
+                    if !tray.0.is_null() {
+                        let mut cur = GetWindow(hwnd, GW_HWNDPREV).unwrap_or_default();
+                        let mut steps = 0usize;
+                        while !cur.0.is_null() && steps < 96 {
+                            if cur == tray {
+                                needs_raise = true;
+                                break;
+                            }
+                            cur = GetWindow(cur, GW_HWNDPREV).unwrap_or_default();
+                            steps += 1;
+                        }
+                    }
+                }
+            }
+            if needs_raise {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE
+                        | SWP_NOSIZE
+                        | SWP_NOACTIVATE
+                        | SWP_NOOWNERZORDER
+                        | SWP_NOSENDCHANGING,
+                );
+            }
         }
 
         if !IsWindowVisible(hwnd).as_bool() {

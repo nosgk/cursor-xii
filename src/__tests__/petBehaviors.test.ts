@@ -643,45 +643,79 @@ describe('Probabilistic idle play before mandatory sleep (3.5s stillness -> play
   });
 });
 
-describe('Relaxed dizzy (晕晕) detection, improved pounce, zero teleportation & LivingMotionLayer', () => {
-  it('triggers spinFall reliably on natural 3-stroke elliptical shakes AND rapid circular spinning', () => {
-    // 1. Natural 3-stroke diagonal/elliptical human mouse shake (~850 px/s, non-collinear arcs)
-    const shakeDiag = new CatController.Shake();
-    let t = 1000;
-    let detectedDiag = false;
-    const waypoints: Array<[number, number]> = [
+describe('Balanced dizzy (晕晕) detection, stationary dizzy recovery, smooth drag hind legs & LivingMotionLayer', () => {
+  it('resists casual shakes/circles while triggering spinFall on intentional vigorous shaking/spinning (and keeps soft petting intact)', () => {
+    // 1. Casual 3-stroke back-and-forth mouse movement (~700 px/s) must NOT falsely trigger dizzy ('hard')
+    const shakeCasual = new CatController.Shake();
+    let tc = 1000;
+    let falseCasualHard = false;
+    const casualPts: Array<[number, number]> = [
       [400, 300],
-      [510, 335], // stroke 1 (+115px)
-      [395, 290], // stroke 2 (-123px, angled)
-      [520, 355], // stroke 3 (+140px, angled)
-      [405, 305], // reversal to commit stroke 3
+      [495, 320],
+      [405, 295],
+      [500, 325],
+      [410, 300],
     ];
-    for (let w = 0; w < waypoints.length - 1; w++) {
-      const [x0, y0] = waypoints[w];
-      const [x1, y1] = waypoints[w + 1];
+    for (let w = 0; w < casualPts.length - 1; w++) {
+      const [x0, y0] = casualPts[w];
+      const [x1, y1] = casualPts[w + 1];
       for (let s = 1; s <= 6; s++) {
-        t += 22;
+        tc += 24;
         const u = s / 6;
-        // Slight organic hand curve
-        const curve = Math.sin(Math.PI * u) * 14 * (w % 2 === 0 ? 1 : -1);
-        const x = x0 + (x1 - x0) * u;
-        const y = y0 + (y1 - y0) * u + curve;
-        if (shakeDiag.add(x, y, t) && shakeDiag.read(t).kind === 'hard') {
-          detectedDiag = true;
+        if (shakeCasual.add(x0 + (x1 - x0) * u, y0 + (y1 - y0) * u, tc) && shakeCasual.read(tc).kind === 'hard') {
+          falseCasualHard = true;
         }
       }
     }
-    expect(detectedDiag).toBe(true);
+    expect(falseCasualHard).toBe(false);
 
-    // 2. Rapid circular spinning (~2.4 revolutions in 0.72s) triggers spinFall ('hard')!
+    // 2. Intentional vigorous 5-stroke rapid shake (~1600 px/s) triggers spinFall ('hard')
+    const shakeVigorous = new CatController.Shake();
+    let tv = 2000;
+    let detectedVigorous = false;
+    const vigorousPts: Array<[number, number]> = [
+      [350, 300],
+      [510, 320],
+      [340, 290],
+      [520, 330],
+      [335, 295],
+      [515, 325],
+      [345, 300],
+    ];
+    for (let w = 0; w < vigorousPts.length - 1; w++) {
+      const [x0, y0] = vigorousPts[w];
+      const [x1, y1] = vigorousPts[w + 1];
+      for (let s = 1; s <= 5; s++) {
+        tv += 18;
+        const u = s / 5;
+        if (shakeVigorous.add(x0 + (x1 - x0) * u, y0 + (y1 - y0) * u, tv) && shakeVigorous.read(tv).kind === 'hard') {
+          detectedVigorous = true;
+        }
+      }
+    }
+    expect(detectedVigorous).toBe(true);
+
+    // 3. Casual 1.5 slow loops must NOT trigger dizzy; rapid 3-revolution spinning (~1600 px/s) DOES trigger!
+    const shakeSlowCircle = new CatController.Shake();
+    let tsc = 3000;
+    let falseSlowCircle = false;
+    for (let i = 0; i <= 32; i++) {
+      tsc += 28;
+      const ang = (i / 20) * Math.PI * 2;
+      if (shakeSlowCircle.add(500 + Math.cos(ang) * 55, 360 + Math.sin(ang) * 55, tsc) && shakeSlowCircle.read(tsc).kind === 'hard') {
+        falseSlowCircle = true;
+      }
+    }
+    expect(falseSlowCircle).toBe(false);
+
     const shakeSpin = new CatController.Shake();
-    let ts = 2000;
+    let ts = 4000;
     let detectedSpin = false;
-    for (let i = 0; i <= 48; i++) {
-      ts += 15;
-      const ang = (i / 19) * Math.PI * 2;
-      const x = 500 + Math.cos(ang) * 75;
-      const y = 360 + Math.sin(ang) * 65;
+    for (let i = 0; i <= 60; i++) {
+      ts += 14;
+      const ang = (i / 18) * Math.PI * 2;
+      const x = 500 + Math.cos(ang) * 72;
+      const y = 360 + Math.sin(ang) * 66;
       if (shakeSpin.add(x, y, ts) && shakeSpin.read(ts).kind === 'hard') {
         detectedSpin = true;
         break;
@@ -689,7 +723,7 @@ describe('Relaxed dizzy (晕晕) detection, improved pounce, zero teleportation 
     }
     expect(detectedSpin).toBe(true);
 
-    // 3. Gentle slow petting strokes still classify as 'soft' (抚摸), NOT 'hard'
+    // 4. Gentle slow petting strokes still classify as 'soft' (抚摸), NOT 'hard'
     const shakeSoft = new CatController.Shake();
     let tg = 5000;
     let detectedSoft = false;
@@ -708,6 +742,118 @@ describe('Relaxed dizzy (晕晕) detection, improved pounce, zero teleportation 
     }
     expect(detectedSoft).toBe(true);
     expect(falseHard).toBe(false);
+  });
+
+  it('keeps a dizzy (spinFall) pet anchored in place while the mouse moves across the screen', () => {
+    const choreo = new OverlayChoreography();
+    let now = 20000;
+    // Initialize & trigger dizzy at (420, 360)
+    let res = choreo.paint(null, {
+      screenX: 420,
+      screenY: 360,
+      reset: true,
+      species: 'black-cat',
+      coatKey: 'black',
+      scale: 0.9,
+      distance: 0,
+      drag: false,
+      nowMs: now,
+    });
+    now += 16;
+    res = choreo.paint(null, {
+      screenX: 420,
+      screenY: 360,
+      action: 'spinFall',
+      species: 'black-cat',
+      coatKey: 'black',
+      scale: 0.9,
+      distance: 0,
+      drag: false,
+      nowMs: now,
+    });
+    expect(res.rawState).toBe('spinFall');
+    const anchorX = res.x;
+    const anchorY = res.y;
+
+    // Move the mouse far away (+560px right, +180px down) while dizzy -> pet MUST stay pinned in place!
+    let maxDizzyDrift = 0;
+    let dizzyFrames = 0;
+    for (let i = 1; i <= 120; i++) {
+      now += 16;
+      const mx = 420 + Math.min(560, i * 14);
+      const my = 360 + Math.min(180, i * 5);
+      res = choreo.paint(null, {
+        screenX: mx,
+        screenY: my,
+        anchorCanvasX: mx,
+        anchorCanvasY: my,
+        hotspotCanvasX: mx,
+        hotspotCanvasY: my,
+        species: 'black-cat',
+        coatKey: 'black',
+        scale: 0.9,
+        distance: 0,
+        drag: false,
+        nowMs: now,
+      });
+      if (res.rawState === 'spinFall') {
+        dizzyFrames += 1;
+        maxDizzyDrift = Math.max(maxDizzyDrift, Math.hypot(res.x - anchorX, res.y - anchorY));
+      } else {
+        break;
+      }
+    }
+    expect(dizzyFrames).toBeGreaterThan(60);
+    expect(maxDizzyDrift).toBeLessThan(0.5);
+  });
+
+  it('keeps hind legs smooth without teleporting jitter while pushing the yarn ball under bursty mouse motion', () => {
+    const choreo = new OverlayChoreography();
+    let now = 40000;
+    let x = 300;
+    let y = 400;
+    let prevBL: { x: number; y: number; z: number } | null = null;
+    let prevBR: { x: number; y: number; z: number } | null = null;
+    let maxLegDelta = 0;
+
+    for (let i = 0; i < 160; i++) {
+      now += 16;
+      // Simulate real-world bursty mouse packets (alternating 0px and 10-14px jumps + direction reversal!)
+      if (i >= 10 && i % 2 === 0) {
+        const dir = i < 90 ? 1 : -1;
+        x += dir * 12;
+        y += Math.sin(i * 0.12) * 5;
+      }
+      const res = choreo.paint(null, {
+        screenX: x,
+        screenY: y,
+        reset: i === 0,
+        species: 'black-cat',
+        coatKey: 'black',
+        scale: 1.0,
+        distance: 0,
+        drag: i >= 10,
+        nowMs: now,
+      });
+      // After initial drag blend settles (i >= 25), hind legs must never jump abruptly in 1 frame!
+      if (i >= 25 && prevBL && prevBR) {
+        const dBL = Math.hypot(
+          res.pose.legBL.x - prevBL.x,
+          res.pose.legBL.y - prevBL.y,
+          res.pose.legBL.z - prevBL.z
+        );
+        const dBR = Math.hypot(
+          res.pose.legBR.x - prevBR.x,
+          res.pose.legBR.y - prevBR.y,
+          res.pose.legBR.z - prevBR.z
+        );
+        maxLegDelta = Math.max(maxLegDelta, dBL, dBR);
+      }
+      prevBL = { ...res.pose.legBL };
+      prevBR = { ...res.pose.legBR };
+    }
+    // Previously bursty input caused 20-35 unit single-frame hind-leg teleports; C1 smooth gait stays tightly bounded
+    expect(maxLegDelta).toBeLessThan(8.5);
   });
 
   it('forbids single-frame teleportation on sudden cross-screen pointer jumps in CatController, OverlayChoreography & SpeedFollower', () => {

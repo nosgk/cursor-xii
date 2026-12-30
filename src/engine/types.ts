@@ -140,6 +140,7 @@ export interface GlobalInputEvent {
     | 'cursor_hint'
     | 'surface'
     | 'app_stage'
+    | 'main_window'
     | 'drag_payload'
     | 'metrics'
     | 'elevated_window'
@@ -154,6 +155,7 @@ export interface GlobalInputEvent {
   cursorHint?: CursorHintValue;
   surfaceCovered?: boolean;
   inAppStage?: boolean;
+  mainWindowActive?: boolean;
   dragPayload?: boolean;
   monitorRect?: [number, number, number, number];
   taskbarInsets?: [number, number, number, number];

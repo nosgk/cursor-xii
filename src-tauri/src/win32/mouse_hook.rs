@@ -153,8 +153,8 @@ mod imp {
                     }
 
                     if did_work {
-                        // ~4ms pacing = up to 240Hz smooth cursor sync without flooding WebView2 IPC
-                        thread::sleep(Duration::from_millis(4));
+                        // ~8ms pacing = up to 125Hz smooth cursor sync with half the WebView2 IPC traffic
+                        thread::sleep(Duration::from_millis(8));
                     } else {
                         let (lock, cvar) = pair;
                         let mut pending = lock.lock().unwrap();

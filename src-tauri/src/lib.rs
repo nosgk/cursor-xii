@@ -24,6 +24,7 @@ pub struct AppState {
     pub surface_yielded: AtomicBool,
     pub main_stage_active: AtomicBool,
     pub in_app_stage: AtomicBool,
+    pub main_window_active: AtomicBool,
     pub remote_session: AtomicBool,
     pub elevated: bool,
     pub elevated_foreground: AtomicBool,
@@ -32,11 +33,22 @@ pub struct AppState {
     pub single_instance: Mutex<Option<win32::elevation::SingleInstanceGuard>>,
 }
 
+pub fn set_main_window_active(app: &AppHandle, active: bool) {
+    let state = app.state::<AppState>();
+    let prev = state.main_window_active.swap(active, Ordering::SeqCst);
+    if prev != active {
+        let mut ev = GlobalInputEvent::simple("main_window", 0.0, 0.0);
+        ev.main_window_active = Some(active);
+        let _ = app.emit_to("main", "pet://input", ev);
+    }
+}
+
 pub fn show_control_center_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
+        set_main_window_active(app, true);
     }
 }
 
@@ -306,6 +318,11 @@ fn get_runtime_status(state: tauri::State<AppState>) -> RuntimeStatus {
 }
 
 #[tauri::command]
+fn get_main_window_active(state: tauri::State<AppState>) -> bool {
+    state.main_window_active.load(Ordering::Acquire)
+}
+
+#[tauri::command]
 fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
     relaunch_as_admin_internal(&app)
 }
@@ -399,6 +416,7 @@ pub fn run() {
             surface_yielded: AtomicBool::new(false),
             main_stage_active: AtomicBool::new(true),
             in_app_stage: AtomicBool::new(false),
+            main_window_active: AtomicBool::new(!start_minimized),
             remote_session: AtomicBool::new(false),
             elevated: self_elevated,
             elevated_foreground: AtomicBool::new(false),
@@ -419,6 +437,7 @@ pub fn run() {
             sync_quick_menu_state,
             set_ui_language,
             get_runtime_status,
+            get_main_window_active,
             relaunch_as_admin,
             get_overlay_bounds,
             list_animal_packs,
@@ -564,6 +583,7 @@ pub fn run() {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                    set_main_window_active(window.app_handle(), false);
                 }
             }
         })

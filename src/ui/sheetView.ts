@@ -76,6 +76,7 @@ export class SpriteSheetView {
   private pendingStripRow = 0;
   private stripsDirty = true;
   private lastSpeciesKey = '';
+  private lastStageKey = '';
   private activeFamily: BuiltInAnimalFamily = 'cat';
 
   constructor() {
@@ -417,7 +418,11 @@ export class SpriteSheetView {
       this.markDirty();
     }
 
-    this.renderStage(cfg);
+    const stageKey = `${spKey}:${this.clip}:${Math.floor(this.frameFloat * 10)}`;
+    if (this.playing || stageKey !== this.lastStageKey) {
+      this.lastStageKey = stageKey;
+      this.renderStage(cfg);
+    }
     if (this.stripsDirty) {
       this.renderStripBatch(cfg, 2);
     }

@@ -38,6 +38,7 @@ import { PetAudio } from './engine/audio';
 import { installLocalizedDrawCall } from './engine/pointerMarks';
 import { RippleSystem } from './engine/ripples';
 import { YarnBall } from './engine/yarn';
+import { sharedWebGLPetEngine } from './engine/webglPetCore';
 import { HeaderController } from './ui/header';
 import { DesktopFileLayer } from './ui/desktopFile';
 import { PlayView } from './ui/playView';
@@ -48,6 +49,7 @@ import { SquareView } from './ui/squareView';
 import {
   createTauriAnimalBridge,
   fetchHotkeyConflicts,
+  fetchMainWindowActive,
   fetchNativeConfig,
   fetchRuntimeStatus,
   isTauriEnv,
@@ -799,6 +801,7 @@ function syncRoute(): void {
     else if (hash === 'x-mechanism') squareView.setTab('mechanism', config);
     else squareView.setTab('play', config);
   }
+  syncMainLoopLifecycle();
 }
 
 window.addEventListener('hashchange', syncRoute);
@@ -1038,7 +1041,7 @@ window.addEventListener(
           catCtrl.state !== 'spinFall'
         ) {
           playRawShake.reset();
-          playRawShakeHardCooldown = qt + 1800;
+          playRawShakeHardCooldown = qt + 4500;
           playPounceCrouch = 0;
           playPounceAir = 0;
           catCtrl.trigger('spinFall');
@@ -1050,7 +1053,7 @@ window.addEventListener(
           catCtrl.state !== 'purr360'
         ) {
           playRawShake.reset();
-          playRawShakeSoftCooldown = qt + 1600;
+          playRawShakeSoftCooldown = qt + 1800;
           playPounceCrouch = 0;
           playPounceAir = 0;
           catCtrl.trigger('purr360');
@@ -1383,14 +1386,10 @@ document.addEventListener('visibilitychange', () => {
     clearTouchState();
     catCtrl.pointerLeave();
     audio.frame('', getActiveCoatKey(config));
-    if (mainRafId !== null) {
-      cancelAnimationFrame(mainRafId);
-      mainRafId = null;
-    }
+    stopMainLoopAndReleaseGpu();
   } else {
     void pushMainStageState(isLiveStageView(currentView), mainStagePointerInside);
-    lastFrameTime = performance.now();
-    scheduleMainTick();
+    syncMainLoopLifecycle();
   }
 });
 
@@ -1465,6 +1464,13 @@ if (nativeAnimalBridge) {
   animalRegistry.setNativeBridge(nativeAnimalBridge);
 }
 
+// ==================== MAIN 60FPS ANIMATION LOOP ====================
+let lastFrameTime = performance.now();
+let lastMainPaintMs = 0;
+let mainRafId: number | null = null;
+let mainWindowActive = true;
+let mainCanvasCleared = false;
+
 void (async () => {
   await animalRegistry.hydrate();
   syncCustomAudioRegistry();
@@ -1479,10 +1485,15 @@ void (async () => {
   lastKnownSpecies = config.species;
   onConfigUpdated(false);
 
-  const [nativeCfg, runtimeStatus] = await Promise.all([
+  const [nativeCfg, runtimeStatus, nativeMainActive] = await Promise.all([
     fetchNativeConfig(),
     fetchRuntimeStatus(),
+    fetchMainWindowActive(),
   ]);
+  if (typeof nativeMainActive === 'boolean') {
+    mainWindowActive = nativeMainActive;
+    syncMainLoopLifecycle();
+  }
   let latestRuntimeStatus = runtimeStatus;
   if (latestRuntimeStatus) {
     desktopView.setRuntimeStatus(latestRuntimeStatus);
@@ -1498,6 +1509,18 @@ void (async () => {
     onConfigUpdated(false);
   });
   await subscribeGlobalInput((ev) => {
+    if (ev.kind === 'main_window' && typeof ev.mainWindowActive === 'boolean') {
+      mainWindowActive = ev.mainWindowActive;
+      if (!mainWindowActive) {
+        mainStagePointerInside = false;
+        void pushMainStageState(false, false);
+        clearTouchState();
+        catCtrl.pointerLeave();
+        audio.frame('', getActiveCoatKey(config));
+      }
+      syncMainLoopLifecycle();
+      return;
+    }
     if (ev.kind === 'app_stage' && typeof ev.inAppStage === 'boolean') {
       mainStagePointerInside = ev.inAppStage;
       return;
@@ -1518,12 +1541,30 @@ header.sync(config);
 syncRoute();
 initialHydrationDone = true;
 
-// ==================== MAIN 60FPS ANIMATION LOOP ====================
-let lastFrameTime = performance.now();
-let mainRafId: number | null = null;
+function shouldRunMainLoop(): boolean {
+  return mainWindowActive && !document.hidden && currentView !== 'pets';
+}
+
+function stopMainLoopAndReleaseGpu(): void {
+  if (mainRafId !== null) {
+    cancelAnimationFrame(mainRafId);
+    mainRafId = null;
+  }
+  sharedWebGLPetEngine.releaseGpuMemory();
+}
+
+function syncMainLoopLifecycle(): void {
+  if (!shouldRunMainLoop()) {
+    stopMainLoopAndReleaseGpu();
+  } else {
+    lastFrameTime = performance.now();
+    lastMainPaintMs = 0;
+    scheduleMainTick();
+  }
+}
 
 function scheduleMainTick(): void {
-  if (mainRafId === null && !document.hidden) {
+  if (mainRafId === null && shouldRunMainLoop()) {
     mainRafId = requestAnimationFrame(tick);
   }
 }
@@ -1589,10 +1630,54 @@ function updateDragYarnDemo(dt: number, now: number, prevFrame: CatFrame | null)
 
 function tick(now: number): void {
   mainRafId = null;
-  if (document.hidden) return;
+  if (!shouldRunMainLoop()) {
+    sharedWebGLPetEngine.releaseGpuMemory();
+    return;
+  }
+  // Smart frame pacing: 60 FPS when actively interacting with the Control Center stage,
+  // 25 FPS when unfocused / yielded to desktop overlay / preview tabs (eliminates 144Hz background burn!)
+  const focused = document.hasFocus();
+  const yielded = isLocalPetYieldedToOverlay();
+  const targetIntervalMs =
+    currentView === 'desktop'
+      ? focused
+        ? 40
+        : 100
+      : currentView === 'sheet'
+        ? focused
+          ? 32
+          : 80
+        : yielded
+          ? focused
+            ? 33
+            : 120
+          : 15.5;
+  if (lastMainPaintMs > 0 && now - lastMainPaintMs < targetIntervalMs) {
+    scheduleMainTick();
+    return;
+  }
+  lastMainPaintMs = now;
+
   try {
     const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000));
     lastFrameTime = now;
+
+    // Non-stage views (#desktop) do NOT need live Playground cat simulation or full-window canvas clears!
+    if (currentView === 'desktop') {
+      if (!mainCanvasCleared) {
+        const cCtx = catCanvas.getContext('2d');
+        const oCtx = overCanvas.getContext('2d');
+        cCtx?.setTransform(1, 0, 0, 1, 0, 0);
+        oCtx?.setTransform(1, 0, 0, 1, 0, 0);
+        cCtx?.clearRect(0, 0, catCanvas.width, catCanvas.height);
+        oCtx?.clearRect(0, 0, overCanvas.width, overCanvas.height);
+        mainCanvasCleared = true;
+      }
+      audio.frame('', getActiveCoatKey(config));
+      desktopView.update(dt, config);
+      return;
+    }
+    mainCanvasCleared = false;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 3);
     const catCtx = catCanvas.getContext('2d');
@@ -1680,7 +1765,13 @@ function tick(now: number): void {
         currentView === 'sheet';
       const inShakeNow =
         lastCatFrame?.state === 'spinFall' || lastCatFrame?.state === 'purr360';
-      if (playPointerActive && !directControlBusy && !reduced && isLiveStageView(currentView)) {
+      if (lastCatFrame?.state === 'spinFall') {
+        // Keep dizzy pet firmly planted in place in Playground while mouse moves freely!
+        playFollower.snapTo(lastCatFrame.x, lastCatFrame.y, now / 1000);
+        lastFedFollowPos = { x: lastCatFrame.x, y: lastCatFrame.y };
+        playPounceCrouch = 0;
+        playPounceAir = 0;
+      } else if (playPointerActive && !directControlBusy && !reduced && isLiveStageView(currentView)) {
         const followed = playFollower.advance(
           lastPointerClient.x,
           lastPointerClient.y,
@@ -2215,11 +2306,10 @@ function tick(now: number): void {
         activeAction,
         loadLocked,
         dragLocked: dragDemoLocked,
+        animateIcons: focused || !yielded,
       });
     } else if (currentView === 'sheet') {
       sheetView.update(dt, config);
-    } else if (currentView === 'desktop') {
-      desktopView.update(dt, config);
     } else if (currentView === 'square') {
       squareView.update(dt, config);
     }

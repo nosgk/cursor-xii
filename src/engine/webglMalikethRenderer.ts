@@ -979,20 +979,20 @@ function addWolfPaw3D(
   ];
 
   // Bright fluffy white wolf paw palm + 3 plump rounded toes + subtle neat claw tips (never muddy dark!)
-  eng.addEllipsoid(toW, [0, 0.25, 0.25], [5.0, 3.5, 5.4], matFur, partId, { n: 14 });
+  eng.addEllipsoid(toW, [0, 0.25, 0.25], [5.0, 3.5, 5.4], matFur, partId, { n: 10 });
   const toeSpecs: Array<[number, number, number]> = [
     [-2.95, 2.95, 2.46],
     [0.0, 4.10, 2.66],
     [2.95, 2.95, 2.46],
   ];
   for (const [ox, oz, r] of toeSpecs) {
-    eng.addEllipsoid(toW, [ox, -0.30, oz], [r * 0.98, r * 0.88, r * 1.06], matFur, partId, { n: 10 });
+    eng.addEllipsoid(toW, [ox, -0.30, oz], [r * 0.98, r * 0.88, r * 1.06], matFur, partId, { n: 8 });
     eng.addTube(
       [toW([ox, -0.75, oz + r * 0.86]), toW([ox, -1.35, oz + r * 1.48])],
       [0.52, 0.14],
       matInk,
       partId,
-      6,
+      5,
       1
     );
   }
@@ -1011,13 +1011,13 @@ function addWolfPaw3D(
   if (showFrontBeans) {
     const padY = isFlipped ? -2.4 : -1.25;
     const padZ = isFlipped ? 0.6 : 2.85;
-    eng.addEllipsoid(toW, [0, padY, padZ], [2.55, 1.38, 1.95], matPad, partId, { n: 10 });
+    eng.addEllipsoid(toW, [0, padY, padZ], [2.55, 1.38, 1.95], matPad, partId, { n: 8 });
     for (const [ox, oz] of [
       [-2.65, 3.1],
       [0.0, 4.25],
       [2.65, 3.1],
     ]) {
-      eng.addEllipsoid(toW, [ox, isFlipped ? -2.25 : -0.95, oz + (isFlipped ? 0.2 : 1.0)], [1.32, 1.0, 1.18], matPad, partId, { n: 8 });
+      eng.addEllipsoid(toW, [ox, isFlipped ? -2.25 : -0.95, oz + (isFlipped ? 0.2 : 1.0)], [1.32, 1.0, 1.18], matPad, partId, { n: 6 });
     }
   } else {
     for (const [ox, oz] of [
@@ -1025,7 +1025,7 @@ function addWolfPaw3D(
       [0.0, 4.4],
       [2.65, 3.3],
     ]) {
-      eng.addEllipsoid(toW, [ox, -1.35, oz + 0.55], [1.18, 0.84, 0.98], matPad, partId, { n: 8 });
+      eng.addEllipsoid(toW, [ox, -1.35, oz + 0.55], [1.18, 0.84, 0.98], matPad, partId, { n: 6 });
     }
   }
 }
@@ -1088,8 +1088,8 @@ function buildMalikethMesh(
 
   // ==================== 1. Torso & Diagonal Neck (Flush Skin-Texture Cuirass + White Belly + Waist V-Armor) ====================
   const torsoFrames: EllipticalFrame[] = [];
-  const nb = 16;
-  const nn = 8;
+  const nb = 12;
+  const nn = 6;
   for (let i = 0; i <= nb; i++) {
     const t = i / nb;
     const sp = anat.spineSample(t);
@@ -1100,7 +1100,7 @@ function buildMalikethMesh(
     const sp = anat.spineSample(t);
     torsoFrames.push({ c: sp.c, x: sp.side, y: sp.up, z: sp.ax, rx: sp.rx, ry: sp.ry, u: t });
   }
-  eng.addEllipticalLoft(torsoFrames, matFur, PID_BODY, 26, true, true, (u, ca, sa) => [1, u, ca, sa]);
+  eng.addEllipticalLoft(torsoFrames, matFur, PID_BODY, 20, true, true, (u, ca, sa) => [1, u, ca, sa]);
 
   // ==================== 1b. Iconic 4 Short Rear Armored Tasset Strips (above fluffy tail, per art!) ====================
   if (!anat.isRoll) {
@@ -1167,8 +1167,8 @@ function buildMalikethMesh(
       [fl.rScap, fl.rShld, fl.rElb, fl.rWri, fl.rWri * 1.04],
       matFur,
       pid,
-      18,
-      3,
+      12,
+      2,
       {
         uKeys: [0.0, 0.25, 0.52, 0.88, 1.0],
         uvFn: (u, ca, sa) => [2, u, ca, sa],
@@ -1194,8 +1194,8 @@ function buildMalikethMesh(
       [hl.rHip, hl.rStifle, hl.rHock, hl.rAnkle],
       matFur,
       pid,
-      18,
-      4,
+      12,
+      2,
       {
         uKeys: [0.0, 0.37, 0.70, 1.0],
         refDir: kneeOut,
@@ -1212,7 +1212,7 @@ function buildMalikethMesh(
   const tailMainPts = anat.tailPts.slice(0, maxIdx + 1);
   const tailMainR = tailMainPts.map((_, i) => anat.tailR(i / Math.max(1, tn)));
   const maxU = maxIdx / Math.max(1, tn);
-  eng.addTube(tailMainPts, tailMainR, matFur, PID_TAIL, 16, 3, {
+  eng.addTube(tailMainPts, tailMainR, matFur, PID_TAIL, 12, 2, {
     uStart: 0,
     uEnd: maxU,
     uvFn: (u) => [4, u, bandU, 0],
@@ -1253,7 +1253,7 @@ function buildMalikethMesh(
         pts.push(q);
         rads.push(wd.w * wScale[si]);
       }
-      eng.addTube(pts, rads, matFur, PID_TAIL, 12, 2);
+      eng.addTube(pts, rads, matFur, PID_TAIL, 8, 1);
     }
   }
 
@@ -1263,7 +1263,7 @@ function buildMalikethMesh(
 
   // Smooth cranium sculpted with Maliketh's iconic pointed gothic crown gable (^) & subtle cheek contour!
   eng.addEllipsoid(headToW, [0, 0, 0], sdf.skull, matFur, PID_HEAD, {
-    n: 30,
+    n: 22,
     shapeFn: (dx, dy, dz) => {
       const gable = Math.exp(-Math.pow(dx / 0.28, 2)) * Math.max(0, dy - 0.20) * Math.max(0, dz + 0.22);
       const cheekPinch = Math.exp(-Math.pow((Math.abs(dx) - 0.78) / 0.28, 2)) * Math.max(0, -dy) * 0.05;
@@ -1275,7 +1275,7 @@ function buildMalikethMesh(
   if (sdf.snout) {
     // Enlarged elongated wolf muzzle with sleek tapered dorsal nose bridge (shares head-local skinId=5!)
     eng.addEllipsoid(headToW, sdf.snout.pos, sdf.snout.radius, matFur, PID_HEAD, {
-      n: 26,
+      n: 18,
       shapeFn: (dx, dy, dz) => {
         const ridge = Math.exp(-Math.pow(dx / 0.42, 2)) * Math.max(0, dy) * Math.max(0, dz + 0.3);
         return [dx, dy + ridge * 0.14, dz];
@@ -1289,7 +1289,7 @@ function buildMalikethMesh(
       sdf.snout.radius[2] * 0.56,
     ];
     eng.addEllipsoid(headToW, bridgePos, bridgeRad, matFur, PID_HEAD, {
-      n: 22,
+      n: 16,
       uvFn: headSkinUV,
     });
 
@@ -1317,7 +1317,7 @@ function buildMalikethMesh(
       ],
       matFur,
       PID_HEAD,
-      { n: 16 }
+      { n: 12 }
     );
 
     // ==================== 4b. Sculpted 3D Pointed Charcoal-Gold Armored Wolf Ears (Reference Art!) ====================
@@ -1347,8 +1347,8 @@ function buildMalikethMesh(
       const sideDir = v3Nrm(v3Cross(eAxis, frontDir), [1, 0, 0]);
       frontDir = v3Nrm(v3Cross(sideDir, eAxis), frontDir);
 
-      const vSteps = 7;
-      const uSteps = 8;
+      const vSteps = 5;
+      const uSteps = 6;
       const wMax = 5.6;
       const thMax = 2.15;
       eng.record(matEarArmor, earPid, () => {
@@ -1423,7 +1423,7 @@ function buildMalikethMesh(
     // Prominent Glossy Dark Canine Nose (with soft pink upper tip touch like the reference art)
     const nPos = sdf.snout.nosePos;
     const nR = sdf.snout.noseRadius;
-    eng.addEllipsoid(headToW, nPos, [nR * 1.14, nR * 0.80, nR * 0.88], matInk, PID_HEAD, { n: 14 });
+    eng.addEllipsoid(headToW, nPos, [nR * 1.14, nR * 0.80, nR * 0.88], matInk, PID_HEAD, { n: 10 });
 
     // Expressive Continuous Canine Mouth:
     // 1) Upper philtrum & `ω` lip lines stay continuous and lift/widen organically as jaw opens (NO flicker!)
@@ -1469,7 +1469,7 @@ function buildMalikethMesh(
         [cavW, cavH, cavD],
         matMouth,
         PID_HEAD,
-        { n: 14 }
+        { n: 10 }
       );
     }
 
@@ -1482,7 +1482,7 @@ function buildMalikethMesh(
       const sideSway =
         clamp(motion.turnDrag * 2.1 + Math.sin(motion.pantRad * 0.5) * 0.42, -1.55, 1.55) * ext;
 
-      const tCount = 8;
+      const tCount = 6;
       const ptsW: Vec3[] = [];
       const rxList: number[] = [];
       const ryList: number[] = [];
@@ -1532,7 +1532,7 @@ function buildMalikethMesh(
         }
       }
 
-      eng.addEllipticalLoft(tongueFrames, matTongue, PID_HEAD, 14, true, true);
+      eng.addEllipticalLoft(tongueFrames, matTongue, PID_HEAD, 10, true, true);
 
       // Subtle rose median crease along the exposed upper surface of the drooping tongue
       if (ext > 0.22 && groovePts.length >= 3) {
@@ -1588,7 +1588,7 @@ function buildMalikethMesh(
     [12.4 * maneSc, 11.4 * maneSc, 9.2 * maneSc],
     matFur,
     PID_MANE,
-    { n: 16 }
+    { n: 12 }
   );
 
   for (let pi = 0; pi < sdf.mane.length; pi++) {
@@ -1661,7 +1661,7 @@ function buildMalikethMesh(
         pts.push(pCur);
         rads.push(wBase * wMult[si]);
       }
-      eng.addTube(pts, rads, matFur, PID_MANE, 10, 2);
+      eng.addTube(pts, rads, matFur, PID_MANE, 7, 1);
     }
   }
 }

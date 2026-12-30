@@ -54,6 +54,7 @@ export interface PlayDockState {
   activeAction: ActionId;
   loadLocked: boolean;
   dragLocked: boolean;
+  animateIcons?: boolean;
 }
 
 export class PlayView {
@@ -365,7 +366,8 @@ export class PlayView {
       }
 
       const wasPrevActive = activeChanged && act.id === this.lastActiveId;
-      const isAnimating = isActive || this.hoveredAction === act.id;
+      const allowAnim = dock.animateIcons !== false;
+      const isAnimating = allowAnim && (isActive || this.hoveredAction === act.id);
 
       if (fullRedraw || wasPrevActive || (isAnimating && tickActive)) {
         const clipDef = CatClips.clips[act.clip];

@@ -395,6 +395,16 @@ export async function fetchRuntimeStatus(): Promise<NativeRuntimeStatus | null> 
   }
 }
 
+export async function fetchMainWindowActive(): Promise<boolean | null> {
+  if (!isTauriEnv()) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<boolean>('get_main_window_active');
+  } catch {
+    return null;
+  }
+}
+
 export async function triggerRelaunchAsAdmin(): Promise<boolean> {
   if (!isTauriEnv()) return false;
   try {

@@ -21,11 +21,13 @@ mod imp {
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GetAncestor, GetClassNameW, GetCursorInfo, GetCursorPos, GetForegroundWindow,
         GetGUIThreadInfo, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadCursorW, WindowFromPoint,
-        CURSORINFO, CURSOR_SHOWING, GA_ROOT, GUITHREADINFO, GUI_INMENUMODE, GUI_INMOVESIZE,
-        GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE, GWL_EXSTYLE, GW_HWNDPREV, HCURSOR, IDC_APPSTARTING,
-        IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
-        IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, SM_REMOTESESSION, WS_EX_TRANSPARENT,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadCursorW, SetWindowPos,
+        WindowFromPoint, CURSORINFO, CURSOR_SHOWING, GA_ROOT, GUITHREADINFO, GUI_INMENUMODE,
+        GUI_INMOVESIZE, GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE, GWL_EXSTYLE, GW_HWNDPREV, HCURSOR,
+        HWND_TOPMOST, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO,
+        IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT,
+        SM_REMOTESESSION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING,
+        SWP_NOSIZE, WS_EX_TRANSPARENT,
     };
 
     static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -176,8 +178,54 @@ mod imp {
         HardYield,
     }
 
+    /// Returns true if `other` sits above `overlay` in the current Win32 Z-order.
+    unsafe fn is_window_above_overlay(overlay: HWND, other: HWND) -> bool {
+        if overlay.0.is_null() || other.0.is_null() || overlay == other {
+            return false;
+        }
+        let mut cur = GetWindow(overlay, GW_HWNDPREV).unwrap_or_default();
+        let mut steps = 0usize;
+        while !cur.0.is_null() && steps < 96 {
+            if cur == other {
+                return true;
+            }
+            cur = GetWindow(cur, GW_HWNDPREV).unwrap_or_default();
+            steps += 1;
+        }
+        false
+    }
+
+    /// Re-raises the click-through overlay to the top of its Z-band without stealing focus.
+    unsafe fn raise_overlay_above_taskbar(overlay: HWND, taskbar: HWND) {
+        if !overlay.0.is_null() && is_window_above_overlay(overlay, taskbar) {
+            let _ = SetWindowPos(
+                overlay,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE
+                    | SWP_NOSIZE
+                    | SWP_NOACTIVATE
+                    | SWP_NOOWNERZORDER
+                    | SWP_NOSENDCHANGING,
+            );
+        }
+    }
+
     /// Classifies foreground + under-cursor windows using both class/exe whitelist and `GetWindowBand` ZBID.
-    unsafe fn classify_surface(pt: POINT, fg: HWND, fg_exe: Option<&str>) -> SurfaceKind {
+    /// Crucially, `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` live in `ZBID_DESKTOP` (band 1) on Windows 10/11,
+    /// the exact same band as our `WS_EX_TOPMOST` overlay — so we keep the live animated 3D pet rendering
+    /// directly above the taskbar instead of hiding it behind a static 64x64 cursor icon!
+    unsafe fn classify_surface(
+        pt: POINT,
+        fg: HWND,
+        fg_exe: Option<&str>,
+        overlay_hwnd: HWND,
+    ) -> SurfaceKind {
+        let overlay_band = get_window_band(overlay_hwnd).unwrap_or(1);
+
         // 1. Check foreground window for hard yield (Lock / UAC / Credential / Multitasking)
         if !fg.0.is_null() {
             if let Some(fg_cls) = window_class_name(fg) {
@@ -194,7 +242,7 @@ mod imp {
                         return SurfaceKind::HardYield;
                     }
                 }
-                // Start Menu / Search / Action Center / Shell Light Dismiss foreground
+                // Start Menu / Search / Action Center / Shell Light Dismiss foreground (higher Z-band)
                 if fg_cls == "Shell_LightDismissOverlay"
                     || ((fg_cls == "Windows.UI.Core.CoreWindow"
                         || fg_cls == "XamlExplorerHostIslandWindow")
@@ -208,7 +256,10 @@ mod imp {
                             )
                         ))
                 {
-                    return SurfaceKind::ShellPanel;
+                    let fg_band = get_window_band(fg).unwrap_or(overlay_band + 1);
+                    if fg_band > overlay_band {
+                        return SurfaceKind::ShellPanel;
+                    }
                 }
             }
         }
@@ -219,15 +270,16 @@ mod imp {
             let root = GetAncestor(raw_under, GA_ROOT);
             let target = if !root.0.is_null() { root } else { raw_under };
             if let Some(cls) = window_class_name(target) {
-                let is_panel_class = matches!(
-                    cls.as_str(),
-                    "Shell_TrayWnd"
-                        | "Shell_SecondaryTrayWnd"
-                        | "NotifyIconOverflowWindow"
-                        | "TopLevelWindowForOverflowXamlIsland"
-                        | "Windows.UI.Core.CoreWindow"
-                        | "XamlExplorerHostIslandWindow"
-                );
+                let is_taskbar_class =
+                    matches!(cls.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd");
+                let is_panel_class = is_taskbar_class
+                    || matches!(
+                        cls.as_str(),
+                        "NotifyIconOverflowWindow"
+                            | "TopLevelWindowForOverflowXamlIsland"
+                            | "Windows.UI.Core.CoreWindow"
+                            | "XamlExplorerHostIslandWindow"
+                    );
                 if is_panel_class {
                     let exe = window_exe_name(target);
                     if matches!(
@@ -240,11 +292,14 @@ mod imp {
                                 | "searchapp.exe"
                         )
                     ) {
-                        // Confirm high Z-band (shell/system/immersive band > ZBID_DESKTOP=1)
-                        // Taskbar is typically ZBID_DESKTOP or ZBID_GENUINE_WINDOWS / ZBID_IMMERSIVE_*, always allow panel class!
-                        let band = get_window_band(target).unwrap_or(1);
-                        if band >= 1 {
+                        let target_band = get_window_band(target).unwrap_or(1);
+                        if target_band > overlay_band {
                             return SurfaceKind::ShellPanel;
+                        }
+                        // Same Z-band (e.g. Windows 10/11 Taskbar = ZBID_DESKTOP = 1):
+                        // keep our live animated 3D overlay on top of the taskbar!
+                        if is_taskbar_class {
+                            raise_overlay_above_taskbar(overlay_hwnd, target);
                         }
                     }
                 }
@@ -630,9 +685,30 @@ mod imp {
                     let on_main_stage = is_cursor_on_main_stage(&app, cur_pt);
                     crate::set_in_app_stage(&app, on_main_stage);
 
-                    // 4. Check Windows system panels / shell surfaces, Remote Desktop safety, & UIPI (~100ms)
+                    // 4. Check Windows system panels / shell surfaces, main window visibility, Remote Desktop safety, & UIPI (~100ms)
                     surface_tick = surface_tick.wrapping_add(1);
                     if surface_tick.is_multiple_of(2) {
+                        // Sync native visibility/minimized state of Control Center (`main`) so its WebView2
+                        // completely suspends rAF/WebGL when minimized or hidden to tray (since
+                        // CalculateNativeWinOcclusion is disabled for the shared WebView2 profile).
+                        let main_active = app
+                            .get_webview_window("main")
+                            .and_then(|w| w.hwnd().ok())
+                            .map(|h| {
+                                let mh = HWND(h.0);
+                                !mh.0.is_null()
+                                    && IsWindowVisible(mh).as_bool()
+                                    && !IsIconic(mh).as_bool()
+                            })
+                            .unwrap_or(false);
+                        crate::set_main_window_active(&app, main_active);
+
+                        let overlay_hwnd = app
+                            .get_webview_window("overlay")
+                            .and_then(|w| w.hwnd().ok())
+                            .map(|h| HWND(h.0))
+                            .unwrap_or_default();
+
                         let fg = GetForegroundWindow();
                         let fg_exe = window_exe_name(fg);
 
@@ -645,8 +721,28 @@ mod imp {
                             crate::set_remote_session(&app, remote);
                         }
 
-                        let surface_kind = classify_surface(cur_pt, fg, fg_exe.as_deref());
-                        let covered = surface_kind != SurfaceKind::None;
+                        let surface_kind =
+                            classify_surface(cur_pt, fg, fg_exe.as_deref(), overlay_hwnd);
+                        let (overlay_active, want_composite, is_sleeping) = {
+                            let st = app.state::<crate::AppState>();
+                            let c = st.config.lock().unwrap();
+                            let sleeping = st
+                                .overlay_status
+                                .lock()
+                                .map(|s| s.as_str() == "sleeping")
+                                .unwrap_or(false);
+                            (
+                                c.overlay_enabled && !c.paused,
+                                c.panel_cursor_composite,
+                                sleeping,
+                            )
+                        };
+
+                        // Only suspend the overlay for higher-band shell surfaces (Start/Search/Action Center)
+                        // or HardYield (Lock/UAC/TaskView). When deeply asleep, never replace the cursor
+                        // with a pet sticker or disturb the sleeping pet for non-HardYield panels.
+                        let covered = surface_kind == SurfaceKind::HardYield
+                            || (surface_kind == SurfaceKind::ShellPanel && !is_sleeping);
                         if covered != last_surface_covered {
                             last_surface_covered = covered;
                             crate::set_surface_yielded(&app, covered);
@@ -655,17 +751,11 @@ mod imp {
                             let _ = app.emit_to("overlay", "pet://input", ev);
                         }
 
-                        // P0-3: When hovering a Windows shell panel (Start/Taskbar/Search/Notification Center),
-                        // keep the pet visible via GDI composite cursor without requiring UAC elevation!
-                        let (overlay_active, want_composite) = {
-                            let st = app.state::<crate::AppState>();
-                            let c = st.config.lock().unwrap();
-                            (c.overlay_enabled && !c.paused, c.panel_cursor_composite)
-                        };
                         if surface_kind == SurfaceKind::ShellPanel
                             && overlay_active
                             && want_composite
                             && !remote
+                            && !is_sleeping
                         {
                             let _ = cursor_composite::enter_or_renew(cur_dpi);
                         } else {

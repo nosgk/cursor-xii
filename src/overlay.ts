@@ -40,6 +40,7 @@ import {
   isRichMarkStyle,
 } from './engine/pointerMarks';
 import { YarnBall } from './engine/yarn';
+import { sharedWebGLPetEngine } from './engine/webglPetCore';
 import { getLocale, getLocalizedSpeciesShortName, setLocale } from './i18n';
 import {
   createTauriAnimalBridge,
@@ -171,6 +172,7 @@ let catBoxH = 0;
 let catBoxDpr = 0;
 let catBoxLeft = 0;
 let catBoxTop = 0;
+let catBoxShrinkSinceMs = 0;
 let dotBoxDpr = 0;
 
 // Panel sticker bitmap & quick menu deduplication keys
@@ -392,9 +394,35 @@ function ensureCatCanvasBox(
   const safeLeft = Number.isFinite(leftCss) ? leftCss : 0;
   const safeTop = Number.isFinite(topCss) ? topCss : 0;
 
-  // Snap size upward to 32px buckets and exact physical pixels so backing store NEVER blurs on fractional DPI (125%/150%/175%)!
-  const bucketW = Math.min(viewW, Math.max(256, Math.ceil(safeW / 32) * 32));
-  const bucketH = Math.min(viewH, Math.max(256, Math.ceil(safeH / 32) * 32));
+  // Snap size upward to 64px buckets with shrink hysteresis so GPU backing textures never thrash!
+  const neededW = Math.min(viewW, Math.max(256, Math.ceil(safeW / 64) * 64));
+  const neededH = Math.min(viewH, Math.max(256, Math.ceil(safeH / 64) * 64));
+  let bucketW = neededW;
+  let bucketH = neededH;
+  const nowMs = performance.now();
+  if (catBoxDpr === safeDpr && catBoxW > 0 && catBoxH > 0) {
+    const growNeeded = neededW > catBoxW + 0.5 || neededH > catBoxH + 0.5;
+    if (!growNeeded) {
+      const muchSmaller = catBoxW - neededW >= 128 || catBoxH - neededH >= 128;
+      if (!muchSmaller) {
+        bucketW = catBoxW;
+        bucketH = catBoxH;
+        catBoxShrinkSinceMs = 0;
+      } else {
+        if (catBoxShrinkSinceMs === 0) catBoxShrinkSinceMs = nowMs;
+        if (nowMs - catBoxShrinkSinceMs < 1500) {
+          bucketW = catBoxW;
+          bucketH = catBoxH;
+        } else {
+          catBoxShrinkSinceMs = 0;
+        }
+      }
+    } else {
+      catBoxShrinkSinceMs = 0;
+      bucketW = Math.max(neededW, catBoxW);
+      bucketH = Math.max(neededH, catBoxH);
+    }
+  }
   const physW = Math.round(bucketW * safeDpr);
   const physH = Math.round(bucketH * safeDpr);
   const exactCssW = physW / safeDpr;
@@ -427,6 +455,34 @@ function clearCanvas(cv: HTMLCanvasElement | null): void {
   ctx.clearRect(0, 0, cv.width, cv.height);
 }
 
+/**
+ * Temporarily hides the overlay for a higher-Z system surface (Start Menu, UAC, Lock Screen)
+ * WITHOUT wiping `choreography` or deep-sleep state — so returning from a system panel NEVER
+ * mysteriously wakes a deeply sleeping pet!
+ */
+function suspendOverlayForSurface(): void {
+  stopLoop();
+  buttonsMask = 0;
+  idleHidden = false;
+  syncIdleCursorNative(false);
+  pendingHit = 0;
+  pendingRawLeftDown = false;
+  pendingScrollX = 0;
+  pendingScrollY = 0;
+  pendingAction = '';
+  dragYarnBall = null;
+  dragYarnHeld = false;
+  dragPayloadActive = false;
+  dragRecognizer.reset();
+  pointerFeedback.reset();
+  hideSleepMarks();
+  clearCanvas(catCanvas);
+  clearCanvas(dotCanvas);
+  dotCanvasDirty = false;
+  audio.frame('', getActiveCoatKey(config));
+  sharedWebGLPetEngine.releaseGpuMemory();
+}
+
 function stopOverlaySession(): void {
   stopLoop();
   deepSleeping = false;
@@ -455,6 +511,7 @@ function stopOverlaySession(): void {
   clearCanvas(dotCanvas);
   dotCanvasDirty = false;
   audio.frame('', getActiveCoatKey(config));
+  sharedWebGLPetEngine.releaseGpuMemory();
   reportOverlayStatus('paused');
 }
 
@@ -499,18 +556,30 @@ function clearSurfaceResumeTimer(): void {
   }
 }
 
+function isPointerNearSleepingPet(px: number, py: number): boolean {
+  if (!lastResult || !lastResult.deepSleeping) return true;
+  if (!Number.isFinite(lastResult.x) || !Number.isFinite(lastResult.y)) return true;
+  const reach = Math.max(115, 130 * (lastResult.scale || 1));
+  return Math.hypot(px - lastResult.x, py - lastResult.y) <= reach;
+}
+
 function applySurfaceObservation(covered: boolean | null, nowSec: number): void {
   const prevSuspended = surfaceGate.suspended;
   surfaceGate.observe(covered, nowSec, buttonsMask);
   if (prevSuspended !== surfaceGate.suspended) {
     clearSurfaceResumeTimer();
     if (surfaceGate.suspended) {
-      buttonsMask = 0;
-      stopOverlaySession();
+      suspendOverlayForSurface();
     } else {
+      const wasDeepSleeping = Boolean(lastResult?.deepSleeping);
       entrancePending =
-        config.overlayEnabled && !config.paused && getEffectivePointerStyle() !== 'system';
-      lastInputSec = nowSec;
+        !wasDeepSleeping &&
+        config.overlayEnabled &&
+        !config.paused &&
+        getEffectivePointerStyle() !== 'system';
+      if (!wasDeepSleeping) {
+        lastInputSec = nowSec;
+      }
       wakeLoop();
     }
     return;
@@ -645,13 +714,32 @@ function handleGlobalEvent(ev: GlobalInputEvent): void {
   const volumeEnabled = config.reactSystemVolume && !config.disabledActions.includes('meow');
 
   switch (ev.kind) {
-    case 'move':
-      if (Math.hypot(localX - targetX, localY - targetY) > 0.25) {
-        markInputNow(nowSec);
-      }
+    case 'move': {
+      const distMoved = Math.hypot(localX - targetX, localY - targetY);
       targetX = localX;
       targetY = localY;
+      // Zero-CPU fast path while deeply asleep: moving the mouse far away from the sleeping pet
+      // updates only the tiny pointer dot layer (if active) without waking the 3D WebGL render loop!
+      if (
+        deepSleeping &&
+        lastResult?.deepSleeping &&
+        buttonsMask === 0 &&
+        !isPointerNearSleepingPet(localX, localY)
+      ) {
+        if (idleHidden) {
+          idleHidden = false;
+          syncIdleCursorNative(false);
+        }
+        if (getEffectivePointerStyle() !== 'system' || config.showHotspotDot) {
+          drawPointerDotLayer(nowMs, nowSec, isReducedMotion(), false);
+        }
+        break;
+      }
+      if (distMoved > 0.25) {
+        markInputNow(nowSec);
+      }
       break;
+    }
     case 'left_down':
       targetX = localX;
       targetY = localY;
@@ -1113,9 +1201,22 @@ function tick(nowMs: number): void {
     }
 
     const moved = targetX !== lastSampledX || targetY !== lastSampledY;
+    const isDeepSleepingNow = Boolean(lastResult?.deepSleeping);
+    const isDizzyNow = lastResult?.rawState === 'spinFall';
+    const nearSleepingPet = isDeepSleepingNow && isPointerNearSleepingPet(targetX, targetY);
     const hasInput = moved || pendingHit !== 0 || pendingScrollX !== 0 || pendingScrollY !== 0;
+    const hasPetWakeInput = isDeepSleepingNow
+      ? Boolean(
+          lastResult?.deepSleepDragging ||
+            lastResult?.deepSleepAnimating ||
+            lastResult?.deepSleepHovering ||
+            nearSleepingPet
+        )
+      : hasInput || buttonsMask !== 0;
     if (hasInput || buttonsMask !== 0) {
       lastInputSec = timeSec;
+    }
+    if (hasPetWakeInput) {
       deepSleeping = false;
       sleepEnteredSec = null;
     }
@@ -1127,14 +1228,16 @@ function tick(nowMs: number): void {
     if (idleHidden !== shouldIdleHide) {
       idleHidden = shouldIdleHide;
       syncIdleCursorNative(idleHidden);
-      deepSleeping = false;
-      lastCatPaintMs = 0;
+      if (!isDeepSleepingNow) {
+        deepSleeping = false;
+        lastCatPaintMs = 0;
+      }
     }
 
     const leftDown = (buttonsMask & 1) !== 0;
-    const isDeepSleepingNow = Boolean(lastResult?.deepSleeping);
     const rawHeld =
       !isDeepSleepingNow &&
+      !isDizzyNow &&
       !config.disabledActions.includes('drag') &&
       (dragRecognizer.sample(targetX, targetY, leftDown, timeSec) ||
         (leftDown && dragPayloadActive));
@@ -1148,22 +1251,22 @@ function tick(nowMs: number): void {
       rawCursorHint === CursorHint.Vertical ||
       rawCursorHint === CursorHint.Descending ||
       rawCursorHint === CursorHint.Ascending;
-    const showDragYarn = !isDeepSleepingNow && rawHeld && !isRealPayloadDrag;
-    const petDragPose = !isDeepSleepingNow && rawHeld && !isTextOrResizeCursor;
+    const showDragYarn = !isDeepSleepingNow && !isDizzyNow && rawHeld && !isRealPayloadDrag;
+    const petDragPose = !isDeepSleepingNow && !isDizzyNow && rawHeld && !isTextOrResizeCursor;
 
     // 1. Paint compact pointer layer at full display refresh rate
     drawPointerDotLayer(nowMs, timeSec, reduced, showDragYarn);
 
-    // 2. High-FPS native VSync pacing (0ms gate in normal mode -> full 120/144/165/240 FPS!)
+    // 2. Smart VSync pacing (60 FPS active, 30 FPS calm idle, 8 FPS light sleep, 0 FPS deep sleep!)
     const dragYarnActive = Boolean(dragYarnBall);
     const deepSleepInteractive =
       isDeepSleepingNow &&
       (Boolean(lastResult?.deepSleepDragging) ||
         Boolean(lastResult?.deepSleepAnimating) ||
         Boolean(lastResult?.deepSleepHovering) ||
-        leftDown ||
-        pendingRawLeftDown ||
-        moved);
+        (leftDown && nearSleepingPet) ||
+        (pendingRawLeftDown && nearSleepingPet) ||
+        (moved && nearSleepingPet));
     const isSleepingQuiet =
       Boolean(lastResult?.sleeping) &&
       !lastResult?.ballActive &&
@@ -1174,22 +1277,22 @@ function tick(nowMs: number): void {
       !lastResult?.deepSleepDragging &&
       !lastResult?.deepSleepAnimating &&
       !dragYarnActive &&
-      !hasInput &&
-      !pendingRawLeftDown &&
-      buttonsMask === 0 &&
-      timeSec - lastInputSec > HIDE_DELAY_SEC &&
       !entrancePending &&
-      entranceStartSec === null;
+      entranceStartSec === null &&
+      (isDeepSleepingNow
+        ? !deepSleepInteractive
+        : !hasInput && !pendingRawLeftDown && buttonsMask === 0 && timeSec - lastInputSec > HIDE_DELAY_SEC);
 
     const isDeepSleepReadyForSuspend =
       isSleepingQuiet &&
-      Boolean(lastResult?.deepSleeping) &&
+      isDeepSleepingNow &&
       (reduced || (lastResult?.sleepMarks.opacity ?? 0) >= 0.95);
 
     if (isDeepSleepReadyForSuspend) {
       if (sleepEnteredSec === null) sleepEnteredSec = timeSec;
-      if (timeSec - sleepEnteredSec >= Math.min(2.0, DEEP_SLEEP_SETTLE_SEC)) {
+      if (timeSec - sleepEnteredSec >= Math.min(1.2, DEEP_SLEEP_SETTLE_SEC)) {
         deepSleeping = true;
+        sharedWebGLPetEngine.releaseGpuMemory();
         reportOverlayStatus('sleeping');
         return;
       }
@@ -1198,14 +1301,28 @@ function tick(nowMs: number): void {
       reportOverlayStatus('active');
     }
 
-    // Only throttle in explicit Low-Power Mode, sleeping, or if GPU frame time EMA exceeds budget
-    const adaptiveIntervalMs = drawMsEma > 10.5 ? 24 : 0;
-    const activeIntervalMs = config.lowPowerMode ? 33.3 : adaptiveIntervalMs;
+    const isCalmStationary =
+      !moved &&
+      !hasInput &&
+      buttonsMask === 0 &&
+      !dragYarnActive &&
+      !lastResult?.ballActive &&
+      !lastResult?.entranceActive &&
+      !lastResult?.idlePlayActive &&
+      !isDizzyNow &&
+      (lastResult?.rawState === 'idle' || lastResult?.rawState === 'sit');
+
+    // Cap active desktop 3D rendering to smooth 60 FPS (or 30 FPS in low-power / calm idle)
+    // instead of blasting 165-240Hz WebGL uploads over Mojo IPC.
+    const baseActiveMs = drawMsEma > 10.5 ? 24 : 15.5;
+    const activeIntervalMs = config.lowPowerMode ? 33.3 : baseActiveMs;
     const minIntervalMs = isSleepingQuiet
       ? 125
       : isDeepSleepingNow && !deepSleepInteractive
-        ? Math.max(activeIntervalMs, 66)
-        : activeIntervalMs;
+        ? 125
+        : isCalmStationary
+          ? Math.max(activeIntervalMs, 33.3)
+          : activeIntervalMs;
     if (!pendingReset && minIntervalMs > 0 && nowMs - lastCatPaintMs < minIntervalMs) {
       scheduleNextFrame();
       return;
@@ -1217,7 +1334,12 @@ function tick(nowMs: number): void {
       lastResult?.rawState === 'spinFall' || lastResult?.rawState === 'purr360';
     let followed: ReturnType<SpeedFollower['advance']>;
     let chased: { x: number; y: number };
-    if (isDeepSleepingNow && lastResult && Number.isFinite(lastResult.x) && Number.isFinite(lastResult.y)) {
+    if (
+      (isDeepSleepingNow || isDizzyNow) &&
+      lastResult &&
+      Number.isFinite(lastResult.x) &&
+      Number.isFinite(lastResult.y)
+    ) {
       follower.snapTo(lastResult.x, lastResult.y, timeSec);
       chase.snapTo(lastResult.x, lastResult.y, timeSec);
       followed = {
@@ -1310,17 +1432,22 @@ function tick(nowMs: number): void {
     let maxX: number;
     let minY: number;
     let maxY: number;
-    if (isDeepSleepingNow && !lastResult?.deepSleepDragging && !leftDown) {
-      // Keep catCanvas compact around the sleeping pet even while the cursor moves across distant monitors
+    if ((isDeepSleepingNow && !lastResult?.deepSleepDragging && !leftDown) || isDizzyNow) {
+      // Keep catCanvas compact around the sleeping or dizzy pet even while the cursor moves across distant monitors
       minX = centerX - halfPetW;
       maxX = centerX + halfPetW;
       minY = centerY - topPetH;
       maxY = centerY + botPetH;
-    } else {
+    } else if (lastResult?.ballActive) {
       minX = Math.min(centerX, chased.x, targetX) - halfPetW;
       maxX = Math.max(centerX, chased.x, targetX) + halfPetW;
       minY = Math.min(centerY, chased.y, targetY) - topPetH;
       maxY = Math.max(centerY, chased.y, targetY) + botPetH;
+    } else {
+      minX = Math.min(centerX, chased.x) - halfPetW;
+      maxX = Math.max(centerX, chased.x) + halfPetW;
+      minY = Math.min(centerY, chased.y) - topPetH;
+      maxY = Math.max(centerY, chased.y) + botPetH;
     }
 
     if (lastResult?.entranceActive) {
@@ -1437,7 +1564,7 @@ function tick(nowMs: number): void {
 
       if (Number.isFinite(result.x) && Number.isFinite(result.y)) {
         lastResult = result;
-        if (result.deepSleeping || result.rawState === 'wake') {
+        if (result.deepSleeping || result.rawState === 'wake' || result.rawState === 'spinFall') {
           follower.snapTo(result.x, result.y, timeSec);
           chase.snapTo(result.x, result.y, timeSec);
         }

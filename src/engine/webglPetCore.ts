@@ -523,7 +523,7 @@ vec4 evalSubpixel(vec2 uv) {
 
   // Outside opaque silhouette:
   if (uAuraMode > 1.5) {
-    // Crisp Pure Black Comic Outline (黑边轮廓) — razor-sharp SDF contour
+    // Crisp Pure Black Comic Outline (黑边轮廓) — fast SDF contour
     if (uStickerOn < 0.5) {
       return vec4(0.0);
     }
@@ -532,18 +532,20 @@ vec4 evalSubpixel(vec2 uv) {
     for (int k = 0; k < 8; k++) {
       float a = float(k) * 0.7853982;
       vec2 dir = vec2(cos(a), sin(a)) * uTx;
-      anyHit = max(anyHit, texture(uCT, uv + dir * (inkW + 0.8)).a);
-      anyHit = max(anyHit, texture(uCT, uv + dir * (inkW * 0.45)).a);
+      anyHit = max(anyHit, texture(uCT, uv + dir * (inkW + 0.75)).a);
+      if ((k & 1) == 0) {
+        anyHit = max(anyHit, texture(uCT, uv + dir * (inkW * 0.48)).a);
+      }
     }
     if (anyHit < 0.05) {
       return vec4(0.0);
     }
     float minD = inkW + 1.5;
-    for (int r = 1; r <= 4; r++) {
-      float rad = (inkW + 0.5) * (float(r) * 0.25);
+    for (int r = 1; r <= 3; r++) {
+      float rad = (inkW + 0.45) * (float(r) * 0.3333333);
       if (rad >= minD) break;
-      for (int k = 0; k < 16; k++) {
-        float a = float(k) * 0.3926991 + float(r) * 0.098;
+      for (int k = 0; k < 12; k++) {
+        float a = float(k) * 0.5235988 + float(r) * 0.13;
         if (texture(uCT, uv + vec2(cos(a), sin(a)) * rad * uTx).a > 0.5) {
           minD = rad;
           break;
@@ -658,8 +660,9 @@ void main() {
 
 // ==================== WebGL2 Engine & Procedural 3D Primitives ====================
 
-const MAX_VERTS = 90000;
+const MAX_VERTS = 36000;
 const ZERO_UV: Vec4 = [0, 0, 0, 0];
+const CLEAR_ZERO = new Float32Array([0, 0, 0, 0]);
 
 export class WebGLPetEngine {
   private glCanvas: HTMLCanvasElement | null = null;
@@ -748,8 +751,8 @@ export class WebGLPetEngine {
     const key = `${w}x${h}`;
     const existing = this.fboCache.get(key);
     if (existing) return existing;
-    // Keep up to 4 exact-sized FBOs (e.g. main play pet, sheet stage, dock buttons, avatar) without thrashing!
-    if (this.fboCache.size >= 4) {
+    // Keep up to 2 exact-sized FBOs to bound GPU VRAM usage cleanly across windows
+    if (this.fboCache.size >= 2) {
       const oldestKey = this.fboCache.keys().next().value!;
       const old = this.fboCache.get(oldestKey)!;
       gl.deleteFramebuffer(old.fb);
@@ -761,6 +764,27 @@ export class WebGLPetEngine {
     const created = this.makeFbo(gl, w, h);
     this.fboCache.set(key, created);
     return created;
+  }
+
+  /** Releases cached MRT FBOs and shrinks the offscreen WebGL canvas when idle/hidden. */
+  releaseGpuMemory(): void {
+    const gl = this.gl;
+    if (gl && !gl.isContextLost()) {
+      for (const fbo of this.fboCache.values()) {
+        gl.deleteFramebuffer(fbo.fb);
+        gl.deleteTexture(fbo.texColor);
+        gl.deleteTexture(fbo.texMeta);
+        gl.deleteRenderbuffer(fbo.rbDepth);
+      }
+      this.fboCache.clear();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    } else {
+      this.fboCache.clear();
+    }
+    if (this.glCanvas && (this.glCanvas.width > 1 || this.glCanvas.height > 1)) {
+      this.glCanvas.width = 1;
+      this.glCanvas.height = 1;
+    }
   }
 
   ensureReady(): boolean {
@@ -1337,10 +1361,11 @@ export class WebGLPetEngine {
     const dW = camW * scale;
     const dH = camH * scale;
 
-    // Exact physical pixel dimensions on target 2D canvas -> 2x SSAA FBO resolved in-shader to 1x physical pixels!
-    const physW = Math.max(48, Math.min(1024, Math.round(dW * dpr)));
-    const physH = Math.max(48, Math.min(1024, Math.round(dH * dpr)));
-    const ss = physW <= 960 && physH <= 960 ? 2 : 1;
+    // Exact physical pixel dimensions on target 2D canvas.
+    // On HiDPI screens (dpr >= 1.35), 1:1 physical pixels are already supersampled; reserve 2x SSAA for 1x displays & small icons!
+    const physW = Math.max(48, Math.min(768, Math.round(dW * dpr)));
+    const physH = Math.max(48, Math.min(768, Math.round(dH * dpr)));
+    const ss = dpr < 1.35 && physW <= 420 && physH <= 420 ? 2 : 1;
     const W = physW * ss;
     const H = physH * ss;
     const ember = opts.ember ?? 0.35;
@@ -1353,15 +1378,15 @@ export class WebGLPetEngine {
       glC.height = Math.max(glC.height, physH);
     }
 
-    // ---- Pass 1: 2x SSAA 3D Geometry + Procedural fwidth() Skin-Texture Armor ----
+    // ---- Pass 1: 3D Geometry + Procedural fwidth() Skin-Texture Armor ----
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.fb);
     gl.disable(gl.SCISSOR_TEST);
     gl.viewport(0, 0, W, H);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.clearDepth(1.0);
-    gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
-    gl.clearBufferfv(gl.COLOR, 1, [0, 0, 0, 0]);
+    gl.clearBufferfv(gl.COLOR, 0, CLEAR_ZERO);
+    gl.clearBufferfv(gl.COLOR, 1, CLEAR_ZERO);
     gl.clear(gl.DEPTH_BUFFER_BIT);
 
     gl.useProgram(this.prog3d);
